@@ -39,6 +39,9 @@ for dylib in $(find "$ROOT/ui/.build" -name libUpdaterUI.dylib -type f); do
 	*/release/*) ;;
 	*) continue ;;
 	esac
+	case "$dylib" in
+	*.dSYM/*) continue ;;
+	esac
 	info=$(lipo -info "$dylib" 2>/dev/null || true)
 	case "$info" in
 	*arm64*x86_64*|*x86_64*arm64*) continue ;;
