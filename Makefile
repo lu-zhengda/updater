@@ -7,7 +7,7 @@ PREFIX  := /usr/local
 # Keep cgo's deployment target aligned with packaging/Info.plist.
 export CGO_CFLAGS   ?= -O2 -g -mmacosx-version-min=26.0
 export CGO_CXXFLAGS ?= -O2 -g -mmacosx-version-min=26.0
-export CGO_LDFLAGS  ?= -O2 -g -mmacosx-version-min=26.0
+export CGO_LDFLAGS  ?= -O2 -g -mmacosx-version-min=26.0 -Wl,-headerpad_max_install_names
 
 .PHONY: build app panel install install-app uninstall clean test
 
