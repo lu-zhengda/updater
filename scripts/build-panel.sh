@@ -113,6 +113,9 @@ def scrub(data, off, cmd, cmdsize, deps):
                 data[i:j] = repl + b"\0" * (j - i - len(repl))
         i = j + 1
 
+def path_byte(value):
+    return value in (ord("/"), ord("@"), ord("."), ord("-"), ord("_"), ord("+")) or 48 <= value <= 57 or 65 <= value <= 90 or 97 <= value <= 122
+
 def scrub_slice(data, base, size):
     end = base + size
     for piece in BANNED:
@@ -122,18 +125,15 @@ def scrub_slice(data, base, size):
             if idx < 0:
                 break
             s = idx
-            while s > base and data[s - 1] != 0:
+            while s > base and path_byte(data[s - 1]):
                 s -= 1
-                if idx - s > 2048:
-                    s = idx
-                    break
-            e = idx
-            while e < end and data[e] != 0:
+            e = idx + len(piece)
+            while e < end and path_byte(data[e]):
                 e += 1
-            if s < end and data[s] in (ord("/"), ord("@")):
+            if data[s] in (ord("/"), ord("@")):
                 repl = WANT_RPATH if e - s >= len(WANT_RPATH) else b""
                 data[s:e] = repl + b"\0" * (e - s - len(repl))
-            pos = max(idx + len(piece), s + 1)
+            pos = idx + len(piece)
 
 def add_install_name(data, base, size):
     filetype = struct.unpack_from("<I", data, base + 12)[0]
@@ -252,6 +252,17 @@ codesign --force --sign - "$TARGET"
 
 if otool -l "$TARGET" | grep -Eq '/Users|/home|Toolchains|/Applications/Xcode'; then
 	echo "panel library still has a local or toolchain path" >&2
+	otool -l "$TARGET" | awk '
+		/^ *cmd / { command = $2 }
+		/\/Users|\/home|Toolchains|\/Applications\/Xcode/ {
+			line = $0
+			gsub(/\/Users[^ ]*/, "PATH", line)
+			gsub(/\/home[^ ]*/, "PATH", line)
+			gsub(/\/Applications\/Xcode[^ ]*/, "PATH", line)
+			gsub(/Toolchains/, "PATH", line)
+			print command, line
+		}
+	' >&2
 	exit 1
 fi
 
