@@ -160,12 +160,6 @@ func TestToCheckEntries_VendorFailureIsQuiet(t *testing.T) {
 	}
 }
 
-func TestWindowDoesNotShowVendorCheckFailed(t *testing.T) {
-	if !strings.Contains(windowHTML, `e.source !== "vendor"`) {
-		t.Fatal("window renders check failed for a vendor app")
-	}
-}
-
 func TestToCheckEntries_Empty(t *testing.T) {
 	cfg := &config.Config{}
 	entries := toCheckEntries(nil, cfg)

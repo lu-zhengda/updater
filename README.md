@@ -9,7 +9,7 @@
 
 Installing gives you both entry points from one binary:
 
-- **Updater.app** (default) — a menu bar app in `/Applications` that checks periodically, shows an update count, notifies about new updates, and updates apps from the dropdown. Open it from Applications after install/upgrade.
+- **Updater.app** (default) — a menu bar app in `/Applications` that checks periodically, shows an update count, notifies about new updates, and updates apps from the menu bar panel. Open it from Applications after install/upgrade.
 - **`updater` CLI/TUI** — the same engine on your PATH for terminal use, scripting, and agents.
 
 ## Requirements
@@ -21,11 +21,10 @@ Installing gives you both entry points from one binary:
 ### macOS 27 verification
 
 Verified locally on macOS 27.0 (build 26A428), Apple silicon, with the macOS
-27.0 SDK: race tests, `go vet`, app bundle build/signature verification, CLI
-discovery, and the native updates window completing a check. Sparkle feeds
-respect macOS version limits even when no release supports the current OS.
-Installing updates, notifications, and login startup still require separate
-end-to-end verification on macOS 27.
+27.0 SDK: race tests, `go vet`, app bundle build/signature verification, and CLI
+discovery. Sparkle feeds respect macOS version limits even when no release
+supports the current OS. The menu bar panel, installing updates, notifications,
+and login startup still require separate end-to-end verification on macOS 27.
 
 ## Install (Recommended)
 
@@ -206,20 +205,19 @@ updater schedule --remove
 `Updater.app` is the default entry point: opening it (Finder, Spotlight, or
 a manual launch after installation) runs the menu bar app. It periodically
 runs the same discovery/check pipeline as the CLI, shows an update count in
-the menu bar, posts a macOS notification when new updates appear, and lets
-you update a single app or everything from the dropdown (updates go through
-the regular update path, so backups/history behave identically).
+the menu bar when updates are waiting, and posts a macOS notification when new
+updates appear. Clicking the status item opens one panel. Update one app or
+everything from that panel. Updates go through the regular update path, so
+backups and history behave the same as the CLI.
 
-"Open Updater…" in the dropdown opens the app's built-in updates window — a
-native window with the full app list (like the TUI, but part of the app):
-cached results appear instantly, a fresh check streams in with progress, and
-each row can be updated, pinned, or ignored. Everything runs in-process; the
-window never shells out to the terminal.
-
-The dropdown has a "Start at Login" toggle; the same LaunchAgent can be
-managed from the CLI. Enabling registers
-`~/Library/LaunchAgents/com.updater.menubar.plist` for the next login and does
-not start a second copy of an already-running menu bar app:
+Right-click a row to pin or ignore it. Settings has the same controls: a
+switch ignores an app, and the pin glyph marks a pinned app. Pinned apps stay
+out of the update list. Ignored apps are skipped by checks. Open at Login and
+Update Automatically live in Settings. Update Automatically is off by default.
+The check frequency is Hourly, Every 6 Hours, or Daily, and Daily is the
+default. The same LaunchAgent can be managed from the CLI. Enabling it
+registers `~/Library/LaunchAgents/com.updater.menubar.plist` for the next login
+and does not start a second copy of an already-running menu bar app:
 
 ```sh
 updater menubar           # register the login item (starts at next login)
@@ -240,12 +238,13 @@ signature, notarization, and app identity before replacement. A failed replaceme
 restores the previous app. Results appear in update history and notifications;
 helper details are logged to `~/.config/updater/logs/self-update.log`.
 
-Enable **Preferences › YOLO Mode** to automatically install available updates
-after menu bar checks, including major versions. It is off by default and also
-applies to scheduled checks. Pins, ignored apps, manual/notify-only policies,
-download verification, and the exclusion of ARM migration suggestions still
-apply. Apps requiring an external updater remain available for manual action.
-Successful installs appear in history; failed installs remain available to retry.
+Turn on **Settings › General › Update Automatically** to install available
+updates after menu bar checks, including major versions. The control is
+`yolo_mode` in the config. It is off by default and also applies to scheduled
+checks. Pins, ignored apps, manual/notify-only policies, download verification,
+and the exclusion of ARM migration suggestions still apply. Apps requiring an
+external updater remain available for manual action. Successful installs appear
+in history; a failed install stays in the update list to retry.
 
 Building the app bundle from source:
 
@@ -300,7 +299,7 @@ Notes:
 
 - Set `GITHUB_TOKEN` in the environment when authenticated GitHub API access is needed. A legacy `github_token` config value is still accepted, but the config is stored with owner-only permissions.
 - `cask_mappings` are only needed when automatic cask token detection is wrong.
-- Backups are disabled by default because app bundles can be large. Enable **Preferences › Back Up Before Updates** in the menu bar app, or set `max_backups` to a positive per-app retention count. Set it to `0` to disable backups.
+- Backups are disabled by default because app bundles can be large. Set `max_backups` to a positive per-app retention count. Set it to `0` to disable backups. The menu bar app does not show a backup control.
 - Use `updater config export` and `updater config import <file>` to move config between machines.
 
 ### GitHub release versions that differ from the app

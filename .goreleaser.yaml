@@ -1,5 +1,9 @@
 version: 2
 
+before:
+  hooks:
+    - sh scripts/build-panel.sh
+
 builds:
   - id: updater
     main: ./cmd/updater
@@ -10,7 +14,7 @@ builds:
       - amd64
       - arm64
     env:
-      # The menu bar app (updater menubar run) uses systray, which needs cgo.
+      # The menu bar panel links the UpdaterUI dylib, which needs cgo.
       - CGO_ENABLED=1
       - CGO_CFLAGS=-O2 -g -mmacosx-version-min=26.0
       - CGO_CXXFLAGS=-O2 -g -mmacosx-version-min=26.0

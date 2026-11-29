@@ -6,5 +6,5 @@ import "C"
 
 //export updaterFocusFromNotification
 func updaterFocusFromNotification() {
-	go openUpdaterWindow()
+	go showMenuPanel()
 }

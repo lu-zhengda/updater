@@ -1,0 +1,239 @@
+import AppKit
+import SwiftUI
+
+final class KeyPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+final class ActionBridge: @unchecked Sendable {
+    var handler: (@convention(c) (UnsafeMutablePointer<CChar>?, UnsafeMutablePointer<CChar>?) -> Void)?
+
+    func send(_ kind: String, _ arg: String) {
+        guard let handler else { return }
+        kind.withCString { kindPointer in
+            arg.withCString { argPointer in
+                handler(UnsafeMutablePointer(mutating: kindPointer), UnsafeMutablePointer(mutating: argPointer))
+            }
+        }
+    }
+}
+
+@MainActor
+final class PanelHost: NSObject {
+    static let shared = PanelHost()
+
+    let store = PanelStore()
+    let bridge = ActionBridge()
+    let settings = SettingsWindowPresenter()
+    private var statusItem: NSStatusItem?
+    private var panel: KeyPanel?
+    private var keyMonitor: Any?
+    private var localClickMonitor: Any?
+    private var globalClickMonitor: Any?
+
+    func start() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        installStatusItem()
+        installMonitors()
+        store.onCommand = { [weak self] command in
+            self?.perform(command)
+        }
+        store.onSnapshot = { [weak self] snapshot in
+            self?.applyBadge(snapshot)
+        }
+        app.run()
+    }
+
+    func apply(json: String) {
+        guard let data = json.data(using: .utf8),
+              let snapshot = try? JSONDecoder().decode(PanelSnapshot.self, from: data) else { return }
+        store.replace(snapshot)
+    }
+
+    func setIcon(_ data: Data) {
+        guard let image = NSImage(data: data) else { return }
+        image.isTemplate = true
+        image.size = NSSize(width: 22, height: 22)
+        statusItem?.button?.image = image
+    }
+
+    func showPanel() {
+        store.clearHover()
+        ensurePanel()
+        store.focusFirst()
+        panel?.orderFrontRegardless()
+        reposition()
+        panel?.makeKey()
+    }
+
+    func resize(to size: CGSize) {
+        guard let panel, size.width > 1, size.height > 1 else { return }
+        let next = NSSize(width: ceil(size.width), height: ceil(size.height))
+        let current = panel.contentView?.bounds.size ?? panel.frame.size
+        guard abs(current.width - next.width) > 1 || abs(current.height - next.height) > 1 else { return }
+        panel.setContentSize(next)
+        reposition()
+    }
+
+    func reposition() {
+        guard let panel, let button = statusItem?.button, let buttonWindow = button.window else { return }
+        let rect = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        var frame = panel.frame
+        frame.origin.x = rect.midX - frame.width / 2
+        frame.origin.y = rect.minY - frame.height - 4
+        let screen = buttonWindow.screen ?? NSScreen.main
+        if let visible = screen?.visibleFrame {
+            if frame.maxX > visible.maxX { frame.origin.x = visible.maxX - frame.width - 4 }
+            if frame.minX < visible.minX { frame.origin.x = visible.minX + 4 }
+            if frame.minY < visible.minY { frame.origin.y = rect.maxY + 4 }
+        }
+        panel.setFrame(frame, display: true)
+    }
+
+    func perform(_ command: PanelCommand) {
+        switch command {
+        case .close:
+            closePanel()
+        case .settings:
+            closePanel()
+            settings.show { SettingsView(store: store) }
+        case .quit:
+            bridge.send("quit", "")
+        case .check:
+            bridge.send("check", "")
+        case .update(let id):
+            bridge.send("update", id)
+        case .updateAll:
+            bridge.send("updateAll", "")
+        case .pin(let id):
+            bridge.send("pin", id)
+        case .unpin(let id):
+            bridge.send("unpin", id)
+        case .ignore(let id):
+            bridge.send("ignore", id)
+        case .unignore(let id):
+            bridge.send("unignore", id)
+        case .auto(let on):
+            bridge.send("auto", on ? "1" : "0")
+        case .interval(let hours):
+            bridge.send("interval", String(hours))
+        case .login(let on):
+            bridge.send("login", on ? "1" : "0")
+        }
+    }
+
+    private func installStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.imagePosition = .imageLeading
+        item.button?.setAccessibilityLabel("Updater")
+        item.button?.target = self
+        item.button?.action = #selector(togglePanel)
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        statusItem = item
+    }
+
+    private func installMonitors() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.panel?.isKeyWindow == true else { return event }
+            guard let key = self.key(from: event) else { return event }
+            return self.store.handle(key) ? nil : event
+        }
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, let panel = self.panel, panel.isVisible else { return event }
+            if event.window === panel || event.window === self.statusItem?.button?.window { return event }
+            self.closePanel()
+            return event
+        }
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            self?.closePanel()
+        }
+    }
+
+    private func ensurePanel() {
+        if panel != nil { return }
+        let host = NSHostingView(rootView: PanelRoot(store: store))
+        let window = KeyPanel(
+            contentRect: NSRect(x: 0, y: 0, width: Metrics.panelWidth, height: 240),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.level = .popUpMenu
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        window.isReleasedWhenClosed = false
+        window.hidesOnDeactivate = false
+        window.contentView = host
+        panel = window
+    }
+
+    @objc private func togglePanel() {
+        if panel?.isVisible == true {
+            closePanel()
+        } else {
+            showPanel()
+        }
+    }
+
+    private func closePanel() {
+        guard panel?.isVisible == true else { return }
+        store.clearHover()
+        panel?.orderOut(nil)
+    }
+
+    private func applyBadge(_ snapshot: PanelSnapshot) {
+        statusItem?.button?.title = snapshot.badgeCount > 0 ? "\(snapshot.badgeCount)" : ""
+    }
+
+    private func key(from event: NSEvent) -> PanelKey? {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let chars = event.charactersIgnoringModifiers ?? ""
+        if flags.contains(.command) {
+            switch chars.lowercased() {
+            case "r": return .check
+            case "u": return .updateAll
+            case ",": return .settings
+            case "q": return .quit
+            default: return nil
+            }
+        }
+        if !flags.intersection([.command, .control, .option]).isEmpty { return nil }
+        switch event.keyCode {
+        case 126: return .up
+        case 125: return .down
+        case 123: return .left
+        case 124: return .right
+        case 36, 49: return .activate
+        case 53: return .escape
+        default: return nil
+        }
+    }
+}
+
+struct PanelSizeKey: PreferenceKey {
+    static var defaultValue: CGSize = .zero
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        let next = nextValue()
+        if next != .zero { value = next }
+    }
+}
+
+struct PanelRoot: View {
+    @ObservedObject var store: PanelStore
+    var body: some View {
+        PanelView(store: store)
+            .background(PanelCorners())
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(key: PanelSizeKey.self, value: proxy.size)
+                }
+            )
+            .onPreferenceChange(PanelSizeKey.self) { size in
+                PanelHost.shared.resize(to: size)
+            }
+    }
+}

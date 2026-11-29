@@ -131,14 +131,14 @@ Secret names, the signing identity, and the notarization inputs are unchanged.
 
 ## Signature
 
-`scripts/mkapp.sh` signs `Updater.app/Contents/MacOS/updater` and then `Updater.app` with `--options runtime --timestamp` and [`packaging/entitlements.plist`](../packaging/entitlements.plist). The bundle is signed second so its seal covers the signed Mach-O. `--keychain` points at the temporary keychain when `MACOS_KEYCHAIN_PATH` is set.
+`scripts/mkapp.sh` signs `Updater.app/Contents/Frameworks/libUpdaterUI.dylib` as `com.updater.app.ui`, then `Updater.app/Contents/MacOS/updater`, then `Updater.app`. The Mach-O and the bundle use `--options runtime --timestamp` and [`packaging/entitlements.plist`](../packaging/entitlements.plist). The dylib uses the same identity and runtime options and does not get the app entitlements. The bundle is signed last so its seal covers the signed library and Mach-O. Ad-hoc builds sign the library without a timestamp. `--keychain` points at the temporary keychain when `MACOS_KEYCHAIN_PATH` is set.
 
 Entitlements:
 
-- `com.apple.security.cs.allow-jit` and `com.apple.security.cs.allow-unsigned-executable-memory` — the Go runtime, including the cgo systray and WebKit code, maps executable memory. The hardened runtime kills the process without these. The universal binary needs both: arm64 uses JIT mapping, amd64 uses writable executable pages.
+- `com.apple.security.cs.allow-jit` and `com.apple.security.cs.allow-unsigned-executable-memory` — the Go runtime maps executable memory. The hardened runtime kills the process without these. The universal binary needs both: arm64 uses JIT mapping, amd64 uses writable executable pages.
 - `com.apple.security.automation.apple-events` — moving an app to the Trash, package-install prompts, and the optional interactive dialog go through `osascript`. The hardened runtime blocks Apple Events without this entitlement. Banners use UserNotifications and do not need it.
 
-Library validation stays on. The binary links Apple system frameworks (Cocoa, WebKit, UserNotifications) and does not load a third-party dylib. `com.apple.security.get-task-allow` is not set; notarization rejects it.
+Library validation stays on. The binary links Apple system frameworks (Cocoa, UserNotifications). The panel UI is `libUpdaterUI.dylib`, signed with the same identity and identifier `com.updater.app.ui`, inside `Contents/Frameworks`. It is not an unsigned third-party library. `com.apple.security.get-task-allow` is not set; notarization rejects it.
 
 `scripts/mkdmg.sh` copies that stapled app with `ditto`, adds a symlink to `/Applications`, and creates a UDZO APFS image with volume name `Updater`. It signs the image with `codesign --force --sign <identity> --timestamp`. A disk image is not an executable, so this signature does not use the hardened runtime or the app entitlements. `--keychain` is the same temporary keychain. When `NOTARIZE=1`, the script submits the DMG itself to `notarytool` (it is not zipped), staples the ticket onto the image, and mounts the image to check that the app inside still verifies, is stapled, and passes `spctl --assess --type execute`. The app and the image are separate notarizations, so a download of either one can be checked offline.
 

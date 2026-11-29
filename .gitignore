@@ -3,6 +3,10 @@
 /updater-menubar
 /Updater.app/
 
+# Menu bar panel library. scripts/build-panel.sh rebuilds it.
+ui/.build/
+cmd/updater/panelib/
+
 # GoReleaser
 dist/
 completions/

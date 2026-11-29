@@ -1,0 +1,389 @@
+import SwiftUI
+
+struct PanelView: View {
+    @ObservedObject var store: PanelStore
+    var chrome = true
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if chrome {
+                stack.modifier(PanelChrome(listsExpanded: false))
+            } else {
+                stack
+            }
+        }
+    }
+
+    private var stack: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            header
+            if let progress = store.snapshot.progress {
+                ProgressLine(value: progress)
+            }
+            if store.snapshot.showsUpdateAll {
+                updateAll
+            }
+            if store.snapshot.phase == .upToDate {
+                allClear
+            }
+            if !store.snapshot.updateRows.isEmpty {
+                FlatCard {
+                    ForEach(store.snapshot.updateRows) { row in
+                        updateRow(row)
+                    }
+                }
+            }
+            upToDateSection
+        }
+        .padding(12)
+        .frame(width: Metrics.panelWidth)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text(singleLine(store.snapshot.title))
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(1)
+                .fixedSize()
+                .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["header-title": $0] }
+            if let live = store.snapshot.liveValue {
+                Text(singleLine(live))
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 2) {
+                PanelIconButton(store: store, id: "check", symbol: "arrow.clockwise", label: "Check Now", disabled: store.snapshot.isBusy) {
+                    store.onCommand(.check)
+                }
+                PanelIconButton(store: store, id: "settings", symbol: "gearshape", label: "Settings") {
+                    store.onCommand(.settings)
+                }
+                PanelIconButton(store: store, id: "quit", symbol: "power", label: "Quit Updater") {
+                    store.onCommand(.quit)
+                }
+            }
+            .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["header-actions": $0] }
+        }
+        .padding(.leading, 6)
+        .frame(height: 30)
+    }
+
+    private var updateAll: some View {
+        Button {
+            store.onCommand(.updateAll)
+        } label: {
+            Text("Update All")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(maxWidth: .infinity, minHeight: 34)
+                .background {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Solid.accent(scheme))
+                    if let pressed = store.pointer.plate("all") {
+                        HoverPlate(pressed: pressed)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(PanelPlainStyle())
+        .accessibilityLabel("Update All")
+        .onContinuousHover { phase in
+            hover(phase, id: "all")
+        }
+    }
+
+    private var allClear: some View {
+        Image(systemName: "checkmark.circle.fill")
+            .font(.system(size: 34, weight: .regular))
+            .foregroundStyle(.white, Solid.green(scheme))
+            .frame(maxWidth: .infinity, minHeight: 76)
+            .accessibilityLabel("Up to date")
+    }
+
+    private func updateRow(_ row: PanelRow) -> some View {
+        HStack(spacing: 10) {
+            AppIcon(path: row.iconPath, size: 30, dimmed: row.outcome == .queued)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(singleLine(row.name))
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize()
+                Text(singleLine(versionLine(row)))
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .layoutPriority(1)
+            .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["name-\(row.id)": $0] }
+            Spacer(minLength: 8)
+            HStack(spacing: 8) {
+                revealedActions(row)
+                rowSymbol(row)
+            }
+            .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["trail-\(row.id)": $0] }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 46)
+        .background { if let pressed = store.pointer.plate(row.id) { HoverPlate(pressed: pressed) } }
+        .contentShape(Rectangle())
+        .onTapGesture { store.activate(row) }
+        .onContinuousHover { phase in hover(phase, id: row.id) }
+        .contextMenu { rowMenu(row) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(row.name)
+        .accessibilityValue(spokenVersion(row))
+        .accessibilityAddTraits(.isButton)
+    }
+
+    @ViewBuilder
+    private func revealedActions(_ row: PanelRow) -> some View {
+        EmptyView()
+    }
+
+    @ViewBuilder
+    private func rowSymbol(_ row: PanelRow) -> some View {
+        switch row.outcome {
+        case .pending:
+            Image(systemName: "arrow.down.circle")
+                .font(.system(size: 17))
+                .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
+                .frame(width: 26, height: 26)
+        case .active:
+            ProgressRing(progress: row.progress)
+        case .queued:
+            Color.clear.frame(width: 26, height: 26)
+        case .done:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 17))
+                .foregroundStyle(.white, Solid.green(scheme))
+                .frame(width: 26, height: 26)
+                .accessibilityLabel("Updated")
+        case .current:
+            EmptyView()
+        }
+    }
+
+    private var upToDateSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            sectionHeader(
+                title: store.snapshot.sectionTitle,
+                count: store.snapshot.upToDateRows.count,
+                id: "uptodate",
+                expanded: store.upToDateExpanded
+            ) {
+                store.toggleUpToDate()
+            }
+            if store.upToDateExpanded {
+                FlatCard {
+                    ForEach(store.snapshot.upToDateRows) { row in
+                        listRow(row)
+                    }
+                }
+            }
+        }
+    }
+
+    private func sectionHeader(title: String, count: Int, id: String, expanded: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(singleLine(title))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
+                    .lineLimit(1)
+                    .fixedSize()
+                Text("\(count)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Color.primary.opacity(store.pointer.plate(id) == nil ? valueOpacity(scheme) : 1))
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: expanded)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 24)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PanelPlainStyle())
+        .accessibilityLabel(title)
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        .onContinuousHover { phase in hover(phase, id: id) }
+    }
+
+    private func listRow(_ row: PanelRow) -> some View {
+        HStack(spacing: 8) {
+            AppIcon(path: row.iconPath, size: 24, dimmed: row.ignored)
+            Text(singleLine(row.name))
+                .font(.system(size: 13))
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
+                .fixedSize()
+                .layoutPriority(1)
+            Spacer(minLength: 8)
+            if AppControls.showsPin(row.pinned), !showsRowActions(row) {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
+                    .accessibilityLabel("Pinned")
+            }
+            revealedActions(row)
+            Text(singleLine(row.current))
+                .font(.system(size: 11))
+                .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 34)
+        .background { if let pressed = store.pointer.plate(row.id) { HoverPlate(pressed: pressed) } }
+        .contentShape(Rectangle())
+        .onContinuousHover { phase in hover(phase, id: row.id) }
+        .contextMenu { rowMenu(row) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(row.name)
+        .accessibilityValue(row.pinned ? "Pinned, \(row.current)" : row.current)
+    }
+
+    @ViewBuilder
+    private func rowMenu(_ row: PanelRow) -> some View {
+        ForEach(AppControls.menu(id: row.id, pinned: row.pinned, ignored: row.ignored)) { command in
+            Button(command.title) { store.apply(command) }
+        }
+    }
+
+    func showsRowActions(_ row: PanelRow) -> Bool { false }
+
+    private func hover(_ phase: HoverPhase, id: String) {
+        switch phase {
+        case .active(let location):
+            store.pointerMoved(over: id, at: location)
+        case .ended:
+            store.pointerEnded(id)
+        }
+    }
+}
+
+struct PanelIconButton: View {
+    @ObservedObject var store: PanelStore
+    var id: String
+    var symbol: String
+    var label: String
+    var disabled = false
+    var action: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Color.primary.opacity(disabled ? 0.35 : valueOpacity(scheme)))
+                .frame(width: 30, height: 30)
+                .background { if let pressed = store.pointer.plate(id) { HoverPlate(pressed: pressed) } }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PanelPlainStyle())
+        .disabled(disabled)
+        .accessibilityLabel(label)
+        .onContinuousHover { phase in
+            switch phase {
+            case .active(let location):
+                store.pointerMoved(over: id, at: location)
+            case .ended:
+                store.pointerEnded(id)
+            }
+        }
+    }
+}
+
+struct PanelPlainStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+    }
+}
+
+struct ProgressRing: View {
+    var progress: Double?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(Color.primary.opacity(0.12), lineWidth: 2.5)
+            Circle()
+                .trim(from: 0, to: progress ?? 0.3)
+                .stroke(Solid.accent(scheme), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: 17, height: 17)
+        .accessibilityLabel("Updating")
+        .accessibilityValue(progress.map { "\(Int($0 * 100)) percent" } ?? "Updating")
+    }
+}
+
+struct ProgressLine: View {
+    var value: Double
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.08))
+                Capsule()
+                    .fill(Solid.accent(scheme))
+                    .frame(width: max(4, proxy.size.width * min(1, max(0, value))))
+            }
+        }
+        .frame(height: 4)
+        .padding(.horizontal, 6)
+        .accessibilityElement()
+        .accessibilityLabel("Progress")
+        .accessibilityValue("\(Int(min(1, max(0, value)) * 100)) percent")
+    }
+}
+
+struct PanelChrome: ViewModifier {
+    var listsExpanded: Bool
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Metrics.panelRadius, style: .continuous)
+        filled(content, shape: shape)
+            .wrappedInGlassContainer()
+            .mask(shape)
+            .overlay {
+                if contrast == .increased {
+                    shape.strokeBorder(Color.primary, lineWidth: 1)
+                }
+            }
+    }
+
+    @ViewBuilder
+    private func filled<S: InsettableShape>(_ content: Content, shape: S) -> some View {
+        if reduceTransparency {
+            content.background(Color(nsColor: .windowBackgroundColor), in: shape)
+        } else {
+            content.glassEffect(panelGlass(scheme: scheme, listsExpanded: listsExpanded), in: shape)
+        }
+    }
+}
+
+extension View {
+    func wrappedInGlassContainer() -> some View { GlassEffectContainer { self } }
+}
