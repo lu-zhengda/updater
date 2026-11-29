@@ -10,8 +10,7 @@ mkdir -p "$OUT"
 
 build_arch() {
 	arch="$1"
-	swift build -c release --package-path "$ROOT/ui" --arch "$arch" --static-swift-stdlib \
-		-Xlinker -install_name -Xlinker @rpath/libUpdaterUI.dylib
+	swift build -c release --package-path "$ROOT/ui" --arch "$arch" --static-swift-stdlib
 }
 
 want_arm=1
@@ -77,8 +76,10 @@ import struct, sys
 MH_MAGIC_64 = 0xFEEDFACF
 FAT_MAGIC = 0xCAFEBABE
 FAT_MAGIC_64 = 0xCAFEBABF
+LC_SEGMENT_64 = 0x19
 LC_ID_DYLIB = 0xD
 LC_RPATH = 0x8000001C
+MH_DYLIB = 6
 LC_LOAD_DYLIB = 0xC
 LC_LOAD_WEAK_DYLIB = 0x80000018
 LC_REEXPORT_DYLIB = 0x8000001F
@@ -109,6 +110,39 @@ def scrub(data, off, cmd, cmdsize, deps):
                 data[i:j] = repl + b"\0" * (j - i - len(repl))
         i = j + 1
 
+def add_install_name(data, base, size):
+    filetype = struct.unpack_from("<I", data, base + 12)[0]
+    if filetype != MH_DYLIB:
+        return False
+    ncmds, sizeofcmds = struct.unpack_from("<II", data, base + 16)
+    header_end = base + 32 + sizeofcmds
+    off = base + 32
+    first = None
+    for _ in range(ncmds):
+        cmd, cmdsize = struct.unpack_from("<II", data, off)
+        if cmd == LC_SEGMENT_64 and cmdsize >= 72:
+            nsects = struct.unpack_from("<I", data, off + 64)[0]
+            sect = off + 72
+            for _s in range(nsects):
+                if sect + 80 > off + cmdsize:
+                    break
+                sect_off = struct.unpack_from("<I", data, sect + 48)[0]
+                if sect_off and (first is None or sect_off < first):
+                    first = sect_off
+                sect += 80
+        off += cmdsize
+    if first is None:
+        return False
+    name_space = (len(WANT_ID) + 1 + 7) & ~7
+    cmdsize = 24 + name_space
+    if base + first - header_end < cmdsize or header_end + cmdsize > base + size:
+        return False
+    blob = struct.pack("<IIIIII", LC_ID_DYLIB, cmdsize, 24, 0, 0x10000, 0x10000)
+    blob += WANT_ID + b"\0" * (name_space - len(WANT_ID))
+    data[header_end:header_end + cmdsize] = blob
+    struct.pack_into("<II", data, base + 16, ncmds + 1, sizeofcmds + cmdsize)
+    return True
+
 def patch(data, base, size, deps):
     if struct.unpack_from("<I", data, base)[0] != MH_MAGIC_64:
         raise SystemExit("panel library slice is not a 64-bit Mach-O")
@@ -117,10 +151,13 @@ def patch(data, base, size, deps):
     end = off + sizeofcmds
     if end > base + size:
         raise SystemExit("load commands exceed the slice")
+    saw_id = False
     for _ in range(ncmds):
         cmd, cmdsize = struct.unpack_from("<II", data, off)
         if cmdsize < 8 or off + cmdsize > end:
             raise SystemExit("bad load command")
+        if cmd == LC_ID_DYLIB:
+            saw_id = True
         if cmd == LC_ID_DYLIB and cmdsize >= 12:
             stroff = struct.unpack_from("<I", data, off + 8)[0]
             start = off + stroff
@@ -135,6 +172,9 @@ def patch(data, base, size, deps):
                 data[start:stop] = WANT_ID + b"\0" * (stop - start - len(WANT_ID))
         scrub(data, off, cmd, cmdsize, deps)
         off += cmdsize
+    if not saw_id and not add_install_name(data, base, size):
+        filetype = struct.unpack_from("<I", data, base + 12)[0]
+        raise SystemExit("panel library has no install name slot filetype=%s" % filetype)
 
 path = sys.argv[1]
 data = bytearray(open(path, "rb").read())
