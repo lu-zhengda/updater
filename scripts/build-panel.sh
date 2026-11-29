@@ -44,6 +44,7 @@ for dylib in $(find "$ROOT/ui/.build" -name libUpdaterUI.dylib -type f); do
 	case "$info" in
 	*arm64*x86_64*|*x86_64*arm64*) continue ;;
 	esac
+	nm -gU "$dylib" 2>/dev/null | grep -q ' _updater_ui_start$' || continue
 	case "$info" in
 	*arm64*) arm="$dylib" ;;
 	*x86_64*) intel="$dylib" ;;
@@ -70,8 +71,7 @@ fi
 TARGET="$OUT/libUpdaterUI.dylib"
 # A static Swift stdlib leaves the string table where install_name_tool cannot
 # edit it. Rewrite the install name and absolute rpaths in place instead.
-codesign --remove-signature "$TARGET" 2>/dev/null || true
-python3 - "$TARGET" <<'PY'
+if ! python3 - "$TARGET" <<'PY'
 import struct, sys
 
 MH_MAGIC_64 = 0xFEEDFACF
@@ -177,6 +177,11 @@ if WANT_ID not in data:
     raise SystemExit("panel library install name was not set magic=%#x ncmds=%s" % (magic, ncmds))
 open(path, "wb").write(data)
 PY
+then
+	echo "panel load commands:" >&2
+	otool -l "$TARGET" | awk '/^ *cmd / { print $2 }' >&2
+	exit 1
+fi
 codesign --force --sign - "$TARGET"
 
 if otool -l "$TARGET" | grep -Eq '/Users|/home|Toolchains|/Applications/Xcode'; then
