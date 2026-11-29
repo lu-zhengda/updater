@@ -15,7 +15,10 @@ let package = Package(
         .testTarget(
             name: "UpdaterUITests",
             dependencies: ["UpdaterUI"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: [
+                .swiftLanguageMode(.v5),
+                .defaultIsolation(MainActor.self),
+            ]
         ),
     ]
 )
