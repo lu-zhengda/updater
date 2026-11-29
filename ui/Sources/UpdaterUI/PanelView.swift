@@ -461,6 +461,11 @@ struct PanelChrome: ViewModifier {
             .wrappedInGlassContainer()
             .mask(shape)
             .overlay {
+                if scheme == .dark, listsExpanded {
+                    shape.fill(Color.black.opacity(0.2)).allowsHitTesting(false)
+                }
+            }
+            .overlay {
                 if contrast == .increased {
                     shape.strokeBorder(Color.primary, lineWidth: 1)
                 }

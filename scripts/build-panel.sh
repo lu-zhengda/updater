@@ -155,8 +155,26 @@ else:
     patch(data, 0, len(data), deps)
 if deps:
     raise SystemExit("panel library still links a toolchain dylib " + " ".join(deps))
+leaf = b"libUpdaterUI.dylib"
+pos = 0
+while True:
+    idx = data.find(leaf, pos)
+    if idx < 0:
+        break
+    start = idx
+    while start > 0 and data[start - 1] != 0:
+        start -= 1
+        if idx - start > 1024:
+            start = idx
+            break
+    raw = bytes(data[start:idx + len(leaf)])
+    if raw != WANT_ID and len(raw) >= len(WANT_ID) and (raw.startswith(b"/") or raw.startswith(b"@") or raw == leaf):
+        data[start:start + len(raw)] = WANT_ID + b"\0" * (len(raw) - len(WANT_ID))
+    pos = idx + len(leaf)
 if WANT_ID not in data:
-    raise SystemExit("panel library install name was not set")
+    magic = struct.unpack_from("<I", data, 0)[0]
+    ncmds = struct.unpack_from("<I", data, 16)[0] if magic == MH_MAGIC_64 else -1
+    raise SystemExit("panel library install name was not set magic=%#x ncmds=%s" % (magic, ncmds))
 open(path, "wb").write(data)
 PY
 codesign --force --sign - "$TARGET"
