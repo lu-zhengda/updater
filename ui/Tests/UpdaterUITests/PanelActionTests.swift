@@ -127,6 +127,7 @@ private struct Presence {
     var sections: Set<String> = []
 }
 
+@MainActor
 private func actionStore() -> PanelStore {
     let store = PanelStore()
     store.replace(PanelSnapshot(phase: .updates, rows: [
@@ -139,6 +140,7 @@ private func actionStore() -> PanelStore {
     return store
 }
 
+@MainActor
 private func actionRow(_ store: PanelStore, _ id: String) -> PanelRow {
     store.snapshot.rows.first { $0.id == id }!
 }
