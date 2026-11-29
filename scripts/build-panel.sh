@@ -113,6 +113,28 @@ def scrub(data, off, cmd, cmdsize, deps):
                 data[i:j] = repl + b"\0" * (j - i - len(repl))
         i = j + 1
 
+def scrub_slice(data, base, size):
+    end = base + size
+    for piece in BANNED:
+        pos = base
+        while pos < end:
+            idx = data.find(piece, pos, end)
+            if idx < 0:
+                break
+            s = idx
+            while s > base and data[s - 1] != 0:
+                s -= 1
+                if idx - s > 2048:
+                    s = idx
+                    break
+            e = idx
+            while e < end and data[e] != 0:
+                e += 1
+            if s < end and data[s] in (ord("/"), ord("@")):
+                repl = WANT_RPATH if e - s >= len(WANT_RPATH) else b""
+                data[s:e] = repl + b"\0" * (e - s - len(repl))
+            pos = max(idx + len(piece), s + 1)
+
 def add_install_name(data, base, size):
     filetype = struct.unpack_from("<I", data, base + 12)[0]
     if filetype != MH_DYLIB:
@@ -175,6 +197,7 @@ def patch(data, base, size, deps):
                 data[start:stop] = WANT_ID + b"\0" * (stop - start - len(WANT_ID))
         scrub(data, off, cmd, cmdsize, deps)
         off += cmdsize
+    scrub_slice(data, base, size)
     if not saw_id and not add_install_name(data, base, size):
         filetype = struct.unpack_from("<I", data, base + 12)[0]
         raise SystemExit("panel library has no install name slot filetype=%s" % filetype)
