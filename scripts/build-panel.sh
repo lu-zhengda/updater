@@ -79,18 +79,37 @@ FAT_MAGIC = 0xCAFEBABE
 FAT_MAGIC_64 = 0xCAFEBABF
 LC_ID_DYLIB = 0xD
 LC_RPATH = 0x8000001C
+LC_LOAD_DYLIB = 0xC
+LC_LOAD_WEAK_DYLIB = 0x80000018
+LC_REEXPORT_DYLIB = 0x8000001F
+LC_LOAD_UPWARD_DYLIB = 0x80000023
+DYLIB_LOADS = {LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LOAD_UPWARD_DYLIB}
+BANNED = (b"/Users", b"/home", b"Toolchains", b"/Applications/Xcode")
 WANT_ID = b"@rpath/libUpdaterUI.dylib"
 WANT_RPATH = b"@executable_path"
 
-def rewrite(data, off, cmdsize, stroff):
-    start = off + stroff
+def scrub(data, off, cmd, cmdsize, deps):
+    i = off + 8
     stop = off + cmdsize
-    if not (off < start < stop):
-        raise SystemExit("load command string is outside the command")
-    raw = bytes(data[start:stop]).split(b"\0", 1)[0]
-    return raw, start, stop
+    while i < stop:
+        if data[i] == 0:
+            i += 1
+            continue
+        j = i
+        while j < stop and data[j] != 0:
+            j += 1
+        raw = bytes(data[i:j])
+        if any(piece in raw for piece in BANNED):
+            if cmd in DYLIB_LOADS:
+                deps.append("%#x:%s" % (cmd, raw.rsplit(b"/", 1)[-1].decode("ascii", "replace")))
+            else:
+                repl = WANT_ID if cmd == LC_ID_DYLIB else WANT_RPATH
+                if len(repl) > j - i:
+                    raise SystemExit("toolchain path slot is too short")
+                data[i:j] = repl + b"\0" * (j - i - len(repl))
+        i = j + 1
 
-def patch(data, base, size):
+def patch(data, base, size, deps):
     if struct.unpack_from("<I", data, base)[0] != MH_MAGIC_64:
         raise SystemExit("panel library slice is not a 64-bit Mach-O")
     ncmds, sizeofcmds = struct.unpack_from("<II", data, base + 16)
@@ -102,28 +121,12 @@ def patch(data, base, size):
         cmd, cmdsize = struct.unpack_from("<II", data, off)
         if cmdsize < 8 or off + cmdsize > end:
             raise SystemExit("bad load command")
-        if cmd in (LC_RPATH, LC_ID_DYLIB):
-            if cmdsize < 12:
-                raise SystemExit("bad load command")
-            stroff = struct.unpack_from("<I", data, off + 8)[0]
-        else:
-            stroff = 0
-        if cmd == LC_RPATH:
-            raw, start, stop = rewrite(data, off, cmdsize, stroff)
-            if not raw.startswith(b"@"):
-                if len(WANT_RPATH) + 1 > stop - start:
-                    raise SystemExit("rpath slot is too short")
-                data[start:stop] = WANT_RPATH + b"\0" * (stop - start - len(WANT_RPATH))
-        elif cmd == LC_ID_DYLIB:
-            raw, start, stop = rewrite(data, off, cmdsize, stroff)
-            if raw != WANT_ID:
-                if len(WANT_ID) + 1 > stop - start:
-                    raise SystemExit("install name does not fit")
-                data[start:stop] = WANT_ID + b"\0" * (stop - start - len(WANT_ID))
+        scrub(data, off, cmd, cmdsize, deps)
         off += cmdsize
 
 path = sys.argv[1]
 data = bytearray(open(path, "rb").read())
+deps = []
 magic = struct.unpack_from(">I", data, 0)[0]
 if magic in (FAT_MAGIC, FAT_MAGIC_64):
     count = struct.unpack_from(">I", data, 4)[0]
@@ -135,9 +138,13 @@ if magic in (FAT_MAGIC, FAT_MAGIC_64):
             offset, size = struct.unpack_from(">QQ", data, at + 8)
         else:
             offset, size = struct.unpack_from(">II", data, at + 8)
-        patch(data, offset, size)
+        patch(data, offset, size, deps)
 else:
-    patch(data, 0, len(data))
+    patch(data, 0, len(data), deps)
+if deps:
+    raise SystemExit("panel library still links a toolchain dylib " + " ".join(deps))
+if WANT_ID not in data:
+    raise SystemExit("panel library install name was not set")
 open(path, "wb").write(data)
 PY
 codesign --force --sign - "$TARGET"

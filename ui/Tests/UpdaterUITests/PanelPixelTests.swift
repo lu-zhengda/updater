@@ -74,8 +74,8 @@ final class PanelPixelTests: XCTestCase {
 
     func testContrastOnGlass() {
         onMain {
-            assertContrast(scheme: .light, background: Color.white, opacity: valueOpacity(.light))
-            assertContrast(scheme: .dark, background: Color(white: 0.12), opacity: valueOpacity(.dark))
+            self.assertContrast(scheme: .light, background: Color.white, opacity: valueOpacity(.light))
+            self.assertContrast(scheme: .dark, background: Color(white: 0.12), opacity: valueOpacity(.dark))
         }
     }
 
