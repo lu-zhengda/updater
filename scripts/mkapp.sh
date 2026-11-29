@@ -35,9 +35,11 @@ add_panel_rpath() {
 	fi
 	/usr/bin/install_name_tool -add_rpath "$rpath" "$bin"
 }
+codesign --remove-signature "$BIN" 2>/dev/null || true
 add_panel_rpath "$BIN" "@executable_path/../Frameworks"
 add_panel_rpath "$BIN" "@executable_path"
 add_panel_rpath "$BIN" "@executable_path/Updater.app/Contents/Frameworks"
+codesign --force --sign - "$BIN"
 cp "$BIN" "$APP/Contents/MacOS/updater"
 chmod 755 "$APP/Contents/MacOS/updater"
 cp "$DYLIB" "$APP/Contents/Frameworks/libUpdaterUI.dylib"

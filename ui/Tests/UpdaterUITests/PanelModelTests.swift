@@ -126,11 +126,13 @@ enum RowOutcomeCoverage {
     }
 }
 
-func onMain(_ body: @MainActor () -> Void) {
+func onMain(_ body: @escaping @MainActor () -> Void) {
     let exp = XCTestExpectation(description: "main")
     DispatchQueue.main.async {
-        body()
-        exp.fulfill()
+        MainActor.assumeIsolated {
+            body()
+            exp.fulfill()
+        }
     }
     XCTWaiter().wait(for: [exp], timeout: 10)
 }

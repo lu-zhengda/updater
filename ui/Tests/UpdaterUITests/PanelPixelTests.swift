@@ -124,6 +124,7 @@ final class PanelPixelTests: XCTestCase {
         }
     }
 
+    @MainActor
     private func assertContrast(scheme: ColorScheme, background: Color, opacity: Double) {
         let probe = ZStack {
             background

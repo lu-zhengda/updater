@@ -54,7 +54,7 @@ final class SettingsWindowTests: XCTestCase {
 
     func testWindowTitleMatchesToggle() {
         onMain {
-            let window = SettingsWindowPresenter().makeWindow(root: Color.clear)
+            let window = SettingsWindowPresenter().makeWindow { Color.clear }
             XCTAssertEqual(window.title, "Updater")
             XCTAssertTrue(window.styleMask.contains(.titled))
             XCTAssertTrue(window.styleMask.contains(.closable))
