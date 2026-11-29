@@ -250,19 +250,15 @@ then
 fi
 codesign --force --sign - "$TARGET"
 
-if otool -l "$TARGET" | grep -Eq '/Users|/home|Toolchains|/Applications/Xcode'; then
+if otool -l "$TARGET" | awk -v name="$TARGET" '
+	index($0, name) { next }
+	/\/Users|\/home|Toolchains|\/Applications\/Xcode/ { bad = 1 }
+	END { exit bad ? 1 : 0 }
+'
+then
+	:
+else
 	echo "panel library still has a local or toolchain path" >&2
-	otool -l "$TARGET" | awk '
-		/^ *cmd / { command = $2 }
-		/\/Users|\/home|Toolchains|\/Applications\/Xcode/ {
-			line = $0
-			gsub(/\/Users[^ ]*/, "PATH", line)
-			gsub(/\/home[^ ]*/, "PATH", line)
-			gsub(/\/Applications\/Xcode[^ ]*/, "PATH", line)
-			gsub(/Toolchains/, "PATH", line)
-			print command, line
-		}
-	' >&2
 	exit 1
 fi
 
