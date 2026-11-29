@@ -121,6 +121,18 @@ def patch(data, base, size, deps):
         cmd, cmdsize = struct.unpack_from("<II", data, off)
         if cmdsize < 8 or off + cmdsize > end:
             raise SystemExit("bad load command")
+        if cmd == LC_ID_DYLIB and cmdsize >= 12:
+            stroff = struct.unpack_from("<I", data, off + 8)[0]
+            start = off + stroff
+            stop = off + cmdsize
+            if not (off < start < stop):
+                raise SystemExit("install name is outside its load command")
+            raw = bytes(data[start:stop]).split(b"\0", 1)[0]
+            if raw != WANT_ID:
+                if len(WANT_ID) + 1 > stop - start:
+                    kind = "absolute" if raw.startswith(b"/") else "relative"
+                    raise SystemExit("install name slot is too short (%s)" % kind)
+                data[start:stop] = WANT_ID + b"\0" * (stop - start - len(WANT_ID))
         scrub(data, off, cmd, cmdsize, deps)
         off += cmdsize
 

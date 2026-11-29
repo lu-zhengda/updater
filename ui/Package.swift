@@ -10,7 +10,10 @@ let package = Package(
     targets: [
         .target(
             name: "UpdaterUI",
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [
+                .unsafeFlags(["-install_name", "@rpath/libUpdaterUI.dylib"]),
+            ]
         ),
         .testTarget(
             name: "UpdaterUITests",

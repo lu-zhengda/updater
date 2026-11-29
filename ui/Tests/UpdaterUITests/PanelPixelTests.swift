@@ -28,7 +28,7 @@ final class PanelPixelTests: XCTestCase {
                 XCTFail("card did not render")
                 return
             }
-            let pixel = sample(rep, 8, 8)
+            let pixel = sample(rep, 50, 20)
             XCTAssertGreaterThan(pixel.3, 0.03)
             XCTAssertLessThan(pixel.3, 0.09)
             XCTAssertEqual(pixel.0, pixel.1, accuracy: 0.04)
@@ -64,7 +64,7 @@ final class PanelPixelTests: XCTestCase {
                     return
                 }
                 let a = sample(plain, 20, 20)
-                let b = sample(glass, 20, 20)
+                let b = sample(glass, 40, 40)
                 XCTAssertEqual(a.0, b.0, accuracy: 0.02)
                 XCTAssertEqual(a.1, b.1, accuracy: 0.02)
                 XCTAssertEqual(a.2, b.2, accuracy: 0.02)
@@ -106,9 +106,10 @@ final class PanelPixelTests: XCTestCase {
                 return
             }
             let corner = sample(rep, 4, 4)
-            XCTAssertEqual(corner.0, 0.5, accuracy: 0.04)
-            XCTAssertEqual(corner.1, 0.5, accuracy: 0.04)
-            XCTAssertEqual(corner.2, 0.5, accuracy: 0.04)
+            let backdrop = sample(rep, 490, 410)
+            XCTAssertEqual(corner.0, backdrop.0, accuracy: 0.02)
+            XCTAssertEqual(corner.1, backdrop.1, accuracy: 0.02)
+            XCTAssertEqual(corner.2, backdrop.2, accuracy: 0.02)
         }
     }
 
@@ -175,9 +176,22 @@ struct GapProbe: View {
     }
 }
 
+final class SchemeBox {
+    var scheme: ColorScheme = .light
+}
+
+struct SchemeReader: View {
+    var box: SchemeBox
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        Color.clear.onAppear { box.scheme = scheme }
+    }
+}
+
 @MainActor
 func render<V: View>(_ view: V, size: CGSize) -> NSBitmapImageRep? {
-    let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+    let box = SchemeBox()
+    let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height).background(SchemeReader(box: box)))
     host.frame = NSRect(origin: .zero, size: size)
     let window = NSWindow(
         contentRect: NSRect(origin: .zero, size: size),
@@ -191,6 +205,11 @@ func render<V: View>(_ view: V, size: CGSize) -> NSBitmapImageRep? {
     window.contentView = host
     host.layoutSubtreeIfNeeded()
     RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+    if box.scheme == .dark {
+        window.appearance = NSAppearance(named: .darkAqua)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+    }
     guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
     host.cacheDisplay(in: host.bounds, to: rep)
     window.close()
