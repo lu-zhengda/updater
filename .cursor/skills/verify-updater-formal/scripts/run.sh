@@ -77,6 +77,11 @@ tlc brew-ok.cfg pass
 tlc brew-regress.cfg pass
 
 echo "== Go tests for the same properties =="
+if [ "$(uname)" = Darwin ]; then
+  PANEL_HOST_ONLY=1 sh scripts/build-panel.sh
+  DYLD_LIBRARY_PATH="$root/cmd/updater/panelib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+  export DYLD_LIBRARY_PATH
+fi
 go test -count=1 -timeout 180s \
   -run 'TestIsNewer|TestCleanTagVersionPrefixes|TestParseBrewInfo|TestChecksumForAsset|TestReplaceUpdaterBundle|TestRestoreUpdaterBundle|TestSelfUpgradeGuardrails|TestSelfUpgradeTransaction|TestSelfUpgradeStopsWhenCaskroomIsUnavailable|TestIsUpdaterCaskMatchesNestedBundle|TestSelfUpgradeStopsWhenCaskroomIsIncomplete|TestSelfUpgradeRefusesLowCaskVersion|TestSelfUpgradeBrewRestoresAfterBadResult|TestRecoverStrandedUpdater' \
   ./internal/version/ ./internal/checker/ ./cmd/updater/

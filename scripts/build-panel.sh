@@ -10,11 +10,27 @@ mkdir -p "$OUT"
 
 build_arch() {
 	arch="$1"
-	swift build -c release --package-path "$ROOT/ui" --triple "${arch}-apple-macos26.0" --static-swift-stdlib
+	swift build -c release --package-path "$ROOT/ui" --arch "$arch" --static-swift-stdlib
 }
 
-build_arch arm64
-build_arch x86_64
+want_arm=1
+want_intel=1
+if [ "${PANEL_HOST_ONLY:-}" = 1 ]; then
+	case "$(uname -m)" in
+	arm64) want_intel=0 ;;
+	x86_64) want_arm=0 ;;
+	*)
+		echo "panel build does not know this host" >&2
+		exit 1
+		;;
+	esac
+fi
+if [ "$want_arm" = 1 ]; then
+	build_arch arm64
+fi
+if [ "$want_intel" = 1 ]; then
+	build_arch x86_64
+fi
 
 arm=""
 intel=""
@@ -33,15 +49,21 @@ for dylib in $(find "$ROOT/ui/.build" -name libUpdaterUI.dylib -type f); do
 	esac
 done
 
-if [ -z "$arm" ] || [ -z "$intel" ]; then
-	echo "panel build did not produce both architectures" >&2
+if [ "$want_arm" = 1 ] && [ -z "$arm" ]; then
+	echo "panel build did not produce arm64" >&2
+	exit 1
+fi
+if [ "$want_intel" = 1 ] && [ -z "$intel" ]; then
+	echo "panel build did not produce x86_64" >&2
 	exit 1
 fi
 
-if [ "$arm" = "$intel" ]; then
+if [ -n "$arm" ] && [ -n "$intel" ] && [ "$arm" != "$intel" ]; then
+	lipo -create "$arm" "$intel" -output "$OUT/libUpdaterUI.dylib"
+elif [ -n "$arm" ]; then
 	cp "$arm" "$OUT/libUpdaterUI.dylib"
 else
-	lipo -create "$arm" "$intel" -output "$OUT/libUpdaterUI.dylib"
+	cp "$intel" "$OUT/libUpdaterUI.dylib"
 fi
 
 TARGET="$OUT/libUpdaterUI.dylib"

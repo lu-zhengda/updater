@@ -3,7 +3,7 @@
 package main
 
 /*
-#cgo LDFLAGS: -L${SRCDIR}/panelib -lUpdaterUI -Wl,-rpath,@executable_path/../Frameworks -Wl,-rpath,@executable_path
+#cgo LDFLAGS: -L${SRCDIR}/panelib -lUpdaterUI
 #include <stdlib.h>
 typedef void (*updater_action_fn)(char *kind, char *arg);
 extern void updaterGoAction(char *kind, char *arg);

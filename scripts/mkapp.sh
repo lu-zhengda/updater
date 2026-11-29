@@ -27,6 +27,17 @@ fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 
+add_panel_rpath() {
+	bin="$1"
+	rpath="$2"
+	if otool -l "$bin" | awk '/cmd LC_RPATH/{p=1} p && /path /{print $2; p=0}' | grep -Fx "$rpath" >/dev/null; then
+		return 0
+	fi
+	/usr/bin/install_name_tool -add_rpath "$rpath" "$bin"
+}
+add_panel_rpath "$BIN" "@executable_path/../Frameworks"
+add_panel_rpath "$BIN" "@executable_path"
+add_panel_rpath "$BIN" "@executable_path/Updater.app/Contents/Frameworks"
 cp "$BIN" "$APP/Contents/MacOS/updater"
 chmod 755 "$APP/Contents/MacOS/updater"
 cp "$DYLIB" "$APP/Contents/Frameworks/libUpdaterUI.dylib"

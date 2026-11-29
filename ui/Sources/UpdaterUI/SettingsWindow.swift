@@ -56,7 +56,7 @@ final class SettingsWindowPresenter: NSObject, NSWindowDelegate {
 
     func show<Content: View>(@ViewBuilder root: () -> Content) {
         let fronting = session.open()
-        let window = self.window ?? makeWindow(root: root())
+        let window = self.window ?? makeWindow { root() }
         self.window = window
         apply(fronting, to: window)
     }
