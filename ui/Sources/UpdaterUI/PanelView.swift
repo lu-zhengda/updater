@@ -6,10 +6,20 @@ struct PanelView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    init(store: PanelStore, chrome: Bool = true) {
+        _store = ObservedObject(wrappedValue: store)
+        self.chrome = chrome
+        store.includesIgnoredSection = true
+    }
+
+    private var listsExpanded: Bool {
+        !store.snapshot.updateRows.isEmpty || store.upToDateExpanded || store.ignoredExpanded
+    }
+
     var body: some View {
         Group {
             if chrome {
-                stack.modifier(PanelChrome(listsExpanded: false))
+                stack.modifier(PanelChrome(listsExpanded: listsExpanded))
             } else {
                 stack
             }
@@ -36,6 +46,9 @@ struct PanelView: View {
                 }
             }
             upToDateSection
+            if store.includesIgnoredSection, !store.snapshot.ignoredRows.isEmpty {
+                ignoredSection
+            }
         }
         .padding(12)
         .frame(width: Metrics.panelWidth)
@@ -140,15 +153,62 @@ struct PanelView: View {
         .onTapGesture { store.activate(row) }
         .onContinuousHover { phase in hover(phase, id: row.id) }
         .contextMenu { rowMenu(row) }
-        .accessibilityElement(children: .ignore)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel(row.name)
-        .accessibilityValue(spokenVersion(row))
-        .accessibilityAddTraits(.isButton)
+        .accessibilityValue(rowValue(row))
+        .accessibilityActions { rowActions(row) }
     }
 
     @ViewBuilder
     private func revealedActions(_ row: PanelRow) -> some View {
-        EmptyView()
+        if showsRowActions(row) {
+            HStack(spacing: 8) {
+                if row.ignored {
+                    actionButton("eye", row: row.id, label: "Unignore") {
+                        store.apply(.unignore(row.id))
+                    }
+                } else {
+                    actionButton(row.pinned ? "pin.slash" : "pin", row: row.id, label: row.pinned ? "Unpin" : "Pin") {
+                        store.apply(row.pinned ? .unpin(row.id) : .pin(row.id))
+                    }
+                    actionButton("eye.slash", row: row.id, label: "Ignore") {
+                        store.apply(.ignore(row.id))
+                    }
+                }
+            }
+        }
+    }
+
+    private func actionButton(_ symbol: String, row: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PanelPlainStyle())
+        .accessibilityLabel(label)
+        .preference(key: ActionPresenceKey.self, value: ["\(row)|\(label)"])
+    }
+
+    @ViewBuilder
+    private func rowActions(_ row: PanelRow) -> some View {
+        if row.outcome == .pending || row.outcome == .queued {
+            Button("Update") { store.activate(row) }
+        }
+        Button(row.pinned ? "Unpin" : "Pin") {
+            store.apply(row.pinned ? .unpin(row.id) : .pin(row.id))
+        }
+        Button(row.ignored ? "Unignore" : "Ignore") {
+            store.apply(row.ignored ? .unignore(row.id) : .ignore(row.id))
+        }
+    }
+
+    private func rowValue(_ row: PanelRow) -> String {
+        if row.ignored { return "Ignored" }
+        if row.pinned { return "Pinned, \(spokenVersion(row))" }
+        return spokenVersion(row)
     }
 
     @ViewBuilder
@@ -194,6 +254,26 @@ struct PanelView: View {
         }
     }
 
+    private var ignoredSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            sectionHeader(
+                title: "IGNORED",
+                count: store.snapshot.ignoredRows.count,
+                id: "ignored",
+                expanded: store.ignoredExpanded
+            ) {
+                store.toggleIgnored()
+            }
+            if store.ignoredExpanded {
+                FlatCard {
+                    ForEach(store.snapshot.ignoredRows) { row in
+                        listRow(row)
+                    }
+                }
+            }
+        }
+    }
+
     private func sectionHeader(title: String, count: Int, id: String, expanded: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
@@ -218,6 +298,7 @@ struct PanelView: View {
             .padding(.horizontal, 14)
             .frame(height: 24)
             .contentShape(Rectangle())
+            .preference(key: SectionPresenceKey.self, value: [title])
         }
         .buttonStyle(PanelPlainStyle())
         .accessibilityLabel(title)
@@ -228,6 +309,7 @@ struct PanelView: View {
     private func listRow(_ row: PanelRow) -> some View {
         HStack(spacing: 8) {
             AppIcon(path: row.iconPath, size: 24, dimmed: row.ignored)
+                .preference(key: ActionPresenceKey.self, value: row.ignored ? ["\(row.id)|dimmed-icon"] : [])
             Text(singleLine(row.name))
                 .font(.system(size: 13))
                 .foregroundStyle(Color.primary)
@@ -237,9 +319,17 @@ struct PanelView: View {
             Spacer(minLength: 8)
             if AppControls.showsPin(row.pinned), !showsRowActions(row) {
                 Image(systemName: "pin.fill")
-                    .font(.system(size: 10))
+                    .font(.system(size: 11))
                     .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
                     .accessibilityLabel("Pinned")
+                    .preference(key: ActionPresenceKey.self, value: ["\(row.id)|pin-glyph"])
+            }
+            if row.ignored, !showsRowActions(row) {
+                Image(systemName: "eye.slash")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
+                    .accessibilityLabel("Ignored")
+                    .preference(key: ActionPresenceKey.self, value: ["\(row.id)|ignored-glyph"])
             }
             revealedActions(row)
             Text(singleLine(row.current))
@@ -255,9 +345,10 @@ struct PanelView: View {
         .contentShape(Rectangle())
         .onContinuousHover { phase in hover(phase, id: row.id) }
         .contextMenu { rowMenu(row) }
-        .accessibilityElement(children: .ignore)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel(row.name)
-        .accessibilityValue(row.pinned ? "Pinned, \(row.current)" : row.current)
+        .accessibilityValue(rowValue(row))
+        .accessibilityActions { rowActions(row) }
     }
 
     @ViewBuilder
@@ -267,7 +358,9 @@ struct PanelView: View {
         }
     }
 
-    func showsRowActions(_ row: PanelRow) -> Bool { false }
+    func showsRowActions(_ row: PanelRow) -> Bool {
+        store.revealsActions(for: row.id)
+    }
 
     private func hover(_ phase: HoverPhase, id: String) {
         switch phase {

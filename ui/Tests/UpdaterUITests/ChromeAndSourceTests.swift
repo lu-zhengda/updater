@@ -89,6 +89,8 @@ final class SourceContractTests: XCTestCase {
             XCTAssertFalse(text.contains(banned), banned)
         }
         XCTAssertTrue(text.contains("title = \"Updater\""))
+        XCTAssertTrue(text.contains(".regular.tint(Color.black.opacity(0.2))"))
+        XCTAssertTrue(text.contains("scheme == .dark ? 1"))
         XCTAssertFalse(text.contains("LinearGradient(colors: [Color(red:"))
     }
 }

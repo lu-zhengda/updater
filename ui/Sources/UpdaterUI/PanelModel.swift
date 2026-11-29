@@ -320,6 +320,8 @@ enum PanelKey: Equatable {
     case settings
     case quit
     case escape
+    case pin
+    case ignore
 }
 
 @MainActor
@@ -361,6 +363,7 @@ final class PanelStore: ObservableObject {
             }
             return copy
         }
+        layoutToken = snapshot.layoutToken
         noteStructureChanged()
         onCommand(command.panelCommand)
     }
@@ -426,6 +429,10 @@ final class PanelStore: ObservableObject {
             onCommand(.settings)
         case .quit:
             onCommand(.quit)
+        case .pin:
+            toggleFocusedPin()
+        case .ignore:
+            toggleFocusedIgnore()
         case .up:
             move(-1)
         case .down:
@@ -491,6 +498,26 @@ final class PanelStore: ObservableObject {
         }
         let next = index + delta
         if targets.indices.contains(next) { self.focusID = targets[next] }
+    }
+
+    func revealsActions(for id: String) -> Bool {
+        guard visibleRowIDs().contains(id) else { return false }
+        return pointer.matches(id) || focusID == id
+    }
+
+    private func focusedRow() -> PanelRow? {
+        guard let focusID else { return nil }
+        return snapshot.rows.first { $0.id == focusID }
+    }
+
+    private func toggleFocusedPin() {
+        guard let row = focusedRow() else { return }
+        apply(row.pinned ? .unpin(row.id) : .pin(row.id))
+    }
+
+    private func toggleFocusedIgnore() {
+        guard let row = focusedRow() else { return }
+        apply(row.ignored ? .unignore(row.id) : .ignore(row.id))
     }
 
     private func activateFocused() {

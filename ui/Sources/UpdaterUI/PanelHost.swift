@@ -190,27 +190,40 @@ final class PanelHost: NSObject {
     }
 
     private func key(from event: NSEvent) -> PanelKey? {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let chars = event.charactersIgnoringModifiers ?? ""
-        if flags.contains(.command) {
-            switch chars.lowercased() {
-            case "r": return .check
-            case "u": return .updateAll
-            case ",": return .settings
-            case "q": return .quit
-            default: return nil
-            }
-        }
-        if !flags.intersection([.command, .control, .option]).isEmpty { return nil }
-        switch event.keyCode {
-        case 126: return .up
-        case 125: return .down
-        case 123: return .left
-        case 124: return .right
-        case 36, 49: return .activate
-        case 53: return .escape
+        panelKey(
+            characters: event.charactersIgnoringModifiers ?? "",
+            flags: event.modifierFlags,
+            keyCode: event.keyCode
+        )
+    }
+}
+
+func panelKey(characters: String, flags: NSEvent.ModifierFlags, keyCode: UInt16) -> PanelKey? {
+    let deviceFlags = flags.intersection(.deviceIndependentFlagsMask)
+    let chars = characters.lowercased()
+    if deviceFlags.contains(.command) {
+        switch chars {
+        case "r": return .check
+        case "u": return .updateAll
+        case ",": return .settings
+        case "q": return .quit
         default: return nil
         }
+    }
+    if !deviceFlags.intersection([.command, .control, .option]).isEmpty { return nil }
+    switch chars {
+    case "p": return .pin
+    case "i": return .ignore
+    default: break
+    }
+    switch keyCode {
+    case 126: return .up
+    case 125: return .down
+    case 123: return .left
+    case 124: return .right
+    case 36, 49: return .activate
+    case 53: return .escape
+    default: return nil
     }
 }
 

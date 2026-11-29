@@ -14,11 +14,14 @@ enum Metrics {
 }
 
 func valueOpacity(_ scheme: ColorScheme) -> Double {
-    Metrics.valueOpacity
+    scheme == .dark ? 1 : Metrics.valueOpacity
 }
 
 func panelGlass(scheme: ColorScheme, listsExpanded: Bool) -> Glass {
-    .regular
+    if scheme == .dark, listsExpanded {
+        return .regular.tint(Color.black.opacity(0.2))
+    }
+    return .regular
 }
 
 func singleLine(_ text: String) -> String {
@@ -64,6 +67,20 @@ enum Solid {
 
     static func accent(_ scheme: ColorScheme) -> Color { color(.controlAccentColor, scheme) }
     static func green(_ scheme: ColorScheme) -> Color { color(.systemGreen, scheme) }
+}
+
+struct ActionPresenceKey: PreferenceKey {
+    static var defaultValue: Set<String> = []
+    static func reduce(value: inout Set<String>, nextValue: () -> Set<String>) {
+        value.formUnion(nextValue())
+    }
+}
+
+struct SectionPresenceKey: PreferenceKey {
+    static var defaultValue: Set<String> = []
+    static func reduce(value: inout Set<String>, nextValue: () -> Set<String>) {
+        value.formUnion(nextValue())
+    }
 }
 
 struct PanelFrameKey: PreferenceKey {
