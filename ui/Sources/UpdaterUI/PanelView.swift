@@ -484,7 +484,6 @@ struct PanelChrome: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: Metrics.panelRadius, style: .continuous)
         filled(content, shape: shape)
-            .wrappedInGlassContainer()
             .mask(shape)
             .overlay {
                 if contrast == .increased {
@@ -496,17 +495,16 @@ struct PanelChrome: ViewModifier {
     private func underlaid<S: InsettableShape>(_ content: Content, shape: S) -> some View {
         let glass: Glass = scheme == .dark ? .regular : panelGlass(scheme: scheme, listsExpanded: listsExpanded)
         let underlay = scheme == .dark ? PanelFit.darkUnderlay + (listsExpanded ? PanelFit.openListBoost : 0) : 0
-        return content
-            .background {
-                if underlay > 0 {
-                    shape.fill(Color.black.opacity(underlay))
-                        .allowsHitTesting(false)
-                }
+        return ZStack {
+            shape.fill(Color.clear)
+                .glassEffect(glass, in: shape)
+                .wrappedInGlassContainer()
+            if underlay > 0 {
+                shape.fill(Color.black.opacity(underlay))
+                    .allowsHitTesting(false)
             }
-            .background {
-                shape.fill(Color.clear)
-                    .glassEffect(glass, in: shape)
-            }
+            content
+        }
     }
 
     @ViewBuilder
