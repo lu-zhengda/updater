@@ -1,0 +1,235 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/lu-zhengda/updater/internal/app"
+	"github.com/lu-zhengda/updater/internal/checker"
+	"github.com/lu-zhengda/updater/internal/config"
+)
+
+type panelController interface {
+	publish(panelSnapshot)
+	setIcon([]byte) error
+	start() error
+	stop()
+	show()
+}
+
+type nopPanel struct{}
+
+func (nopPanel) publish(panelSnapshot) {}
+
+func (nopPanel) setIcon([]byte) error { return nil }
+
+func (nopPanel) start() error { return nil }
+
+func (nopPanel) stop() {}
+
+func (nopPanel) show() {}
+
+var panelUI panelController = nopPanel{}
+
+type panelAction struct {
+	kind string
+	arg  string
+}
+
+var panelActions = make(chan panelAction, 64)
+
+func enqueuePanelAction(kind, arg string) {
+	action := panelAction{kind: kind, arg: arg}
+	if kind == "quit" {
+		go func() { panelActions <- action }()
+		return
+	}
+	select {
+	case panelActions <- action:
+	default:
+	}
+}
+
+func showMenuPanel() {
+	panelUI.show()
+}
+
+type panelSnapshot struct {
+	Phase               string     `json:"phase"`
+	Checked             int        `json:"checked"`
+	Total               int        `json:"total"`
+	MinutesLeft         *int       `json:"minutesLeft,omitempty"`
+	UpdateAutomatically bool       `json:"updateAutomatically"`
+	CheckHours          int        `json:"checkHours"`
+	OpenAtLogin         bool       `json:"openAtLogin"`
+	Rows                []panelRow `json:"rows"`
+}
+
+type panelRow struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Current  string   `json:"current,omitempty"`
+	Latest   string   `json:"latest,omitempty"`
+	Native   bool     `json:"native,omitempty"`
+	Pinned   bool     `json:"pinned,omitempty"`
+	Ignored  bool     `json:"ignored,omitempty"`
+	IconPath string   `json:"iconPath,omitempty"`
+	Outcome  string   `json:"outcome"`
+	Progress *float64 `json:"progress,omitempty"`
+}
+
+type panelVisual struct {
+	outcome  string
+	progress *float64
+}
+
+type panelBuild struct {
+	cfg         *config.Config
+	discovered  []*app.App
+	results     []*checker.UpdateResult
+	phase       string
+	checked     int
+	openAtLogin bool
+	visuals     map[string]panelVisual
+	minutesLeft *int
+}
+
+func panelRowID(item *app.App) string {
+	if item == nil {
+		return ""
+	}
+	if item.BundleID != "" {
+		return item.BundleID
+	}
+	return item.Name
+}
+
+func buildPanelSnapshot(in panelBuild) panelSnapshot {
+	byID := map[string]*checker.UpdateResult{}
+	for _, result := range in.results {
+		if result == nil || result.App == nil {
+			continue
+		}
+		byID[panelRowID(result.App)] = result
+	}
+	rows := make([]panelRow, 0, len(in.discovered))
+	total := 0
+	for _, item := range in.discovered {
+		if item == nil {
+			continue
+		}
+		id := panelRowID(item)
+		if id == "" {
+			continue
+		}
+		ignored := in.cfg != nil && in.cfg.IsIgnored(id)
+		if !ignored {
+			total++
+		}
+		var visual *panelVisual
+		if in.visuals != nil {
+			if found, ok := in.visuals[id]; ok {
+				visual = &found
+			}
+		}
+		rows = append(rows, classifyPanelRow(item, byID[id], in.cfg, visual))
+	}
+	phase := in.phase
+	if phase == "" {
+		phase = derivePanelPhase(rows)
+	}
+	hours := 24
+	auto := false
+	if in.cfg != nil {
+		hours = in.cfg.ScheduleIntervalOrDefault()
+		auto = in.cfg.YOLOMode
+	}
+	return panelSnapshot{
+		Phase:               phase,
+		Checked:             in.checked,
+		Total:               total,
+		MinutesLeft:         in.minutesLeft,
+		UpdateAutomatically: auto,
+		CheckHours:          hours,
+		OpenAtLogin:         in.openAtLogin,
+		Rows:                rows,
+	}
+}
+
+func classifyPanelRow(item *app.App, result *checker.UpdateResult, cfg *config.Config, visual *panelVisual) panelRow {
+	id := panelRowID(item)
+	row := panelRow{
+		ID:       id,
+		Name:     item.Name,
+		Current:  item.Version,
+		IconPath: item.Path,
+		Outcome:  "current",
+	}
+	if cfg != nil {
+		row.Pinned = cfg.IsPinned(id)
+		row.Ignored = cfg.IsIgnored(id)
+	}
+	if result != nil {
+		if result.CurrentVersion != "" {
+			row.Current = result.CurrentVersion
+		}
+		if result.Error == nil && result.HasUpdate && !row.Pinned && !row.Ignored {
+			row.Outcome = "pending"
+			row.Latest = result.LatestVersion
+			row.Native = result.NativeUpgrade
+		}
+	}
+	if row.Ignored {
+		row.Outcome = "current"
+		row.Latest = ""
+		row.Native = false
+		row.Progress = nil
+		return row
+	}
+	if visual != nil && visual.outcome != "" {
+		row.Outcome = visual.outcome
+		row.Progress = visual.progress
+		if visual.outcome == "current" {
+			row.Latest = ""
+			row.Native = false
+		}
+	}
+	return row
+}
+
+func derivePanelPhase(rows []panelRow) string {
+	pending := false
+	for _, row := range rows {
+		switch row.Outcome {
+		case "active", "queued", "done":
+			return "updating"
+		case "pending":
+			pending = true
+		}
+	}
+	if pending {
+		return "updates"
+	}
+	return "upToDate"
+}
+
+func marshalPanel(snap panelSnapshot) ([]byte, error) {
+	data, err := json.Marshal(snap)
+	if err != nil {
+		return nil, fmt.Errorf("panel snapshot: %w", err)
+	}
+	return data, nil
+}
+
+func panelHours(arg string) int {
+	switch arg {
+	case "1":
+		return 1
+	case "6":
+		return 6
+	case "24":
+		return 24
+	default:
+		return 0
+	}
+}

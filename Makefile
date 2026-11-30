@@ -7,15 +7,18 @@ PREFIX  := /usr/local
 # Keep cgo's deployment target aligned with packaging/Info.plist.
 export CGO_CFLAGS   ?= -O2 -g -mmacosx-version-min=26.0
 export CGO_CXXFLAGS ?= -O2 -g -mmacosx-version-min=26.0
-export CGO_LDFLAGS  ?= -O2 -g -mmacosx-version-min=26.0
+export CGO_LDFLAGS  ?= -O2 -g -mmacosx-version-min=26.0 -Wl,-headerpad_max_install_names
 
-.PHONY: build app install install-app uninstall clean test
+.PHONY: build app panel install install-app uninstall clean test
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o $(APP) $(PKG)
 
+panel:
+	sh scripts/build-panel.sh
+
 # Assemble Updater.app (menu bar app; same binary also provides CLI/TUI).
-app: build
+app: panel build
 	sh scripts/mkapp.sh $(APP) $(VERSION) .
 
 # Install Updater.app to /Applications and launch it.
@@ -33,7 +36,8 @@ uninstall:
 
 clean:
 	rm -f $(APP)
-	rm -rf Updater.app
+	rm -rf Updater.app cmd/updater/panelib ui/.build
 
-test:
-	go test -race ./...
+test: panel
+	swift test --package-path ui
+	DYLD_LIBRARY_PATH="$(CURDIR)/cmd/updater/panelib:$$DYLD_LIBRARY_PATH" go test -race ./...

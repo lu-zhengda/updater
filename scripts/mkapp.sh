@@ -19,11 +19,31 @@ OUT="$3"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 APP="$OUT/Updater.app"
+DYLIB="$ROOT/cmd/updater/panelib/libUpdaterUI.dylib"
+if [ ! -f "$DYLIB" ]; then
+	echo "missing panel library; run scripts/build-panel.sh" >&2
+	exit 1
+fi
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 
+add_panel_rpath() {
+	bin="$1"
+	rpath="$2"
+	if otool -l "$bin" | awk '/cmd LC_RPATH/{p=1} p && /path /{print $2; p=0}' | grep -Fx "$rpath" >/dev/null; then
+		return 0
+	fi
+	/usr/bin/install_name_tool -add_rpath "$rpath" "$bin"
+}
+codesign --remove-signature "$BIN" 2>/dev/null || true
+add_panel_rpath "$BIN" "@executable_path/../Frameworks"
+add_panel_rpath "$BIN" "@executable_path"
+add_panel_rpath "$BIN" "@executable_path/Updater.app/Contents/Frameworks"
+codesign --force --sign - "$BIN"
 cp "$BIN" "$APP/Contents/MacOS/updater"
 chmod 755 "$APP/Contents/MacOS/updater"
+cp "$DYLIB" "$APP/Contents/Frameworks/libUpdaterUI.dylib"
+chmod 755 "$APP/Contents/Frameworks/libUpdaterUI.dylib"
 cp "$ROOT/packaging/Updater.icns" "$APP/Contents/Resources/Updater.icns"
 sed "s/__VERSION__/${VERSION#v}/g" "$ROOT/packaging/Info.plist" > "$APP/Contents/Info.plist"
 
@@ -58,6 +78,35 @@ codesign_target() {
 			"$1"
 	fi
 }
+
+sign_library() {
+	if [ -n "${MACOS_KEYCHAIN_PATH:-}" ]; then
+		/usr/bin/codesign \
+			--force \
+			--sign "$SIGNING_IDENTITY" \
+			--keychain "$MACOS_KEYCHAIN_PATH" \
+			--identifier "com.updater.app.ui" \
+			--options runtime \
+			--timestamp \
+			"$APP/Contents/Frameworks/libUpdaterUI.dylib"
+	elif [ "$SIGNING_IDENTITY" = "-" ]; then
+		/usr/bin/codesign \
+			--force \
+			--sign - \
+			--identifier "com.updater.app.ui" \
+			"$APP/Contents/Frameworks/libUpdaterUI.dylib"
+	else
+		/usr/bin/codesign \
+			--force \
+			--sign "$SIGNING_IDENTITY" \
+			--identifier "com.updater.app.ui" \
+			--options runtime \
+			--timestamp \
+			"$APP/Contents/Frameworks/libUpdaterUI.dylib"
+	fi
+}
+
+sign_library
 
 if [ "$SIGNING_IDENTITY" = "-" ]; then
 	/usr/bin/codesign \

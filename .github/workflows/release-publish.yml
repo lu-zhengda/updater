@@ -97,11 +97,14 @@ jobs:
         with:
           go-version: "1.27.x"
 
+      - name: Panel library
+        run: PANEL_HOST_ONLY=1 sh scripts/build-panel.sh
+
       - name: Vet
         run: go vet ./...
 
       - name: Test
-        run: go test -race ./...
+        run: DYLD_LIBRARY_PATH="$PWD/cmd/updater/panelib" go test -race ./...
 
       - name: Import Developer ID certificate
         env:
