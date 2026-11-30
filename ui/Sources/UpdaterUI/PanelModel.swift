@@ -331,6 +331,7 @@ final class PanelStore: ObservableObject {
     @Published var focusID: String?
     @Published var upToDateExpanded = false
     @Published var ignoredExpanded = false
+    @Published var panelLimit: CGFloat = 720
     @Published private(set) var hoverArmed = false
 
     var includesIgnoredSection = false
@@ -387,6 +388,11 @@ final class PanelStore: ObservableObject {
         noteStructureChanged()
     }
 
+    func togglePinned(_ id: String) {
+        guard let row = snapshot.rows.first(where: { $0.id == id }) else { return }
+        apply(row.pinned ? .unpin(id) : .pin(id))
+    }
+
     func pointerMoved(over id: String, at location: CGPoint) {
         if let lastPointer, moved(from: lastPointer, to: location) {
             hoverArmed = true
@@ -398,6 +404,21 @@ final class PanelStore: ObservableObject {
 
     func pointerEnded(_ id: String) {
         if pointer.matches(id) { pointer = .none }
+    }
+
+    func pointerPressed(_ id: String, down: Bool) {
+        guard !id.isEmpty else { return }
+        if down {
+            pointer = .press(id)
+            hoverArmed = true
+        } else if case .press(let current) = pointer, current == id {
+            pointer = .hover(id)
+        }
+    }
+
+    func noteScrolled(from old: CGFloat, to new: CGFloat) {
+        guard abs(new - old) >= 1 else { return }
+        clearHover()
     }
 
     func clearHover() {

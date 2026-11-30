@@ -37,14 +37,38 @@ struct HoverPlate: View {
 }
 
 struct FlatCard<Content: View>: View {
+    @Environment(\.panelDidScroll) private var panelDidScroll
     @ViewBuilder var content: Content
+    @State private var contentHeight: CGFloat = 0
+
     var body: some View {
-        VStack(spacing: 0) { content }
-            .padding(4)
-            .background {
-                RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous)
-                    .fill(Color.primary.opacity(Metrics.cardFill))
+        let cap = PanelFit.visibleListHeight
+        ScrollView {
+            VStack(spacing: 0) { content }
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: CardContentHeightKey.self, value: proxy.size.height)
+                    }
+                }
+        }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
+        .onPreferenceChange(CardContentHeightKey.self) { next in
+            if next > 1, abs(next - contentHeight) > 0.5 {
+                contentHeight = next
             }
+        }
+        .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }, action: { old, new in
+            panelDidScroll(old, new)
+        })
+        .frame(height: contentHeight > 1 ? min(contentHeight, cap) : nil)
+        .frame(maxHeight: cap)
+        .padding(4)
+        .background {
+            RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous)
+                .fill(Color.primary.opacity(Metrics.cardFill))
+        }
+        .preference(key: ListOverflowKey.self, value: contentHeight > cap + 1)
     }
 }
 
@@ -87,5 +111,34 @@ struct PanelFrameKey: PreferenceKey {
     static var defaultValue: [String: Anchor<CGRect>] = [:]
     static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
         value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
+private struct PanelDidScrollKey: EnvironmentKey {
+    static let defaultValue: (CGFloat, CGFloat) -> Void = { _, _ in }
+}
+
+private struct PanelPressKey: EnvironmentKey {
+    static let defaultValue: (String, Bool) -> Void = { _, _ in }
+}
+
+private struct PressTargetKey: EnvironmentKey {
+    static let defaultValue = ""
+}
+
+extension EnvironmentValues {
+    var panelDidScroll: (CGFloat, CGFloat) -> Void {
+        get { self[PanelDidScrollKey.self] }
+        set { self[PanelDidScrollKey.self] = newValue }
+    }
+
+    var panelPress: (String, Bool) -> Void {
+        get { self[PanelPressKey.self] }
+        set { self[PanelPressKey.self] = newValue }
+    }
+
+    var pressTarget: String {
+        get { self[PressTargetKey.self] }
+        set { self[PressTargetKey.self] = newValue }
     }
 }

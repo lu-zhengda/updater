@@ -108,6 +108,7 @@ struct PanelView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(PanelPlainStyle())
+        .environment(\.pressTarget, "all")
         .accessibilityLabel("Update All")
         .onContinuousHover { phase in
             hover(phase, id: "all")
@@ -136,6 +137,7 @@ struct PanelView: View {
                     .monospacedDigit()
                     .lineLimit(1)
                     .fixedSize()
+                    .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["version-\(row.id)": $0] }
             }
             .layoutPriority(1)
             .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["name-\(row.id)": $0] }
@@ -148,6 +150,8 @@ struct PanelView: View {
         }
         .padding(.horizontal, 8)
         .frame(height: 46)
+        .environment(\.pressTarget, row.id)
+        .simultaneousGesture(pressGesture(row.id))
         .background { if let pressed = store.pointer.plate(row.id) { HoverPlate(pressed: pressed) } }
         .contentShape(Rectangle())
         .onTapGesture { store.activate(row) }
@@ -282,6 +286,7 @@ struct PanelView: View {
                     .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
                     .lineLimit(1)
                     .fixedSize()
+                    .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["section-\(id)": $0] }
                 Text("\(count)")
                     .font(.system(size: 11))
                     .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
@@ -316,6 +321,7 @@ struct PanelView: View {
                 .lineLimit(1)
                 .fixedSize()
                 .layoutPriority(1)
+                .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["name-\(row.id)": $0] }
             Spacer(minLength: 8)
             if AppControls.showsPin(row.pinned), !showsRowActions(row) {
                 Image(systemName: "pin.fill")
@@ -329,6 +335,7 @@ struct PanelView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
                     .accessibilityLabel("Ignored")
+                    .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["glyph-ignored-\(row.id)": $0] }
                     .preference(key: ActionPresenceKey.self, value: ["\(row.id)|ignored-glyph"])
             }
             revealedActions(row)
@@ -338,9 +345,12 @@ struct PanelView: View {
                 .monospacedDigit()
                 .lineLimit(1)
                 .fixedSize()
+                .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["version-\(row.id)": $0] }
         }
         .padding(.horizontal, 8)
         .frame(height: 34)
+        .environment(\.pressTarget, row.id)
+        .simultaneousGesture(pressGesture(row.id))
         .background { if let pressed = store.pointer.plate(row.id) { HoverPlate(pressed: pressed) } }
         .contentShape(Rectangle())
         .onContinuousHover { phase in hover(phase, id: row.id) }
@@ -360,6 +370,12 @@ struct PanelView: View {
 
     func showsRowActions(_ row: PanelRow) -> Bool {
         store.revealsActions(for: row.id)
+    }
+
+    private func pressGesture(_ id: String) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { _ in store.pointerPressed(id, down: true) }
+            .onEnded { _ in store.pointerPressed(id, down: false) }
     }
 
     private func hover(_ phase: HoverPhase, id: String) {
@@ -391,8 +407,10 @@ struct PanelIconButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(PanelPlainStyle())
+        .environment(\.pressTarget, id)
         .disabled(disabled)
         .accessibilityLabel(label)
+        .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["glyph-\(id)": $0] }
         .onContinuousHover { phase in
             switch phase {
             case .active(let location):
@@ -405,8 +423,18 @@ struct PanelIconButton: View {
 }
 
 struct PanelPlainStyle: ButtonStyle {
+    @Environment(\.panelPress) private var panelPress
+    @Environment(\.pressTarget) private var pressTarget
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .onChange(of: configuration.isPressed) { _, down in
+                let id = pressTarget
+                let press = panelPress
+                DispatchQueue.main.async {
+                    press(id, down)
+                }
+            }
     }
 }
 
@@ -461,15 +489,25 @@ struct PanelChrome: ViewModifier {
             .wrappedInGlassContainer()
             .mask(shape)
             .overlay {
-                if scheme == .dark, listsExpanded {
-                    shape.fill(Color.black.opacity(0.2)).allowsHitTesting(false)
-                }
-            }
-            .overlay {
                 if contrast == .increased {
                     shape.strokeBorder(Color.primary, lineWidth: 1)
                 }
             }
+    }
+
+    private func underlaid<S: InsettableShape>(_ content: Content, shape: S) -> some View {
+        let glass: Glass = scheme == .dark ? .regular : panelGlass(scheme: scheme, listsExpanded: listsExpanded)
+        let underlay = scheme == .dark ? PanelFit.darkUnderlay + (listsExpanded ? 0.03 : 0) : 0
+        return content.background {
+            ZStack {
+                shape.fill(Color.clear)
+                    .glassEffect(glass, in: shape)
+                if underlay > 0 {
+                    shape.fill(Color.black.opacity(underlay))
+                        .allowsHitTesting(false)
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -477,7 +515,7 @@ struct PanelChrome: ViewModifier {
         if reduceTransparency {
             content.background(Color(nsColor: .windowBackgroundColor), in: shape)
         } else {
-            content.glassEffect(panelGlass(scheme: scheme, listsExpanded: listsExpanded), in: shape)
+            underlaid(content, shape: shape)
         }
     }
 }

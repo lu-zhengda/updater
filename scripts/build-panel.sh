@@ -10,7 +10,9 @@ mkdir -p "$OUT"
 
 build_arch() {
 	arch="$1"
-	swift build -c release --package-path "$ROOT/ui" --arch "$arch" --static-swift-stdlib
+	swift build -c release --package-path "$ROOT/ui" --arch "$arch" --static-swift-stdlib >&2
+	bin=$(swift build -c release --package-path "$ROOT/ui" --arch "$arch" --static-swift-stdlib --show-bin-path) || return 1
+	printf '%s\n' "$bin" | awk 'NF { last = $0 } END { print last }'
 }
 
 want_arm=1
@@ -25,33 +27,27 @@ if [ "${PANEL_HOST_ONLY:-}" = 1 ]; then
 		;;
 	esac
 fi
-if [ "$want_arm" = 1 ]; then
-	build_arch arm64
-fi
-if [ "$want_intel" = 1 ]; then
-	build_arch x86_64
-fi
-
 arm=""
 intel=""
-for dylib in $(find "$ROOT/ui/.build" -name libUpdaterUI.dylib -type f); do
+take_dylib() {
+	bin="$1"
+	dylib="$bin/libUpdaterUI.dylib"
 	case "$dylib" in
-	*/release/*) ;;
-	*) continue ;;
+	*.dSYM/*) return 1 ;;
 	esac
-	case "$dylib" in
-	*.dSYM/*) continue ;;
-	esac
-	info=$(lipo -info "$dylib" 2>/dev/null || true)
-	case "$info" in
-	*arm64*x86_64*|*x86_64*arm64*) continue ;;
-	esac
-	nm -gU "$dylib" 2>/dev/null | grep -q ' _updater_ui_start$' || continue
-	case "$info" in
-	*arm64*) arm="$dylib" ;;
-	*x86_64*) intel="$dylib" ;;
-	esac
-done
+	if [ ! -f "$dylib" ]; then
+		echo "panel build did not produce libUpdaterUI.dylib" >&2
+		return 1
+	fi
+	nm -gU "$dylib" 2>/dev/null | grep -q ' _updater_ui_start$' || return 1
+	printf '%s\n' "$dylib"
+}
+if [ "$want_arm" = 1 ]; then
+	arm=$(take_dylib "$(build_arch arm64)") || arm=""
+fi
+if [ "$want_intel" = 1 ]; then
+	intel=$(take_dylib "$(build_arch x86_64)") || intel=""
+fi
 
 if [ "$want_arm" = 1 ] && [ -z "$arm" ]; then
 	echo "panel build did not produce arm64" >&2

@@ -62,6 +62,7 @@ final class PanelHost: NSObject {
     func showPanel() {
         store.clearHover()
         ensurePanel()
+        refreshLimit()
         store.focusFirst()
         panel?.orderFrontRegardless()
         reposition()
@@ -70,7 +71,8 @@ final class PanelHost: NSObject {
 
     func resize(to size: CGSize) {
         guard let panel, size.width > 1, size.height > 1 else { return }
-        let next = NSSize(width: ceil(size.width), height: ceil(size.height))
+        refreshLimit()
+        let next = NSSize(width: ceil(size.width), height: ceil(min(size.height, store.panelLimit)))
         let current = panel.contentView?.bounds.size ?? panel.frame.size
         guard abs(current.width - next.width) > 1 || abs(current.height - next.height) > 1 else { return }
         panel.setContentSize(next)
@@ -79,17 +81,27 @@ final class PanelHost: NSObject {
 
     func reposition() {
         guard let panel, let button = statusItem?.button, let buttonWindow = button.window else { return }
-        let rect = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
-        var frame = panel.frame
-        frame.origin.x = rect.midX - frame.width / 2
-        frame.origin.y = rect.minY - frame.height - 4
-        let screen = buttonWindow.screen ?? NSScreen.main
-        if let visible = screen?.visibleFrame {
-            if frame.maxX > visible.maxX { frame.origin.x = visible.maxX - frame.width - 4 }
-            if frame.minX < visible.minX { frame.origin.x = visible.minX + 4 }
-            if frame.minY < visible.minY { frame.origin.y = rect.maxY + 4 }
+        let anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        let visible = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame ?? panel.frame
+        let placed = PanelPlacement.frame(content: panel.frame.size, anchor: anchor, visible: visible)
+        panel.setFrame(placed, display: true)
+    }
+
+    private func refreshLimit() {
+        let next = currentLimit()
+        if abs(next - store.panelLimit) > 1 {
+            store.panelLimit = next
         }
-        panel.setFrame(frame, display: true)
+    }
+
+    private func currentLimit() -> CGFloat {
+        guard let button = statusItem?.button, let buttonWindow = button.window else {
+            let visible = NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 800)
+            return max(1, visible.height - PanelFit.screenMargin * 2)
+        }
+        let anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        let visible = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 800)
+        return PanelPlacement.maxHeight(anchor: anchor, visible: visible)
     }
 
     func perform(_ command: PanelCommand) {
@@ -238,15 +250,23 @@ struct PanelSizeKey: PreferenceKey {
 struct PanelRoot: View {
     @ObservedObject var store: PanelStore
     var body: some View {
-        PanelView(store: store)
-            .background(PanelCorners())
-            .background(
-                GeometryReader { proxy in
-                    Color.clear.preference(key: PanelSizeKey.self, value: proxy.size)
-                }
-            )
-            .onPreferenceChange(PanelSizeKey.self) { size in
-                PanelHost.shared.resize(to: size)
+        FittingScroll(maxHeight: store.panelLimit) {
+            PanelView(store: store)
+                .background(PanelCorners())
+        }
+        .environment(\.panelDidScroll) { old, new in
+            store.noteScrolled(from: old, to: new)
+        }
+        .environment(\.panelPress) { id, down in
+            store.pointerPressed(id, down: down)
+        }
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(key: PanelSizeKey.self, value: proxy.size)
             }
+        )
+        .onPreferenceChange(PanelSizeKey.self) { size in
+            PanelHost.shared.resize(to: size)
+        }
     }
 }
