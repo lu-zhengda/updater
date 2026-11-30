@@ -373,9 +373,19 @@ struct PanelView: View {
     }
 
     private func pressGesture(_ id: String) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { _ in store.pointerPressed(id, down: true) }
-            .onEnded { _ in store.pointerPressed(id, down: false) }
+        LongPressGesture(minimumDuration: 0, maximumDistance: 40)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                switch value {
+                case .first(true), .second(true, _):
+                    store.pointerPressed(id, down: true)
+                case .first(false), .second(false, _):
+                    break
+                }
+            }
+            .onEnded { _ in
+                store.pointerPressed(id, down: false)
+            }
     }
 
     private func hover(_ phase: HoverPhase, id: String) {

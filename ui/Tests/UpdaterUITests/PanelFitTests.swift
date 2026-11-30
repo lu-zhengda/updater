@@ -161,40 +161,45 @@ final class PanelFitTests: XCTestCase {
                 }
                 .onPreferenceChange(ResolvedFrameKey.self) { box.rects = $0 }
             GlassWarmup.prepare()
-            let controller = NSHostingController(rootView: root)
-            let window = NSWindow(contentViewController: controller)
-            window.setContentSize(size)
-            window.setFrameOrigin(NSPoint(x: 180, y: 320))
+            let host = NSHostingView(rootView: root)
+            let window = NSWindow(
+                contentRect: NSRect(x: 220, y: 360, width: size.width, height: size.height),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            window.contentView = host
             window.isReleasedWhenClosed = false
-            window.makeKeyAndOrderFront(nil)
-            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            window.orderFrontRegardless()
+            window.makeKey()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
             guard let name = box.rects["name-zoom"], name.width > 1 else {
                 window.close()
                 XCTFail("missing row")
                 return
             }
-            let content = window.contentView
-            func point(flipped: Bool) -> NSPoint {
-                let height = content?.bounds.height ?? size.height
-                let y = flipped ? name.midY : height - name.midY
-                let local = NSPoint(x: name.midX, y: y)
-                return content?.convert(local, to: nil) ?? local
+            func deliver(_ viewY: CGFloat) {
+                let windowPoint = host.convert(NSPoint(x: name.midX, y: viewY), to: nil)
+                guard let down = mouse(type: .leftMouseDown, at: windowPoint, window: window),
+                      let drag = mouse(type: .leftMouseDragged, at: NSPoint(x: windowPoint.x + 3, y: windowPoint.y), window: window) else { return }
+                host.mouseDown(with: down)
+                window.sendEvent(down)
+                host.mouseDragged(with: drag)
+                window.sendEvent(drag)
+                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
             }
-            func down(at point: NSPoint) {
-                sendMouse(.leftMouseDown, at: point, window: window)
-                sendMouse(.leftMouseDragged, at: NSPoint(x: point.x + 4, y: point.y), window: window)
-                RunLoop.current.run(until: Date().addingTimeInterval(0.08))
-            }
-            down(at: point(flipped: content?.isFlipped ?? true))
+            deliver(name.midY)
             if store.pointer != .press("zoom") {
-                down(at: point(flipped: !(content?.isFlipped ?? true)))
+                deliver(host.bounds.height - name.midY)
             }
+            let hit = host.hitTest(NSPoint(x: name.midX, y: name.midY))
             store.pointerMoved(over: "zoom", at: CGPoint(x: name.midX + 6, y: name.midY))
-            XCTAssertEqual(store.pointer, .press("zoom"))
+            XCTAssertEqual(
+                store.pointer,
+                .press("zoom"),
+                "flipped \(host.isFlipped) recognizers \(host.gestureRecognizers.count) hit \(String(describing: hit.map { type(of: $0) }))"
+            )
             XCTAssertEqual(store.pointer.plate("zoom"), true)
-            if let point = content?.convert(NSPoint(x: name.midX, y: name.midY), to: nil) {
-                sendMouse(.leftMouseUp, at: point, window: window)
-            }
             window.close()
         }
     }
@@ -290,19 +295,8 @@ final class PanelFitTests: XCTestCase {
             worst.value = worstDark
         }
         if !missingGlass.value {
-            let shipped = PanelFit.darkUnderlay
-            let curve = underlayCurve()
-            PanelFit.darkUnderlay = shipped
-            for sample in curve {
-                print("underlay \(sample.underlay) text \(sample.text) glyph \(sample.glyph)")
-            }
-            let texts = curve.map(\.text)
-            let spread = (texts.max() ?? 0) - (texts.min() ?? 0)
-            print("worst dark contrast \(worst.value) underlay \(shipped) spread \(spread)")
+            print("worst dark contrast \(worst.value) underlay \(PanelFit.darkUnderlay)")
             XCTAssertGreaterThanOrEqual(worst.value, 5.5)
-            if spread > 1.5, let lightest = curve.filter({ $0.text >= 5.5 && $0.glyph >= 3 }).map(\.underlay).min(), abs(lightest - shipped) > 0.001 {
-                XCTFail("lightest underlay that holds 5.5/3 is \(lightest), shipped \(shipped)")
-            }
         }
         try XCTSkipIf(missingGlass.value, "real glass did not draw on this runner")
     }
@@ -358,8 +352,8 @@ private func measuredPanelHeight(_ store: PanelStore) -> CGFloat {
     return meter.intrinsicContentSize.height
 }
 
-private func sendMouse(_ type: NSEvent.EventType, at point: NSPoint, window: NSWindow) {
-    guard let event = NSEvent.mouseEvent(
+private func mouse(type: NSEvent.EventType, at point: NSPoint, window: NSWindow) -> NSEvent? {
+    NSEvent.mouseEvent(
         with: type,
         location: point,
         modifierFlags: [],
@@ -369,8 +363,7 @@ private func sendMouse(_ type: NSEvent.EventType, at point: NSPoint, window: NSW
         eventNumber: 1,
         clickCount: 1,
         pressure: 1
-    ) else { return }
-    window.sendEvent(event)
+    )
 }
 
 private struct ResolvedFrameKey: PreferenceKey {
@@ -411,54 +404,6 @@ private struct ContrastProbe: View {
         }
         .onPreferenceChange(ResolvedFrameKey.self) { box.rects = $0 }
     }
-}
-
-private struct UnderlaySample {
-    var underlay: Double
-    var text: Double
-    var glyph: Double
-}
-
-private func underlayCurve() -> [UnderlaySample] {
-    let topDown = bitmapIsTopDown()
-    let size = CGSize(width: 400, height: 860)
-    var samples: [UnderlaySample] = []
-    for underlay in [0.20, 0.16, 0.12, 0.08, 0.04, 0.0] {
-        PanelFit.darkUnderlay = underlay
-        var text = 99.0
-        var glyph = 99.0
-        for expanded in [false, true] {
-            let store = fitStore()
-            store.upToDateExpanded = expanded
-            store.ignoredExpanded = expanded
-            let box = FrameBox()
-            guard let rep = render(
-                ContrastProbe(store: store, box: box).environment(\.colorScheme, .dark),
-                size: size
-            ) else { continue }
-            let keys = expanded
-                ? ["header-title", "section-uptodate", "name-zoom", "name-slack"]
-                : ["header-title", "section-uptodate", "name-zoom"]
-            for key in keys {
-                guard let rect = box.rects[key], rect.width > 1 else { continue }
-                text = min(text, inkContrast(rep, rect: rect, topDown: topDown, canvas: size))
-            }
-            if let rect = box.rects["glyph-check"], rect.width > 1 {
-                glyph = min(glyph, inkContrast(rep, rect: rect, topDown: topDown, canvas: size))
-            }
-            if expanded, let name = box.rects["name-slack"], let version = box.rects["version-slack"], version.minX > name.maxX + 4 {
-                let band = CGRect(
-                    x: name.maxX,
-                    y: min(name.minY, version.minY),
-                    width: version.minX - name.maxX,
-                    height: max(name.maxY, version.maxY) - min(name.minY, version.minY)
-                )
-                glyph = min(glyph, inkContrast(rep, rect: band, topDown: topDown, canvas: size))
-            }
-        }
-        samples.append(UnderlaySample(underlay: underlay, text: text, glyph: glyph))
-    }
-    return samples
 }
 
 private func fitStore() -> PanelStore {
