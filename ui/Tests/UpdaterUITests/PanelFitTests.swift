@@ -144,7 +144,6 @@ final class PanelFitTests: XCTestCase {
                     if expanded {
                         keys["name-slack"] = 4.5
                         keys["version-slack"] = 4.5
-                        keys["glyph-ignored-slack"] = 3.0
                     }
                     for (key, minimum) in keys {
                         guard let rect = box.rects[key], rect.width > 1, rect.height > 1 else {
@@ -153,6 +152,18 @@ final class PanelFitTests: XCTestCase {
                         }
                         let ratio = inkContrast(rep, rect: rect, topDown: topDown, canvas: size)
                         XCTAssertGreaterThanOrEqual(ratio, minimum, "\(scheme) \(key) expanded \(expanded)")
+                    }
+                    if expanded, let name = box.rects["name-slack"], let version = box.rects["version-slack"], version.minX > name.maxX + 4 {
+                        let band = CGRect(
+                            x: name.maxX,
+                            y: min(name.minY, version.minY),
+                            width: version.minX - name.maxX,
+                            height: max(name.maxY, version.maxY) - min(name.minY, version.minY)
+                        )
+                        let glyph = inkContrast(rep, rect: band, topDown: topDown, canvas: size)
+                        XCTAssertGreaterThanOrEqual(glyph, 3, "\(scheme) ignored glyph")
+                    } else if expanded {
+                        XCTFail("missing ignored row anchors")
                     }
                 }
             }

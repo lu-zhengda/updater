@@ -335,7 +335,6 @@ struct PanelView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
                     .accessibilityLabel("Ignored")
-                    .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["glyph-ignored-\(row.id)": $0] }
                     .preference(key: ActionPresenceKey.self, value: ["\(row.id)|ignored-glyph"])
             }
             revealedActions(row)
