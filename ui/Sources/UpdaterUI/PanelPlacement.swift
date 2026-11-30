@@ -5,7 +5,7 @@ enum PanelFit {
     static let visibleRows = 8
     static let listRowHeight: CGFloat = 34
     static let visibleListHeight = listRowHeight * CGFloat(visibleRows)
-    static let darkUnderlay = 0.20
+    static let darkUnderlay = 0.30
     static let cardUnderlay = 0.40
     static let screenMargin: CGFloat = 8
     static let screenGap: CGFloat = 4

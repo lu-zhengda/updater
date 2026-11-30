@@ -58,14 +58,6 @@ struct PanelView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    @ViewBuilder
-    private var labelUnderlay: some View {
-        if scheme == .dark {
-            RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous)
-                .fill(Color.black.opacity(PanelFit.cardUnderlay))
-        }
-    }
-
     private var header: some View {
         HStack(spacing: 8) {
             Text(singleLine(store.snapshot.title))
@@ -96,9 +88,7 @@ struct PanelView: View {
             }
         }
         .padding(.leading, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: 30)
-        .background { labelUnderlay }
     }
 
     private var updateAll: some View {
@@ -324,9 +314,7 @@ struct PanelView: View {
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: expanded)
             }
             .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: 24)
-            .background { labelUnderlay }
             .contentShape(Rectangle())
             .preference(key: SectionPresenceKey.self, value: [title])
         }

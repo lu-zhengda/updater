@@ -340,13 +340,38 @@ final class PanelFitTests: XCTestCase {
                         XCTFail("missing \(key)")
                         continue
                     }
-                    let ratio = inkContrast(darkRep, rect: rect, topDown: topDown, canvas: size)
+                    let ratio = floor >= 4.8
+                        ? worstPixelContrast(darkRep, rect: rect, topDown: topDown, canvas: size)
+                        : inkContrast(darkRep, rect: rect, topDown: topDown, canvas: size)
                     let ink = whitestInk(darkRep, rect: rect, topDown: topDown, canvas: size)
                     print("bright \(key) \(ratio)")
                     XCTAssertGreaterThanOrEqual(ratio, floor, key)
                     XCTAssertGreaterThanOrEqual(ink, 250.0 / 255.0, key)
                     lowest = min(lowest, ratio)
                     if floor >= 4.8 { labelWorst = min(labelWorst, ratio) }
+                }
+                guard let stack = darkBox.rects["panel-stack"], stack.width > 1 else {
+                    XCTFail("missing panel-stack")
+                    return
+                }
+                let besideTitle = bareGlassRect(beside: darkBox.rects["header-title"], stack: stack)
+                let glass = meanRelativeLuma(darkRep, rect: besideTitle, topDown: topDown, canvas: size)
+                print("bright glass luma \(glass) underlay \(PanelFit.darkUnderlay)")
+                XCTAssertGreaterThanOrEqual(glass, 0.12, "glass mean luminance")
+                for key in ["header-title", "section-uptodate", "section-ignored"] {
+                    guard let text = darkBox.rects[key] else {
+                        XCTFail("missing \(key)")
+                        continue
+                    }
+                    let gap = glyphGapLuma(darkRep, rect: text, topDown: topDown, canvas: size)
+                    let beside = meanRelativeLuma(
+                        darkRep,
+                        rect: bareGlassRect(beside: text, stack: stack),
+                        topDown: topDown,
+                        canvas: size
+                    )
+                    print("bright gap \(key) \(gap) beside \(beside)")
+                    XCTAssertEqual(gap, beside, accuracy: 0.01, "\(key) plate")
                 }
                 print("bright dark worst \(lowest) label worst \(labelWorst) cardUnderlay \(PanelFit.cardUnderlay)")
             } else {
@@ -704,4 +729,70 @@ private func whitestInk(_ rep: NSBitmapImageRep, rect: CGRect, topDown: Bool, ca
 
 private func channelLuma(_ pixel: (CGFloat, CGFloat, CGFloat, CGFloat)) -> Double {
     0.2126 * Double(pixel.0) + 0.7152 * Double(pixel.1) + 0.0722 * Double(pixel.2)
+}
+
+private func relativeLuminance(_ pixel: (CGFloat, CGFloat, CGFloat, CGFloat)) -> Double {
+    func channel(_ value: CGFloat) -> Double {
+        let v = Double(value)
+        return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+    }
+    return 0.2126 * channel(pixel.0) + 0.7152 * channel(pixel.1) + 0.0722 * channel(pixel.2)
+}
+
+private func pixels(in rect: CGRect, rep: NSBitmapImageRep, topDown: Bool, canvas: CGSize) -> [(CGFloat, CGFloat, CGFloat, CGFloat)] {
+    let scaleX = CGFloat(rep.pixelsWide) / max(canvas.width, 1)
+    let scaleY = CGFloat(rep.pixelsHigh) / max(canvas.height, 1)
+    var found: [(CGFloat, CGFloat, CGFloat, CGFloat)] = []
+    var y = Int(rect.minY * scaleY)
+    let yEnd = max(Int(rect.maxY * scaleY), y + 1)
+    let xStart = Int(rect.minX * scaleX)
+    let xEnd = max(Int(rect.maxX * scaleX), xStart + 1)
+    while y < yEnd {
+        let bitmapY = topDown ? y : rep.pixelsHigh - 1 - y
+        var x = xStart
+        while x < xEnd {
+            if x >= 0, bitmapY >= 0, x < rep.pixelsWide, bitmapY < rep.pixelsHigh {
+                found.append(sample(rep, x, bitmapY))
+            }
+            x += 1
+        }
+        y += 1
+    }
+    return found
+}
+
+private func bareGlassRect(beside text: CGRect?, stack: CGRect) -> CGRect {
+    let midY = text?.midY ?? stack.minY + 16
+    return CGRect(x: stack.minX + 8, y: midY - 2, width: 3, height: 4)
+}
+
+private func meanRelativeLuma(_ rep: NSBitmapImageRep, rect: CGRect, topDown: Bool, canvas: CGSize) -> Double {
+    let found = pixels(in: rect, rep: rep, topDown: topDown, canvas: canvas)
+    guard !found.isEmpty else { return 0 }
+    return found.reduce(0.0) { $0 + relativeLuminance($1) } / Double(found.count)
+}
+
+/// Median relative luminance of the dark cluster behind the glyphs, the pixels
+/// that are the row background rather than the ink or its fringe.
+private func glyphGapLuma(_ rep: NSBitmapImageRep, rect: CGRect, topDown: Bool, canvas: CGSize) -> Double {
+    let values = backgroundCluster(pixels(in: rect, rep: rep, topDown: topDown, canvas: canvas)).map(relativeLuminance).sorted()
+    guard !values.isEmpty else { return 0 }
+    return values[values.count / 2]
+}
+
+/// Contrast of the ink against the brightest background pixel in the glyph box.
+private func worstPixelContrast(_ rep: NSBitmapImageRep, rect: CGRect, topDown: Bool, canvas: CGSize) -> Double {
+    let found = pixels(in: rect, rep: rep, topDown: topDown, canvas: canvas)
+    guard let ink = found.max(by: { relativeLuminance($0) < relativeLuminance($1) }) else { return 0 }
+    let cluster = backgroundCluster(found)
+    guard let worst = cluster.max(by: { relativeLuminance($0) < relativeLuminance($1) }) else {
+        return inkContrast(rep, rect: rect, topDown: topDown, canvas: canvas)
+    }
+    return contrast(ink, worst)
+}
+
+private func backgroundCluster(_ found: [(CGFloat, CGFloat, CGFloat, CGFloat)]) -> [(CGFloat, CGFloat, CGFloat, CGFloat)] {
+    let dark = found.filter { relativeLuminance($0) < 0.55 }
+    guard let floor = dark.map(relativeLuminance).min() else { return [] }
+    return dark.filter { relativeLuminance($0) <= floor + 0.08 }
 }
