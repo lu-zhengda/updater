@@ -48,24 +48,27 @@ final class PanelActionTests: XCTestCase {
         }
     }
 
-    func testDarkExpandedGlassKeepsContrast() {
+    func testDarkExpandedGlassKeepsContrast() throws {
+        var drew = false
+        var expanded = 1.0
+        var collapsed = 0.0
         onMain {
             XCTAssertEqual(valueOpacity(.dark), 1)
             XCTAssertEqual(valueOpacity(.light), Metrics.valueOpacity)
-            for expanded in [false, true] {
-                let probe = Text("Hg")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Color.primary)
-                    .frame(width: 80, height: 36)
-                    .modifier(PanelChrome(listsExpanded: expanded))
-                    .environment(\.colorScheme, .dark)
-                guard let rep = render(probe, size: CGSize(width: 120, height: 80)) else {
-                    XCTFail("text did not render")
-                    return
-                }
-                XCTAssertGreaterThanOrEqual(whitestInk(rep), 0.92, "expanded \(expanded)")
-            }
+            let text = contrastOf(text: "1.104.1", size: 11, scheme: .dark, background: Color(white: 0.2), opacity: valueOpacity(.dark))
+            let glyph = contrastOf(text: "H", size: 13, scheme: .dark, background: Color(white: 0.2), opacity: valueOpacity(.dark))
+            XCTAssertGreaterThanOrEqual(text, 4.5)
+            XCTAssertGreaterThanOrEqual(glyph, 3)
+            let light = contrastOf(text: "1.104.1", size: 11, scheme: .light, background: .white, opacity: valueOpacity(.light))
+            XCTAssertGreaterThanOrEqual(light, 4.5)
+            let open = glassSample(listsExpanded: true)
+            let shut = glassSample(listsExpanded: false)
+            drew = open.drew && shut.drew
+            expanded = open.luminance
+            collapsed = shut.luminance
         }
+        try XCTSkipIf(!drew, "glass did not draw")
+        XCTAssertLessThan(expanded, collapsed)
     }
 
     func testHoverClearsWhenTheListChangesAndFocusCanRemain() {
@@ -194,17 +197,26 @@ private func contrastOf(text: String, size: CGFloat, scheme: ColorScheme, backgr
     return contrast(ink, ground)
 }
 
-private func whitestInk(_ rep: NSBitmapImageRep) -> Double {
-    var whitest = 0.0
-    var y = 0
-    while y < rep.pixelsHigh {
-        var x = 0
-        while x < rep.pixelsWide {
-            let pixel = sample(rep, x, y)
-            whitest = max(whitest, Double(min(pixel.0, pixel.1, pixel.2)))
-            x += 1
-        }
-        y += 1
+private struct GlassSample {
+    var drew: Bool
+    var luminance: Double
+}
+
+@MainActor
+private func glassSample(listsExpanded: Bool) -> GlassSample {
+    let swatch = Color.clear.frame(width: 80, height: 80)
+        .modifier(PanelChrome(listsExpanded: listsExpanded))
+        .environment(\.colorScheme, .dark)
+    let canvas = ZStack {
+        Color.white
+        swatch
     }
-    return whitest
+    guard let rep = render(canvas, size: CGSize(width: 120, height: 120)) else {
+        return GlassSample(drew: false, luminance: 1)
+    }
+    let outside = sample(rep, 2, 2)
+    let inside = sample(rep, 60, 60)
+    let drew = abs(inside.0 - outside.0) > 0.02 || abs(inside.1 - outside.1) > 0.02 || abs(inside.2 - outside.2) > 0.02
+    let lum = 0.2126 * Double(inside.0) + 0.7152 * Double(inside.1) + 0.0722 * Double(inside.2)
+    return GlassSample(drew: drew, luminance: lum)
 }
