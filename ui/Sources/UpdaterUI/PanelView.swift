@@ -495,16 +495,19 @@ struct PanelChrome: ViewModifier {
     private func underlaid<S: InsettableShape>(_ content: Content, shape: S) -> some View {
         let glass: Glass = scheme == .dark ? .regular : panelGlass(scheme: scheme, listsExpanded: listsExpanded)
         let underlay = scheme == .dark ? PanelFit.darkUnderlay + (listsExpanded ? PanelFit.openListBoost : 0) : 0
-        return ZStack {
-            shape.fill(Color.clear)
-                .glassEffect(glass, in: shape)
-                .wrappedInGlassContainer()
-            if underlay > 0 {
-                shape.fill(Color.black.opacity(underlay))
-                    .allowsHitTesting(false)
+        return content
+            .background {
+                if underlay > 0 {
+                    shape.fill(Color.black.opacity(underlay))
+                        .allowsHitTesting(false)
+                }
             }
-            content
-        }
+            .compositingGroup()
+            .background {
+                shape.fill(Color.clear)
+                    .glassEffect(glass, in: shape)
+                    .wrappedInGlassContainer()
+            }
     }
 
     @ViewBuilder
