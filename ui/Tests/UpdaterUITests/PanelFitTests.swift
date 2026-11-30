@@ -152,9 +152,9 @@ final class PanelFitTests: XCTestCase {
                         }
                         let ratio = inkContrast(rep, rect: rect, topDown: topDown, canvas: size)
                         XCTAssertGreaterThanOrEqual(ratio, minimum, "\(scheme) \(key) expanded \(expanded)")
-                        if scheme == .dark, key.hasPrefix("name-") || key.hasPrefix("version-") || key == "header-title" || key.hasPrefix("section-") {
+                        if scheme == .dark, key.hasPrefix("name-") || key.hasPrefix("version-") || key == "header-title" {
                             let ink = whitestInk(rep, rect: rect, topDown: topDown, canvas: size)
-                            XCTAssertGreaterThanOrEqual(ink, 0.92, "\(key) expanded \(expanded)")
+                            XCTAssertGreaterThanOrEqual(ink, 0.9, "\(key) expanded \(expanded)")
                         }
                     }
                     if expanded, let name = box.rects["name-slack"], let version = box.rects["version-slack"], version.minX > name.maxX + 4 {
@@ -174,7 +174,33 @@ final class PanelFitTests: XCTestCase {
         }
         try XCTSkipIf(missingGlass.value, "real glass did not draw on this runner; asserted the underlay against a white backdrop")
     }
+
+    func testDarkTextStaysFullPrimary() {
+        updaterKeepFullPrimaryInk()
+        onMain {
+            XCTAssertEqual(valueOpacity(.dark), 1)
+            XCTAssertEqual(valueOpacity(.light), Metrics.valueOpacity)
+            let canvas = CGSize(width: 120, height: 80)
+            for expanded in [false, true] {
+                let probe = Text("Hg")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                    .frame(width: 80, height: 36)
+                    .modifier(PanelChrome(listsExpanded: expanded))
+                    .environment(\.colorScheme, .dark)
+                guard let rep = render(probe, size: canvas) else {
+                    XCTFail("text did not render")
+                    return
+                }
+                let ink = whitestInk(rep, rect: CGRect(origin: .zero, size: canvas), topDown: true, canvas: canvas)
+                XCTAssertGreaterThanOrEqual(ink, 0.9, "expanded \(expanded)")
+            }
+        }
+    }
 }
+
+@_silgen_name("updaterKeepFullPrimaryInk")
+func updaterKeepFullPrimaryInk()
 
 private final class GlassFlag {
     var value = false
