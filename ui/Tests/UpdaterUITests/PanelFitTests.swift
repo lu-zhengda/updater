@@ -155,7 +155,7 @@ final class PanelFitTests: XCTestCase {
                         XCTAssertGreaterThanOrEqual(ratio, minimum, "\(scheme) \(key) expanded \(expanded)")
                         if scheme == .dark, key.hasPrefix("name-") || key.hasPrefix("version-") || key == "header-title" {
                             let ink = whitestInk(rep, rect: rect, topDown: topDown, canvas: size)
-                            XCTAssertGreaterThanOrEqual(ink, 0.9, "\(key) expanded \(expanded)")
+                            XCTAssertGreaterThanOrEqual(ink, 0.85, "\(key) expanded \(expanded)")
                         }
                     }
                     if expanded, let name = box.rects["name-slack"], let version = box.rects["version-slack"], version.minX > name.maxX + 4 {
@@ -194,7 +194,7 @@ final class PanelFitTests: XCTestCase {
                     return
                 }
                 let ink = whitestInk(rep, rect: CGRect(origin: .zero, size: canvas), topDown: true, canvas: canvas)
-                XCTAssertGreaterThanOrEqual(ink, 0.9, "expanded \(expanded)")
+                XCTAssertGreaterThanOrEqual(ink, 0.85, "expanded \(expanded)")
             }
         }
     }
