@@ -51,7 +51,9 @@ struct PanelView: View {
             }
         }
         .padding(12)
-        .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["panel-stack": $0] }
+        .transformAnchorPreference(key: PanelFrameKey.self, value: .bounds) { slots, anchor in
+            slots["panel-stack"] = anchor
+        }
         .frame(width: Metrics.panelWidth, alignment: .topLeading)
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -120,7 +122,9 @@ struct PanelView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(PanelPlainStyle())
-        .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["update-all-frame": $0] }
+        .transformAnchorPreference(key: PanelFrameKey.self, value: .bounds) { slots, anchor in
+            slots["update-all-frame"] = anchor
+        }
         .environment(\.pressTarget, "all")
         .accessibilityLabel("Update All")
         .onContinuousHover { phase in

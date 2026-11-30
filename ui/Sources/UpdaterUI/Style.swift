@@ -75,8 +75,10 @@ struct FlatCard<Content: View>: View {
         FixedToOffer {
             laidOut
         }
-        .anchorPreference(key: PanelFrameKey.self, value: .bounds) { anchor in
-            anchorID.isEmpty ? [:] : [anchorID: anchor]
+        .transformAnchorPreference(key: PanelFrameKey.self, value: .bounds) { slots, anchor in
+            if !anchorID.isEmpty {
+                slots[anchorID] = anchor
+            }
         }
     }
 
