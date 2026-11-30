@@ -435,6 +435,16 @@ if ! grep -F 'ids:' -A 2 "$goreleaser" | grep -F 'updater-archive' >/dev/null; t
 fi
 ok "goreleaser filename contract"
 
+mkapp_line=$(grep -n -F 'sh scripts/mkapp.sh "{{ .Path }}"' "$goreleaser" | cut -d: -f1)
+completions_line=$(grep -n -F 'sh scripts/completions.sh dist/Updater.app/Contents/MacOS/updater completions' "$goreleaser" | cut -d: -f1)
+if [ -z "$mkapp_line" ] || [ -z "$completions_line" ] || [ "$completions_line" -le "$mkapp_line" ]; then
+	fail "completions must run on the bundled binary after mkapp.sh"
+fi
+if grep -F 'sh scripts/completions.sh "{{ .Path }}"' "$goreleaser" >/dev/null; then
+	fail "completions run on the bare binary, which cannot load the panel dylib"
+fi
+ok "completions run on the bundled binary"
+
 if grep -E 'XCRUN=/usr/bin/xcrun|SPCTL=/usr/bin/spctl' "$script" >/dev/null; then
 	fail "mkdmg.sh still assigns /usr/bin/xcrun or /usr/bin/spctl"
 fi
