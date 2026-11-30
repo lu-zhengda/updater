@@ -97,10 +97,11 @@ struct PanelView: View {
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .fixedSize()
+                .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["update-all": $0] }
                 .frame(maxWidth: .infinity, minHeight: 34)
                 .background {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Solid.accent(scheme))
+                        .fill(Solid.updateBlue)
                     if let pressed = store.pointer.plate("all") {
                         HoverPlate(pressed: pressed)
                     }
@@ -135,7 +136,7 @@ struct PanelView: View {
                     .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["name-\(row.id)": $0] }
                 Text(singleLine(versionLine(row)))
                     .font(.system(size: 11))
-                    .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
+                    .foregroundStyle(secondaryInk(scheme))
                     .monospacedDigit()
                     .lineLimit(1)
                     .fixedSize()
@@ -290,10 +291,11 @@ struct PanelView: View {
                     .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["section-\(id)": $0] }
                 Text("\(count)")
                     .font(.system(size: 11))
-                    .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
+                    .foregroundStyle(secondaryInk(scheme))
                     .monospacedDigit()
                     .lineLimit(1)
                     .fixedSize()
+                    .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["count-\(id)": $0] }
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10, weight: .bold))
@@ -341,7 +343,7 @@ struct PanelView: View {
             revealedActions(row)
             Text(singleLine(row.current))
                 .font(.system(size: 11))
-                .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
+                .foregroundStyle(secondaryInk(scheme))
                 .monospacedDigit()
                 .lineLimit(1)
                 .fixedSize()

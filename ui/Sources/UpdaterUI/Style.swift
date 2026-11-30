@@ -21,6 +21,14 @@ func primaryInk(_ scheme: ColorScheme) -> Color {
     scheme == .dark ? Color.white : Color.primary
 }
 
+func secondaryInk(_ scheme: ColorScheme) -> Color {
+    scheme == .dark ? Color.white : Color.primary.opacity(Metrics.valueOpacity)
+}
+
+func listCardFill(_ scheme: ColorScheme) -> Color {
+    scheme == .dark ? Color.black.opacity(PanelFit.cardUnderlay) : Color.primary.opacity(Metrics.cardFill)
+}
+
 func panelGlass(scheme: ColorScheme, listsExpanded: Bool) -> Glass {
     if scheme == .dark, listsExpanded {
         return .regular.tint(Color.black.opacity(0.2))
@@ -41,6 +49,7 @@ struct HoverPlate: View {
 }
 
 struct FlatCard<Content: View>: View {
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.panelDidScroll) private var panelDidScroll
     @ViewBuilder var content: Content
     @State private var contentHeight: CGFloat = 0
@@ -70,7 +79,7 @@ struct FlatCard<Content: View>: View {
         .padding(4)
         .background {
             RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous)
-                .fill(Color.primary.opacity(Metrics.cardFill))
+                .fill(listCardFill(scheme))
         }
         .preference(key: ListOverflowKey.self, value: contentHeight > cap + 1)
     }
@@ -93,6 +102,7 @@ enum Solid {
         return out
     }
 
+    static let updateBlue = Color(.sRGB, red: 0, green: 0.38, blue: 0.80, opacity: 1)
     static func accent(_ scheme: ColorScheme) -> Color { color(.controlAccentColor, scheme) }
     static func green(_ scheme: ColorScheme) -> Color { color(.systemGreen, scheme) }
 }

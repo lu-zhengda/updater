@@ -25,6 +25,7 @@ final class PanelPixelTests: XCTestCase {
         onMain {
             let card = FlatCard { Color.clear.frame(width: 80, height: 24) }
                 .frame(width: 100, height: 40)
+                .environment(\.colorScheme, .light)
             guard let rep = render(card, size: CGSize(width: 100, height: 40)) else {
                 XCTFail("card did not render")
                 return

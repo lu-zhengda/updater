@@ -272,9 +272,11 @@ final class PanelFitTests: XCTestCase {
                         }
                         let ratio = inkContrast(rep, rect: rect, topDown: topDown, canvas: size)
                         XCTAssertGreaterThanOrEqual(ratio, minimum, "\(scheme) \(key) expanded \(expanded)")
-                        if scheme == .dark, key.hasPrefix("name-") || key == "header-title" || key.hasPrefix("section-") {
+                        if scheme == .dark, key.hasPrefix("name-") || key.hasPrefix("version-") || key == "header-title" || key.hasPrefix("section-") {
                             let ink = whitestInk(rep, rect: rect, topDown: topDown, canvas: size)
                             XCTAssertGreaterThanOrEqual(ink, 250.0 / 255.0, "\(key) expanded \(expanded)")
+                        }
+                        if scheme == .dark, key.hasPrefix("name-") || key == "header-title" || key.hasPrefix("section-") {
                             worstDark = min(worstDark, ratio)
                         }
                     }
@@ -297,6 +299,74 @@ final class PanelFitTests: XCTestCase {
         if !missingGlass.value {
             print("worst dark contrast \(worst.value) underlay \(PanelFit.darkUnderlay)")
             XCTAssertGreaterThanOrEqual(worst.value, 5.5)
+        }
+        try XCTSkipIf(missingGlass.value, "real glass did not draw on this runner")
+    }
+
+    func testBrightBackdropRowAndUpdateAllContrast() throws {
+        let missingGlass = GlassFlag()
+        onMain {
+            let topDown = bitmapIsTopDown()
+            let size = CGSize(width: 400, height: 900)
+            let dark = PanelStore()
+            dark.replace(PanelSnapshot(phase: .upToDate, rows: [
+                PanelRow(id: "mail", name: "Mail", current: "1.2"),
+                PanelRow(id: "notes", name: "Notes", current: "2.4"),
+                PanelRow(id: "slack", name: "Slack", current: "4.47", ignored: true),
+            ]))
+            dark.upToDateExpanded = true
+            dark.ignoredExpanded = true
+            dark.pointer = .hover("notes")
+            let darkBox = FrameBox()
+            guard let darkRep = render(
+                ContrastProbe(store: dark, box: darkBox).environment(\.colorScheme, .dark),
+                size: size
+            ) else {
+                XCTFail("dark panel did not render")
+                return
+            }
+            if glassDrew(darkRep, size: size) {
+                let keys = [
+                    "name-mail", "version-mail", "count-uptodate",
+                    "name-notes", "version-notes",
+                    "name-slack", "version-slack", "count-ignored",
+                ]
+                var lowest = 99.0
+                for key in keys {
+                    guard let rect = darkBox.rects[key], rect.width > 1, rect.height > 1 else {
+                        XCTFail("missing \(key)")
+                        continue
+                    }
+                    let ratio = inkContrast(darkRep, rect: rect, topDown: topDown, canvas: size)
+                    let ink = whitestInk(darkRep, rect: rect, topDown: topDown, canvas: size)
+                    print("bright \(key) \(ratio)")
+                    XCTAssertGreaterThanOrEqual(ratio, 4.5, key)
+                    XCTAssertGreaterThanOrEqual(ink, 250.0 / 255.0, key)
+                    lowest = min(lowest, ratio)
+                }
+                print("bright dark worst \(lowest) cardUnderlay \(PanelFit.cardUnderlay)")
+            } else {
+                missingGlass.value = true
+            }
+            let light = PanelStore()
+            light.replace(PanelSnapshot(phase: .updates, rows: [
+                PanelRow(id: "zoom", name: "Zoom", current: "6.0", latest: "6.1", outcome: .pending),
+            ]))
+            let lightBox = FrameBox()
+            guard let lightRep = render(
+                ContrastProbe(store: light, box: lightBox).environment(\.colorScheme, .light),
+                size: size
+            ) else {
+                XCTFail("light panel did not render")
+                return
+            }
+            guard let label = lightBox.rects["update-all"], label.width > 1 else {
+                XCTFail("missing update-all")
+                return
+            }
+            let labelRatio = inkContrast(lightRep, rect: label, topDown: topDown, canvas: size)
+            print("bright update-all \(labelRatio)")
+            XCTAssertGreaterThanOrEqual(labelRatio, 4.5, "update-all")
         }
         try XCTSkipIf(missingGlass.value, "real glass did not draw on this runner")
     }
