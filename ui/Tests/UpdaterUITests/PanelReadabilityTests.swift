@@ -168,6 +168,32 @@ private func iconAlpha(dimmed: Bool) -> Double {
     return Double(sample(rep, 16, 16).3)
 }
 
+@MainActor
+private func contrastOf(text: String, size: CGFloat, scheme: ColorScheme, background: Color, opacity: Double) -> Double {
+    let probe = ZStack {
+        background
+        Text(text)
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(Color.primary.opacity(opacity))
+    }
+    .environment(\.colorScheme, scheme)
+    guard let rep = render(probe, size: CGSize(width: 180, height: 48)) else { return 0 }
+    let ground = sample(rep, 2, 2)
+    var ink = ground
+    var best = 0.0
+    for y in stride(from: 4, to: 44, by: 1) {
+        for x in stride(from: 4, to: 170, by: 1) {
+            let pixel = sample(rep, x, y)
+            let score = abs(pixel.0 - ground.0) + abs(pixel.1 - ground.1) + abs(pixel.2 - ground.2)
+            if score > best {
+                best = score
+                ink = pixel
+            }
+        }
+    }
+    return contrast(ink, ground)
+}
+
 private func whitestInk(_ rep: NSBitmapImageRep) -> Double {
     var whitest = 0.0
     var y = 0
