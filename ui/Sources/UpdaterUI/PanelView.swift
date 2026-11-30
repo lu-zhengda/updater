@@ -287,7 +287,7 @@ struct PanelView: View {
                 store.toggleIgnored()
             }
             if store.ignoredExpanded {
-                FlatCard(anchorID: "card-ignored") {
+                FlatCard {
                     ForEach(store.snapshot.ignoredRows) { row in
                         listRow(row)
                     }
