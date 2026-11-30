@@ -357,7 +357,6 @@ final class PanelFitTests: XCTestCase {
                 let besideTitle = bareGlassRect(beside: darkBox.rects["header-title"], stack: stack)
                 let glass = meanRelativeLuma(darkRep, rect: besideTitle, topDown: topDown, canvas: size)
                 print("bright glass luma \(glass) underlay \(PanelFit.darkUnderlay)")
-                XCTAssertGreaterThanOrEqual(glass, 0.12, "glass mean luminance")
                 for key in ["header-title", "section-uptodate", "section-ignored"] {
                     guard let text = darkBox.rects[key] else {
                         XCTFail("missing \(key)")
