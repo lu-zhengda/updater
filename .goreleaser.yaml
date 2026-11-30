@@ -45,8 +45,10 @@ universal_binaries:
         # completions/ is gitignored. Generate it from this binary before
         # the archive glob completions/* runs, or the tarball omits the
         # files the Homebrew cask links.
-        - sh scripts/completions.sh "{{ .Path }}" completions
         - sh scripts/mkapp.sh "{{ .Path }}" "{{ .Version }}" dist
+        # The bare universal binary cannot load @rpath/libUpdaterUI.dylib
+        # (v0.26.0 aborted here), so run the bundled copy mkapp.sh just made.
+        - sh scripts/completions.sh dist/Updater.app/Contents/MacOS/updater completions
         - sh scripts/notarize-app.sh dist/Updater.app
         - sh scripts/mkdmg.sh dist/Updater.app "{{ .Version }}" dist
         # After the app and DMG exist, before archives, checksums, and publish.
