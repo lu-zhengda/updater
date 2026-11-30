@@ -152,6 +152,10 @@ final class PanelFitTests: XCTestCase {
                         }
                         let ratio = inkContrast(rep, rect: rect, topDown: topDown, canvas: size)
                         XCTAssertGreaterThanOrEqual(ratio, minimum, "\(scheme) \(key) expanded \(expanded)")
+                        if scheme == .dark, key.hasPrefix("name-") || key.hasPrefix("version-") || key == "header-title" || key.hasPrefix("section-") {
+                            let ink = whitestInk(rep, rect: rect, topDown: topDown, canvas: size)
+                            XCTAssertGreaterThanOrEqual(ink, 0.92, "\(key) expanded \(expanded)")
+                        }
                     }
                     if expanded, let name = box.rects["name-slack"], let version = box.rects["version-slack"], version.minX > name.maxX + 4 {
                         let band = CGRect(
@@ -300,6 +304,29 @@ private func inkContrast(_ rep: NSBitmapImageRep, rect: CGRect, topDown: Bool, c
         if channelLuma(pixel) > channelLuma(lightest) { lightest = pixel }
     }
     return contrast(lightest, darkest)
+}
+
+private func whitestInk(_ rep: NSBitmapImageRep, rect: CGRect, topDown: Bool, canvas: CGSize) -> Double {
+    let scaleX = CGFloat(rep.pixelsWide) / max(canvas.width, 1)
+    let scaleY = CGFloat(rep.pixelsHigh) / max(canvas.height, 1)
+    var whitest = 0.0
+    var y = Int(rect.minY * scaleY)
+    let yEnd = max(Int(rect.maxY * scaleY), y + 1)
+    let xStart = Int(rect.minX * scaleX)
+    let xEnd = max(Int(rect.maxX * scaleX), xStart + 1)
+    while y < yEnd {
+        let bitmapY = topDown ? y : rep.pixelsHigh - 1 - y
+        var x = xStart
+        while x < xEnd {
+            if x >= 0, bitmapY >= 0, x < rep.pixelsWide, bitmapY < rep.pixelsHigh {
+                let pixel = sample(rep, x, bitmapY)
+                whitest = max(whitest, Double(min(pixel.0, pixel.1, pixel.2)))
+            }
+            x += 1
+        }
+        y += 1
+    }
+    return whitest
 }
 
 private func channelLuma(_ pixel: (CGFloat, CGFloat, CGFloat, CGFloat)) -> Double {

@@ -494,7 +494,7 @@ struct PanelChrome: ViewModifier {
 
     private func underlaid<S: InsettableShape>(_ content: Content, shape: S) -> some View {
         let glass: Glass = scheme == .dark ? .regular : panelGlass(scheme: scheme, listsExpanded: listsExpanded)
-        let underlay = scheme == .dark ? PanelFit.darkUnderlay + (listsExpanded ? PanelFit.openListBoost : 0) : 0
+        let underlay = scheme == .dark ? PanelFit.darkUnderlay : 0
         return content
             .background {
                 if underlay > 0 {
@@ -502,7 +502,6 @@ struct PanelChrome: ViewModifier {
                         .allowsHitTesting(false)
                 }
             }
-            .compositingGroup()
             .background {
                 shape.fill(Color.clear)
                     .glassEffect(glass, in: shape)
