@@ -82,7 +82,6 @@ struct PanelView: View {
                     store.onCommand(.quit)
                 }
             }
-            .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["header-actions": $0] }
         }
         .padding(.leading, 6)
         .frame(height: 30)
@@ -131,6 +130,7 @@ struct PanelView: View {
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
                     .fixedSize()
+                    .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["name-\(row.id)": $0] }
                 Text(singleLine(versionLine(row)))
                     .font(.system(size: 11))
                     .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
@@ -140,7 +140,6 @@ struct PanelView: View {
                     .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["version-\(row.id)": $0] }
             }
             .layoutPriority(1)
-            .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["name-\(row.id)": $0] }
             Spacer(minLength: 8)
             HStack(spacing: 8) {
                 revealedActions(row)
@@ -496,17 +495,18 @@ struct PanelChrome: ViewModifier {
 
     private func underlaid<S: InsettableShape>(_ content: Content, shape: S) -> some View {
         let glass: Glass = scheme == .dark ? .regular : panelGlass(scheme: scheme, listsExpanded: listsExpanded)
-        let underlay = scheme == .dark ? PanelFit.darkUnderlay + (listsExpanded ? 0.03 : 0) : 0
-        return content.background {
-            ZStack {
-                shape.fill(Color.clear)
-                    .glassEffect(glass, in: shape)
+        let underlay = scheme == .dark ? PanelFit.darkUnderlay + (listsExpanded ? PanelFit.openListBoost : 0) : 0
+        return content
+            .background {
                 if underlay > 0 {
                     shape.fill(Color.black.opacity(underlay))
                         .allowsHitTesting(false)
                 }
             }
-        }
+            .background {
+                shape.fill(Color.clear)
+                    .glassEffect(glass, in: shape)
+            }
     }
 
     @ViewBuilder

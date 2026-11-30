@@ -293,19 +293,13 @@ private func inkContrast(_ rep: NSBitmapImageRep, rect: CGRect, topDown: Bool, c
         y += 1
     }
     guard pixels.count > 4 else { return 0 }
-    let ranked = pixels.sorted { channelLuma($0) < channelLuma($1) }
-    let background = ranked[ranked.count / 4]
-    var ink = background
-    var score = 0.0
+    var darkest = pixels[0]
+    var lightest = pixels[0]
     for pixel in pixels {
-        let delta = abs(pixel.0 - background.0) + abs(pixel.1 - background.1) + abs(pixel.2 - background.2)
-        if delta > score {
-            score = delta
-            ink = pixel
-        }
+        if channelLuma(pixel) < channelLuma(darkest) { darkest = pixel }
+        if channelLuma(pixel) > channelLuma(lightest) { lightest = pixel }
     }
-    guard score > 0.05 else { return 0 }
-    return contrast(ink, background)
+    return contrast(lightest, darkest)
 }
 
 private func channelLuma(_ pixel: (CGFloat, CGFloat, CGFloat, CGFloat)) -> Double {
