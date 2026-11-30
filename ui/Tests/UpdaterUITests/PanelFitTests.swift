@@ -326,13 +326,16 @@ final class PanelFitTests: XCTestCase {
                 return
             }
             if glassDrew(darkRep, size: size) {
-                let keys = [
-                    "name-mail", "version-mail", "count-uptodate",
-                    "name-notes", "version-notes",
-                    "name-slack", "version-slack", "count-ignored",
+                let keys: [(String, Double)] = [
+                    ("name-mail", 4.5), ("version-mail", 4.5),
+                    ("name-notes", 4.5), ("version-notes", 4.5),
+                    ("name-slack", 4.5), ("version-slack", 4.5),
+                    ("header-title", 4.8), ("section-uptodate", 4.8), ("section-ignored", 4.8),
+                    ("count-uptodate", 4.8), ("count-ignored", 4.8),
                 ]
                 var lowest = 99.0
-                for key in keys {
+                var labelWorst = 99.0
+                for (key, floor) in keys {
                     guard let rect = darkBox.rects[key], rect.width > 1, rect.height > 1 else {
                         XCTFail("missing \(key)")
                         continue
@@ -340,11 +343,12 @@ final class PanelFitTests: XCTestCase {
                     let ratio = inkContrast(darkRep, rect: rect, topDown: topDown, canvas: size)
                     let ink = whitestInk(darkRep, rect: rect, topDown: topDown, canvas: size)
                     print("bright \(key) \(ratio)")
-                    XCTAssertGreaterThanOrEqual(ratio, 4.5, key)
+                    XCTAssertGreaterThanOrEqual(ratio, floor, key)
                     XCTAssertGreaterThanOrEqual(ink, 250.0 / 255.0, key)
                     lowest = min(lowest, ratio)
+                    if floor >= 4.8 { labelWorst = min(labelWorst, ratio) }
                 }
-                print("bright dark worst \(lowest) cardUnderlay \(PanelFit.cardUnderlay)")
+                print("bright dark worst \(lowest) label worst \(labelWorst) cardUnderlay \(PanelFit.cardUnderlay)")
             } else {
                 missingGlass.value = true
             }
@@ -369,6 +373,85 @@ final class PanelFitTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(labelRatio, 4.5, "update-all")
         }
         try XCTSkipIf(missingGlass.value, "real glass did not draw on this runner")
+    }
+
+    func testHoverKeepsLongNamesInsideTheCard() {
+        onMain {
+            let resting = hoverFrames(nil)
+            for (id, name) in [("zed", "@zed-industries/codex-acp"), ("long", String(repeating: "m", count: 60))] {
+                let hovered = hoverFrames(id)
+                for key in ["panel-stack", "card-uptodate", "update-all-frame"] {
+                    guard let before = resting[key], let during = hovered[key] else {
+                        XCTFail("missing \(key) for \(name)")
+                        continue
+                    }
+                    XCTAssertEqual(before.minX, during.minX, accuracy: 1, "\(key) minX \(name)")
+                    XCTAssertEqual(before.minY, during.minY, accuracy: 1, "\(key) minY \(name)")
+                    XCTAssertEqual(before.width, during.width, accuracy: 1, "\(key) width \(name)")
+                    XCTAssertEqual(before.height, during.height, accuracy: 1, "\(key) height \(name)")
+                    XCTAssertGreaterThanOrEqual(during.minX, -1, key)
+                    XCTAssertLessThanOrEqual(during.maxX, Metrics.panelWidth + 1, key)
+                    print("hover \(name) \(key) \(during.minX),\(during.width)")
+                }
+                guard let beforeName = resting["name-\(id)"], let duringName = hovered["name-\(id)"] else {
+                    XCTFail("missing name \(name)")
+                    continue
+                }
+                XCTAssertLessThan(beforeName.height, 22, "\(name) wrapped")
+                XCTAssertLessThan(duringName.height, 22, "\(name) wrapped while hovered")
+                XCTAssertLessThan(duringName.width, beforeName.width - 16, "\(name) did not truncate")
+                if let card = hovered["card-uptodate"] {
+                    XCTAssertLessThanOrEqual(duringName.maxX, card.maxX + 1, name)
+                }
+            }
+        }
+    }
+
+    func testFirstOpenCentersOnTheNewStatusItemFrame() {
+        onMain {
+            let host = PanelHost.shared
+            let previousAnchor = host.anchorOverride
+            let previousVisible = host.visibleOverride
+            let previousButton = host.anchorButton
+            let window = NSWindow(
+                contentRect: NSRect(x: 400, y: 700, width: 500, height: 40),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            defer {
+                host.closePanel()
+                host.anchorOverride = previousAnchor
+                host.visibleOverride = previousVisible
+                host.anchorButton = previousButton
+                window.orderOut(nil)
+            }
+            host.anchorOverride = nil
+            host.visibleOverride = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+            let content = NSView(frame: NSRect(x: 0, y: 0, width: 500, height: 40))
+            window.contentView = content
+            let button = NSButton(title: "", target: nil, action: nil)
+            button.isBordered = false
+            button.imagePosition = .imageLeading
+            button.image = NSImage(systemSymbolName: "circle", accessibilityDescription: nil)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(button)
+            NSLayoutConstraint.activate([
+                button.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+                button.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -8),
+            ])
+            window.orderFrontRegardless()
+            window.layoutIfNeeded()
+            let narrow = button.frame.width
+            button.title = "1"
+            host.anchorButton = button
+            host.showPanel()
+            window.layoutIfNeeded()
+            let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
+            print("status width \(narrow) -> \(button.frame.width) panel \(host.windowFrame.midX) button \(anchor.midX)")
+            XCTAssertGreaterThan(button.frame.width, narrow + 4, "status item width did not change")
+            XCTAssertEqual(host.windowFrame.midX, anchor.midX, accuracy: 1)
+        }
     }
 
     func testDarkTextStaysFullPrimary() {
@@ -456,6 +539,40 @@ private struct FitProbe: View {
         PanelRoot(store: store)
             .onPreferenceChange(PanelSizeKey.self) { box.size = $0 }
             .onPreferenceChange(ListOverflowKey.self) { box.overflow = $0 }
+    }
+}
+
+@MainActor
+private func hoverFrames(_ hover: String?) -> [String: CGRect] {
+    let store = PanelStore()
+    store.replace(PanelSnapshot(phase: .updates, rows: [
+        PanelRow(id: "zoom", name: "Zoom", current: "6.0", latest: "6.1", outcome: .pending),
+        PanelRow(id: "zed", name: "@zed-industries/codex-acp", current: "0.16.0"),
+        PanelRow(id: "long", name: String(repeating: "m", count: 60), current: "1.0"),
+    ]))
+    store.upToDateExpanded = true
+    if let hover {
+        store.pointer = .hover(hover)
+    }
+    let box = FrameBox()
+    _ = render(
+        WidthProbe(store: store, box: box),
+        size: CGSize(width: Metrics.panelWidth, height: 720)
+    )
+    return box.rects
+}
+
+private struct WidthProbe: View {
+    @ObservedObject var store: PanelStore
+    var box: FrameBox
+    var body: some View {
+        PanelView(store: store)
+            .backgroundPreferenceValue(PanelFrameKey.self) { anchors in
+                GeometryReader { proxy in
+                    Color.clear.preference(key: ResolvedFrameKey.self, value: anchors.mapValues { proxy[$0] })
+                }
+            }
+            .onPreferenceChange(ResolvedFrameKey.self) { box.rects = $0 }
     }
 }
 

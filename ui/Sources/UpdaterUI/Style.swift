@@ -48,16 +48,44 @@ struct HoverPlate: View {
     }
 }
 
+struct FixedToOffer: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? Metrics.panelWidth
+        let child = subviews.first?.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
+        return CGSize(width: width, height: child?.height ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let width = proposal.width ?? bounds.width
+        subviews.first?.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            proposal: ProposedViewSize(width: width, height: bounds.height)
+        )
+    }
+}
+
 struct FlatCard<Content: View>: View {
+    var anchorID: String = ""
     @Environment(\.colorScheme) private var scheme
     @Environment(\.panelDidScroll) private var panelDidScroll
     @ViewBuilder var content: Content
     @State private var contentHeight: CGFloat = 0
 
     var body: some View {
+        FixedToOffer {
+            laidOut
+        }
+        .anchorPreference(key: PanelFrameKey.self, value: .bounds) { anchor in
+            anchorID.isEmpty ? [:] : [anchorID: anchor]
+        }
+    }
+
+    @ViewBuilder
+    private var laidOut: some View {
         let cap = PanelFit.visibleListHeight
         ScrollView {
             VStack(spacing: 0) { content }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .background {
                     GeometryReader { proxy in
                         Color.clear.preference(key: CardContentHeightKey.self, value: proxy.size.height)

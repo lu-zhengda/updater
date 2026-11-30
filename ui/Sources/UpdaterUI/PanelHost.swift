@@ -28,6 +28,7 @@ final class PanelHost: NSObject {
     let settings = SettingsWindowPresenter()
     var anchorOverride: CGRect?
     var visibleOverride: CGRect?
+    var anchorButton: NSButton?
     private var statusItem: NSStatusItem?
     private var panel: KeyPanel?
     private var keyMonitor: Any?
@@ -98,8 +99,17 @@ final class PanelHost: NSObject {
 
     private func currentAnchor() -> CGRect? {
         if let anchorOverride { return anchorOverride }
-        guard let button = statusItem?.button, let buttonWindow = button.window else { return nil }
+        flushAnchorButton()
+        guard let button = anchorButton ?? statusItem?.button, let buttonWindow = button.window else { return nil }
         return buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+    }
+
+    private func flushAnchorButton() {
+        guard anchorOverride == nil else { return }
+        let button = anchorButton ?? statusItem?.button
+        button?.invalidateIntrinsicContentSize()
+        button?.layoutSubtreeIfNeeded()
+        button?.window?.layoutIfNeeded()
     }
 
     private func currentVisible() -> CGRect {
@@ -219,6 +229,10 @@ final class PanelHost: NSObject {
 
     private func applyBadge(_ snapshot: PanelSnapshot) {
         statusItem?.button?.title = snapshot.badgeCount > 0 ? "\(snapshot.badgeCount)" : ""
+        flushAnchorButton()
+        if panel?.isVisible == true {
+            reposition()
+        }
     }
 
     private func key(from event: NSEvent) -> PanelKey? {

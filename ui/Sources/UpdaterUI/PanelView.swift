@@ -39,7 +39,7 @@ struct PanelView: View {
                 allClear
             }
             if !store.snapshot.updateRows.isEmpty {
-                FlatCard {
+                FlatCard(anchorID: "card-updates") {
                     ForEach(store.snapshot.updateRows) { row in
                         updateRow(row)
                     }
@@ -51,8 +51,17 @@ struct PanelView: View {
             }
         }
         .padding(12)
-        .frame(width: Metrics.panelWidth)
+        .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["panel-stack": $0] }
+        .frame(width: Metrics.panelWidth, alignment: .topLeading)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var labelUnderlay: some View {
+        if scheme == .dark {
+            RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous)
+                .fill(Color.black.opacity(PanelFit.cardUnderlay))
+        }
     }
 
     private var header: some View {
@@ -85,7 +94,9 @@ struct PanelView: View {
             }
         }
         .padding(.leading, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: 30)
+        .background { labelUnderlay }
     }
 
     private var updateAll: some View {
@@ -109,6 +120,7 @@ struct PanelView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(PanelPlainStyle())
+        .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["update-all-frame": $0] }
         .environment(\.pressTarget, "all")
         .accessibilityLabel("Update All")
         .onContinuousHover { phase in
@@ -132,17 +144,20 @@ struct PanelView: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(primaryInk(scheme))
                     .lineLimit(1)
-                    .fixedSize()
+                    .truncationMode(.tail)
                     .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["name-\(row.id)": $0] }
                 Text(singleLine(versionLine(row)))
                     .font(.system(size: 11))
                     .foregroundStyle(secondaryInk(scheme))
                     .monospacedDigit()
                     .lineLimit(1)
-                    .fixedSize()
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
                     .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["version-\(row.id)": $0] }
             }
-            .layoutPriority(1)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(-1)
             Spacer(minLength: 8)
             HStack(spacing: 8) {
                 revealedActions(row)
@@ -152,6 +167,7 @@ struct PanelView: View {
         }
         .padding(.horizontal, 8)
         .frame(height: 46)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.pressTarget, row.id)
         .contentShape(Rectangle())
         .simultaneousGesture(pressGesture(row.id))
@@ -251,7 +267,7 @@ struct PanelView: View {
                 store.toggleUpToDate()
             }
             if store.upToDateExpanded {
-                FlatCard {
+                FlatCard(anchorID: "card-uptodate") {
                     ForEach(store.snapshot.upToDateRows) { row in
                         listRow(row)
                     }
@@ -271,7 +287,7 @@ struct PanelView: View {
                 store.toggleIgnored()
             }
             if store.ignoredExpanded {
-                FlatCard {
+                FlatCard(anchorID: "card-ignored") {
                     ForEach(store.snapshot.ignoredRows) { row in
                         listRow(row)
                     }
@@ -304,7 +320,9 @@ struct PanelView: View {
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: expanded)
             }
             .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: 24)
+            .background { labelUnderlay }
             .contentShape(Rectangle())
             .preference(key: SectionPresenceKey.self, value: [title])
         }
@@ -322,9 +340,10 @@ struct PanelView: View {
                 .font(.system(size: 13))
                 .foregroundStyle(primaryInk(scheme))
                 .lineLimit(1)
-                .fixedSize()
-                .layoutPriority(1)
+                .truncationMode(.tail)
                 .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["name-\(row.id)": $0] }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(-1)
             Spacer(minLength: 8)
             if AppControls.showsPin(row.pinned), !showsRowActions(row) {
                 Image(systemName: "pin.fill")
@@ -341,16 +360,20 @@ struct PanelView: View {
                     .preference(key: ActionPresenceKey.self, value: ["\(row.id)|ignored-glyph"])
             }
             revealedActions(row)
+                .layoutPriority(1)
             Text(singleLine(row.current))
                 .font(.system(size: 11))
                 .foregroundStyle(secondaryInk(scheme))
                 .monospacedDigit()
                 .lineLimit(1)
-                .fixedSize()
+                .truncationMode(.tail)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
                 .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["version-\(row.id)": $0] }
         }
         .padding(.horizontal, 8)
         .frame(height: 34)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.pressTarget, row.id)
         .contentShape(Rectangle())
         .simultaneousGesture(pressGesture(row.id))
