@@ -399,10 +399,12 @@ final class PanelStore: ObservableObject {
         }
         lastPointer = location
         guard hoverArmed else { return }
+        if case .press(let pressed) = pointer, pressed == id { return }
         pointer = .hover(id)
     }
 
     func pointerEnded(_ id: String) {
+        if case .press = pointer { return }
         if pointer.matches(id) { pointer = .none }
     }
 

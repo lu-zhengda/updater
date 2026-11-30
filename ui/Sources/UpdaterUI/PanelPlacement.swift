@@ -5,7 +5,7 @@ enum PanelFit {
     static let visibleRows = 8
     static let listRowHeight: CGFloat = 34
     static let visibleListHeight = listRowHeight * CGFloat(visibleRows)
-    static let darkUnderlay = 0.72
+    static let darkUnderlay = 0.20
     static let screenMargin: CGFloat = 8
     static let screenGap: CGFloat = 4
 }
@@ -71,34 +71,35 @@ struct ListOverflowKey: PreferenceKey {
     }
 }
 
-struct FittingScroll<Content: View>: View {
-    var maxHeight: CGFloat
-    @ViewBuilder var content: () -> Content
-    @Environment(\.panelDidScroll) private var panelDidScroll
-    @State private var contentHeight: CGFloat = 0
+struct HugVertical: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let width = proposal.width ?? Metrics.panelWidth
+        let fit = child.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        return CGSize(width: width, height: max(fit.height, 1))
+    }
 
-    var body: some View {
-        let cap = max(maxHeight, 1)
-        ScrollView {
-            content()
-                .fixedSize(horizontal: false, vertical: true)
-                .background {
-                    GeometryReader { proxy in
-                        Color.clear.preference(key: PanelContentHeightKey.self, value: proxy.size.height)
-                    }
-                }
-        }
-        .scrollIndicators(.hidden)
-        .scrollBounceBehavior(.basedOnSize)
-        .onPreferenceChange(PanelContentHeightKey.self) { next in
-            if next > 1, abs(next - contentHeight) > 0.5 {
-                contentHeight = next
-            }
-        }
-        .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }, action: { old, new in
-            panelDidScroll(old, new)
-        })
-        .frame(height: contentHeight > 1 ? min(contentHeight, cap) : nil)
-        .frame(maxHeight: cap)
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        let fit = child.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+        child.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: fit.height)
+        )
     }
 }
+
+struct PanelBody: View {
+    @ObservedObject var store: PanelStore
+
+    var body: some View {
+        HugVertical {
+            PanelView(store: store)
+                .background(PanelCorners())
+        }
+        .frame(maxHeight: max(store.panelLimit, 1), alignment: .top)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+

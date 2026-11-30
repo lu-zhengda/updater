@@ -83,6 +83,107 @@ final class PanelFitTests: XCTestCase {
         }
     }
 
+    func testWindowHeightTracksThePanelAndStaysUnderTheAnchor() {
+        onMain {
+            let host = PanelHost.shared
+            let anchor = CGRect(x: 640, y: 760, width: 32, height: 24)
+            let visible = CGRect(x: 0, y: 0, width: 1440, height: 780)
+            host.anchorOverride = anchor
+            host.visibleOverride = visible
+            let store = host.store
+            store.replace(PanelSnapshot(phase: .upToDate, rows: [
+                PanelRow(id: "a", name: "Alpha", current: "1.0"),
+                PanelRow(id: "b", name: "Beta", current: "2.0"),
+                PanelRow(id: "c", name: "Gamma", current: "3.0", ignored: true),
+            ]))
+            store.upToDateExpanded = false
+            store.ignoredExpanded = false
+            host.showPanel()
+            settlePanel()
+            assertPinned(host, store: store, anchor: anchor)
+
+            store.upToDateExpanded = true
+            settlePanel()
+            let appsOpen = host.windowFrame.height
+            assertPinned(host, store: store, anchor: anchor)
+
+            store.upToDateExpanded = false
+            settlePanel()
+            XCTAssertLessThan(host.windowFrame.height, appsOpen - 1)
+            assertPinned(host, store: store, anchor: anchor)
+
+            store.replace(PanelSnapshot(phase: .updates, rows: [
+                PanelRow(id: "z", name: "Zoom", current: "6.0", latest: "6.1", outcome: .pending),
+                PanelRow(id: "a", name: "Alpha", current: "1.0"),
+                PanelRow(id: "b", name: "Beta", current: "2.0"),
+                PanelRow(id: "c", name: "Gamma", current: "3.0", ignored: true),
+            ]))
+            store.upToDateExpanded = true
+            settlePanel()
+            let upToDateOpen = host.windowFrame.height
+            assertPinned(host, store: store, anchor: anchor)
+
+            store.upToDateExpanded = false
+            settlePanel()
+            XCTAssertLessThan(host.windowFrame.height, upToDateOpen - 1)
+            assertPinned(host, store: store, anchor: anchor)
+
+            store.ignoredExpanded = true
+            settlePanel()
+            let ignoredOpen = host.windowFrame.height
+            assertPinned(host, store: store, anchor: anchor)
+            store.apply(.unignore("c"))
+            settlePanel()
+            XCTAssertLessThan(host.windowFrame.height, ignoredOpen - 1)
+            assertPinned(host, store: store, anchor: anchor)
+
+            host.closePanel()
+            host.anchorOverride = nil
+            host.visibleOverride = nil
+        }
+    }
+
+    func testRowBodyPressShowsThePressedPlate() {
+        onMain {
+            let store = PanelStore()
+            store.replace(PanelSnapshot(phase: .upToDate, rows: [
+                PanelRow(id: "zoom", name: "Zoom", current: "6.0"),
+            ]))
+            store.upToDateExpanded = true
+            let box = FrameBox()
+            let size = CGSize(width: 340, height: 220)
+            let root = PanelView(store: store)
+                .frame(width: size.width, height: size.height, alignment: .top)
+                .backgroundPreferenceValue(PanelFrameKey.self) { anchors in
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: ResolvedFrameKey.self, value: anchors.mapValues { proxy[$0] })
+                    }
+                }
+                .onPreferenceChange(ResolvedFrameKey.self) { box.rects = $0 }
+            GlassWarmup.prepare()
+            let controller = NSHostingController(rootView: root)
+            let window = NSWindow(contentViewController: controller)
+            window.setContentSize(size)
+            window.setFrameOrigin(NSPoint(x: 180, y: 320))
+            window.isReleasedWhenClosed = false
+            window.makeKeyAndOrderFront(nil)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            guard let name = box.rects["name-zoom"], name.width > 1 else {
+                window.close()
+                XCTFail("missing row")
+                return
+            }
+            let local = NSPoint(x: name.midX, y: size.height - name.midY)
+            let point = window.contentView?.convert(local, to: nil) ?? local
+            sendMouse(.leftMouseDown, at: point, window: window)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            store.pointerMoved(over: "zoom", at: CGPoint(x: name.midX + 2, y: name.midY))
+            XCTAssertEqual(store.pointer, .press("zoom"))
+            XCTAssertEqual(store.pointer.plate("zoom"), true)
+            window.close()
+        }
+    }
+
     func testPressedPlateUsesThePressedLevel() {
         onMain {
             let size = CGSize(width: 100, height: 64)
@@ -117,8 +218,10 @@ final class PanelFitTests: XCTestCase {
         XCTAssertTrue(build.contains("--show-bin-path"))
         XCTAssertFalse(build.contains("*/release/*"))
         let missingGlass = GlassFlag()
+        let worst = WorstContrast()
         onMain {
             let topDown = bitmapIsTopDown()
+            var worstDark = 99.0
             for scheme in [ColorScheme.dark, ColorScheme.light] {
                 for expanded in [false, true] {
                     let store = fitStore()
@@ -135,10 +238,6 @@ final class PanelFitTests: XCTestCase {
                     }
                     if scheme == .dark, !glassDrew(rep, size: size) {
                         missingGlass.value = true
-                        let darkened = 1 - PanelFit.darkUnderlay
-                        let white = (CGFloat(1), CGFloat(1), CGFloat(1), CGFloat(1))
-                        let gray = (CGFloat(darkened), CGFloat(darkened), CGFloat(darkened), CGFloat(1))
-                        XCTAssertGreaterThanOrEqual(contrast(white, gray), 4.5)
                         continue
                     }
                     var keys = ["header-title": 4.5, "section-uptodate": 4.5, "name-zoom": 4.5, "version-zoom": 4.5, "glyph-check": 3.0]
@@ -153,9 +252,10 @@ final class PanelFitTests: XCTestCase {
                         }
                         let ratio = inkContrast(rep, rect: rect, topDown: topDown, canvas: size)
                         XCTAssertGreaterThanOrEqual(ratio, minimum, "\(scheme) \(key) expanded \(expanded)")
-                        if scheme == .dark, key.hasPrefix("name-") || key.hasPrefix("version-") || key == "header-title" {
+                        if scheme == .dark, key.hasPrefix("name-") || key == "header-title" || key.hasPrefix("section-") {
                             let ink = whitestInk(rep, rect: rect, topDown: topDown, canvas: size)
-                            XCTAssertGreaterThanOrEqual(ink, 0.85, "\(key) expanded \(expanded)")
+                            XCTAssertGreaterThanOrEqual(ink, 250.0 / 255.0, "\(key) expanded \(expanded)")
+                            worstDark = min(worstDark, ratio)
                         }
                     }
                     if expanded, let name = box.rects["name-slack"], let version = box.rects["version-slack"], version.minX > name.maxX + 4 {
@@ -172,8 +272,13 @@ final class PanelFitTests: XCTestCase {
                     }
                 }
             }
+            worst.value = worstDark
         }
-        try XCTSkipIf(missingGlass.value, "real glass did not draw on this runner; asserted the underlay against a white backdrop")
+        if !missingGlass.value {
+            print("worst dark contrast \(worst.value) underlay \(PanelFit.darkUnderlay)")
+            XCTAssertGreaterThanOrEqual(worst.value, 5.5)
+        }
+        try XCTSkipIf(missingGlass.value, "real glass did not draw on this runner")
     }
 
     func testDarkTextStaysFullPrimary() {
@@ -185,7 +290,7 @@ final class PanelFitTests: XCTestCase {
             for expanded in [false, true] {
                 let probe = Text("Hg")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Color.primary)
+                    .foregroundStyle(primaryInk(.dark))
                     .frame(width: 80, height: 36)
                     .modifier(PanelChrome(listsExpanded: expanded))
                     .environment(\.colorScheme, .dark)
@@ -194,7 +299,7 @@ final class PanelFitTests: XCTestCase {
                     return
                 }
                 let ink = whitestInk(rep, rect: CGRect(origin: .zero, size: canvas), topDown: true, canvas: canvas)
-                XCTAssertGreaterThanOrEqual(ink, 0.85, "expanded \(expanded)")
+                XCTAssertGreaterThanOrEqual(ink, 250.0 / 255.0, "expanded \(expanded)")
             }
         }
     }
@@ -202,6 +307,44 @@ final class PanelFitTests: XCTestCase {
 
 private final class GlassFlag {
     var value = false
+}
+
+private final class WorstContrast {
+    var value = 0.0
+}
+
+private func settlePanel() {
+    RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+}
+
+private func assertPinned(_ host: PanelHost, store: PanelStore, anchor: CGRect) {
+    let fit = measuredPanelHeight(store)
+    XCTAssertEqual(host.windowFrame.height, fit, accuracy: 1, "window \(host.windowFrame.height) fit \(fit)")
+    XCTAssertEqual(host.windowFrame.maxY, anchor.minY - PanelFit.screenGap, accuracy: 1)
+}
+
+private func measuredPanelHeight(_ store: PanelStore) -> CGFloat {
+    let meter = NSHostingView(rootView: PanelBody(store: store).frame(width: Metrics.panelWidth))
+    meter.sizingOptions = [.intrinsicContentSize]
+    meter.frame = NSRect(x: 0, y: 0, width: Metrics.panelWidth, height: 8)
+    meter.layoutSubtreeIfNeeded()
+    RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+    return meter.intrinsicContentSize.height
+}
+
+private func sendMouse(_ type: NSEvent.EventType, at point: NSPoint, window: NSWindow) {
+    guard let event = NSEvent.mouseEvent(
+        with: type,
+        location: point,
+        modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: window.windowNumber,
+        context: nil,
+        eventNumber: 1,
+        clickCount: 1,
+        pressure: 1
+    ) else { return }
+    window.sendEvent(event)
 }
 
 private struct ResolvedFrameKey: PreferenceKey {

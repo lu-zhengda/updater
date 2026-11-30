@@ -26,6 +26,8 @@ final class PanelHost: NSObject {
     let store = PanelStore()
     let bridge = ActionBridge()
     let settings = SettingsWindowPresenter()
+    var anchorOverride: CGRect?
+    var visibleOverride: CGRect?
     private var statusItem: NSStatusItem?
     private var panel: KeyPanel?
     private var keyMonitor: Any?
@@ -64,8 +66,10 @@ final class PanelHost: NSObject {
         ensurePanel()
         refreshLimit()
         store.focusFirst()
-        panel?.orderFrontRegardless()
+        panel?.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         reposition()
+        panel?.orderFrontRegardless()
         panel?.makeKey()
     }
 
@@ -73,18 +77,37 @@ final class PanelHost: NSObject {
         guard let panel, size.width > 1, size.height > 1 else { return }
         refreshLimit()
         let next = NSSize(width: ceil(size.width), height: ceil(min(size.height, store.panelLimit)))
-        let current = panel.contentView?.bounds.size ?? panel.frame.size
+        let current = panel.frame.size
         guard abs(current.width - next.width) > 1 || abs(current.height - next.height) > 1 else { return }
         panel.setContentSize(next)
         reposition()
     }
 
+    var windowFrame: CGRect { panel?.frame ?? .zero }
+
     func reposition() {
-        guard let panel, let button = statusItem?.button, let buttonWindow = button.window else { return }
-        let anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
-        let visible = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame ?? panel.frame
-        let placed = PanelPlacement.frame(content: panel.frame.size, anchor: anchor, visible: visible)
+        guard let panel, let placed = placedFrame(content: panel.frame.size) else { return }
         panel.setFrame(placed, display: true)
+    }
+
+    private func placedFrame(content: CGSize) -> CGRect? {
+        guard let anchor = currentAnchor() else { return nil }
+        let visible = currentVisible()
+        return PanelPlacement.frame(content: content, anchor: anchor, visible: visible)
+    }
+
+    private func currentAnchor() -> CGRect? {
+        if let anchorOverride { return anchorOverride }
+        guard let button = statusItem?.button, let buttonWindow = button.window else { return nil }
+        return buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+    }
+
+    private func currentVisible() -> CGRect {
+        if let visibleOverride { return visibleOverride }
+        if let buttonWindow = statusItem?.button?.window {
+            return (buttonWindow.screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 800)
+        }
+        return NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 800)
     }
 
     private func refreshLimit() {
@@ -95,13 +118,10 @@ final class PanelHost: NSObject {
     }
 
     private func currentLimit() -> CGFloat {
-        guard let button = statusItem?.button, let buttonWindow = button.window else {
-            let visible = NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 800)
-            return max(1, visible.height - PanelFit.screenMargin * 2)
+        guard let anchor = currentAnchor() else {
+            return max(1, currentVisible().height - PanelFit.screenMargin * 2)
         }
-        let anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
-        let visible = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 800)
-        return PanelPlacement.maxHeight(anchor: anchor, visible: visible)
+        return PanelPlacement.maxHeight(anchor: anchor, visible: currentVisible())
     }
 
     func perform(_ command: PanelCommand) {
@@ -167,7 +187,7 @@ final class PanelHost: NSObject {
         if panel != nil { return }
         let host = NSHostingView(rootView: PanelRoot(store: store))
         let window = KeyPanel(
-            contentRect: NSRect(x: 0, y: 0, width: Metrics.panelWidth, height: 240),
+            contentRect: NSRect(x: 0, y: 0, width: Metrics.panelWidth, height: 120),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -191,7 +211,7 @@ final class PanelHost: NSObject {
         }
     }
 
-    private func closePanel() {
+    func closePanel() {
         guard panel?.isVisible == true else { return }
         store.clearHover()
         panel?.orderOut(nil)
@@ -250,23 +270,21 @@ struct PanelSizeKey: PreferenceKey {
 struct PanelRoot: View {
     @ObservedObject var store: PanelStore
     var body: some View {
-        FittingScroll(maxHeight: store.panelLimit) {
-            PanelView(store: store)
-                .background(PanelCorners())
-        }
-        .environment(\.panelDidScroll) { old, new in
-            store.noteScrolled(from: old, to: new)
-        }
-        .environment(\.panelPress) { id, down in
-            store.pointerPressed(id, down: down)
-        }
-        .background(
-            GeometryReader { proxy in
-                Color.clear.preference(key: PanelSizeKey.self, value: proxy.size)
+        PanelBody(store: store)
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: PanelSizeKey.self, value: proxy.size)
+                }
             }
-        )
-        .onPreferenceChange(PanelSizeKey.self) { size in
-            PanelHost.shared.resize(to: size)
-        }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .environment(\.panelDidScroll) { old, new in
+                store.noteScrolled(from: old, to: new)
+            }
+            .environment(\.panelPress) { id, down in
+                store.pointerPressed(id, down: down)
+            }
+            .onPreferenceChange(PanelSizeKey.self) { size in
+                PanelHost.shared.resize(to: size)
+            }
     }
 }

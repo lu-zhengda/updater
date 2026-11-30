@@ -17,6 +17,10 @@ func valueOpacity(_ scheme: ColorScheme) -> Double {
     scheme == .dark ? 1 : Metrics.valueOpacity
 }
 
+func primaryInk(_ scheme: ColorScheme) -> Color {
+    scheme == .dark ? Color.white : Color.primary
+}
+
 func panelGlass(scheme: ColorScheme, listsExpanded: Bool) -> Glass {
     if scheme == .dark, listsExpanded {
         return .regular.tint(Color.black.opacity(0.2))

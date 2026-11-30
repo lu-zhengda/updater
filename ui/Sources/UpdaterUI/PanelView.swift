@@ -59,6 +59,7 @@ struct PanelView: View {
         HStack(spacing: 8) {
             Text(singleLine(store.snapshot.title))
                 .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(primaryInk(scheme))
                 .lineLimit(1)
                 .fixedSize()
                 .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["header-title": $0] }
@@ -128,6 +129,7 @@ struct PanelView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(singleLine(row.name))
                     .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(primaryInk(scheme))
                     .lineLimit(1)
                     .fixedSize()
                     .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["name-\(row.id)": $0] }
@@ -150,9 +152,9 @@ struct PanelView: View {
         .padding(.horizontal, 8)
         .frame(height: 46)
         .environment(\.pressTarget, row.id)
+        .contentShape(Rectangle())
         .simultaneousGesture(pressGesture(row.id))
         .background { if let pressed = store.pointer.plate(row.id) { HoverPlate(pressed: pressed) } }
-        .contentShape(Rectangle())
         .onTapGesture { store.activate(row) }
         .onContinuousHover { phase in hover(phase, id: row.id) }
         .contextMenu { rowMenu(row) }
@@ -282,7 +284,7 @@ struct PanelView: View {
             HStack(spacing: 6) {
                 Text(singleLine(title))
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
+                    .foregroundStyle(primaryInk(scheme))
                     .lineLimit(1)
                     .fixedSize()
                     .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["section-\(id)": $0] }
@@ -316,7 +318,7 @@ struct PanelView: View {
                 .preference(key: ActionPresenceKey.self, value: row.ignored ? ["\(row.id)|dimmed-icon"] : [])
             Text(singleLine(row.name))
                 .font(.system(size: 13))
-                .foregroundStyle(Color.primary)
+                .foregroundStyle(primaryInk(scheme))
                 .lineLimit(1)
                 .fixedSize()
                 .layoutPriority(1)
@@ -348,9 +350,9 @@ struct PanelView: View {
         .padding(.horizontal, 8)
         .frame(height: 34)
         .environment(\.pressTarget, row.id)
+        .contentShape(Rectangle())
         .simultaneousGesture(pressGesture(row.id))
         .background { if let pressed = store.pointer.plate(row.id) { HoverPlate(pressed: pressed) } }
-        .contentShape(Rectangle())
         .onContinuousHover { phase in hover(phase, id: row.id) }
         .contextMenu { rowMenu(row) }
         .accessibilityElement(children: .contain)
