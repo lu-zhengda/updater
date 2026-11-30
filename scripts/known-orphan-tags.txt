@@ -4,3 +4,9 @@
 # failed before a Release existed. Do not move or delete the tag.
 # A new line here hides a tag that published nothing.
 v0.24.1
+# v0.26.0 was created by release-on-merge on 2026-11-30 (commit
+# facd83c5d1fce8328488aead077a360f4a893502). Publish run 46428750830
+# aborted before a Release existed: the completion hook ran the universal
+# binary before it had an rpath for libUpdaterUI.dylib. Do not move or
+# delete the tag.
+v0.26.0

@@ -911,6 +911,7 @@ sh "$root/scripts/cask-shape_test.sh"
 sh "$root/scripts/cask-checksum_test.sh"
 sh "$root/scripts/release-preflight_test.sh"
 sh "$root/scripts/orphan-release-tags_test.sh"
+sh "$root/scripts/completions_test.sh"
 sh "$root/scripts/shipped-label-warn_test.sh"
 
 if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
