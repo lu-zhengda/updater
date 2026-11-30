@@ -106,9 +106,9 @@ final class PanelPixelTests: XCTestCase {
                 XCTFail("panel did not render")
                 return
             }
-            let canvas = CGSize(width: 500, height: 420)
-            let corner = regionMean(rep, NSRect(x: 0, y: 0, width: 28, height: 28), points: canvas)
-            let backdrop = regionMean(rep, NSRect(x: 460, y: 380, width: 28, height: 28), points: canvas)
+            let points = CGSize(width: 500, height: 420)
+            let corner = regionMean(rep, NSRect(x: 0, y: 0, width: 28, height: 28), points: points)
+            let backdrop = regionMean(rep, NSRect(x: 460, y: 380, width: 28, height: 28), points: points)
             XCTAssertEqual(corner.0, backdrop.0, accuracy: 0.12)
             XCTAssertEqual(corner.1, backdrop.1, accuracy: 0.12)
             XCTAssertEqual(corner.2, backdrop.2, accuracy: 0.12)
