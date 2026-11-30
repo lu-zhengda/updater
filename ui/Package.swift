@@ -12,9 +12,14 @@ let package = Package(
             name: "UpdaterUI",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .target(
+            name: "InkCheck",
+            path: "Tests/InkCheck",
+            publicHeadersPath: "include"
+        ),
         .testTarget(
             name: "UpdaterUITests",
-            dependencies: ["UpdaterUI"],
+            dependencies: ["UpdaterUI", "InkCheck"],
             swiftSettings: [
                 .swiftLanguageMode(.v5),
                 .defaultIsolation(MainActor.self),

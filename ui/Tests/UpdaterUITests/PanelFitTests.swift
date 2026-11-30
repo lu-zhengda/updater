@@ -1,4 +1,5 @@
 import AppKit
+import InkCheck
 import SwiftUI
 import XCTest
 @testable import UpdaterUI
@@ -198,9 +199,6 @@ final class PanelFitTests: XCTestCase {
         }
     }
 }
-
-@_silgen_name("updaterKeepFullPrimaryInk")
-func updaterKeepFullPrimaryInk()
 
 private final class GlassFlag {
     var value = false
