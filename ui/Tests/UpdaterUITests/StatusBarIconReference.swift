@@ -264,6 +264,10 @@ enum StatusBarIconReference {
 
     static func drawTemplate(_ image: NSImage, in rect: NSRect, tint: NSColor) {
         let from = templateSourceRect(for: image)
+        if from.width != image.size.width || from.height != image.size.height {
+            drawPixelMatchedBitmapTemplate(image, from: from, in: rect, tint: tint)
+            return
+        }
         let mask = NSImage(size: rect.size, flipped: false) { bounds in
             image.draw(in: bounds, from: from, operation: .sourceOver, fraction: 1)
             tint.set()
@@ -271,6 +275,52 @@ enum StatusBarIconReference {
             return true
         }
         mask.draw(in: rect, from: NSRect(origin: .zero, size: rect.size), operation: .sourceOver, fraction: 1)
+    }
+
+    private static func drawPixelMatchedBitmapTemplate(
+        _ image: NSImage,
+        from: NSRect,
+        in rect: NSRect,
+        tint: NSColor
+    ) {
+        guard let bitmap = image.representations.compactMap({ $0 as? NSBitmapImageRep }).first,
+              let stripContext = NSGraphicsContext.current?.cgContext else {
+            return
+        }
+        let transform = stripContext.userSpaceToDeviceSpaceTransform
+        let pixelW = max(1, Int(ceil(abs(rect.width * transform.a))))
+        let pixelH = max(1, Int(ceil(abs(rect.height * transform.d))))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelW,
+            pixelsHigh: pixelH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return
+        }
+        rep.size = rect.size
+        let tintBlock = {
+            NSColor.clear.set()
+            NSRect(x: 0, y: 0, width: rect.width, height: rect.height).fill()
+            image.draw(in: NSRect(x: 0, y: 0, width: rect.width, height: rect.height), from: from, operation: .sourceOver, fraction: 1)
+            tint.set()
+            NSRect(x: 0, y: 0, width: rect.width, height: rect.height).fill(using: .sourceAtop)
+        }
+        NSGraphicsContext.saveGraphicsState()
+        guard let maskContext = NSGraphicsContext(bitmapImageRep: rep) else {
+            NSGraphicsContext.restoreGraphicsState()
+            return
+        }
+        NSGraphicsContext.current = maskContext
+        tintBlock()
+        NSGraphicsContext.restoreGraphicsState()
+        rep.draw(in: rect)
     }
 
     static let stripBarHeightPt: CGFloat = 24
