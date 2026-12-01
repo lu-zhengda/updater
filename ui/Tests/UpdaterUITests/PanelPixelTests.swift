@@ -366,7 +366,7 @@ func contrast(_ a: (CGFloat, CGFloat, CGFloat, CGFloat), _ b: (CGFloat, CGFloat,
 }
 
 func statusItemImageHasAllowedRepresentation(_ image: NSImage) -> Bool {
-    if image.isSymbolImage {
+    if image.symbolConfiguration != nil {
         return true
     }
     for rep in image.representations {
@@ -403,22 +403,26 @@ func statusBarIconMidAlphaShare(_ image: NSImage, scale: CGFloat, appearance: NS
     }
     rep.size = NSSize(width: points, height: points)
     NSGraphicsContext.saveGraphicsState()
-    if let appearance {
-        NSAppearance.current = appearance
+    let draw = {
+        NSColor.clear.set()
+        NSRect(x: 0, y: 0, width: points, height: points).fill()
+        image.draw(
+            in: NSRect(x: 0, y: 0, width: points, height: points),
+            from: .zero,
+            operation: .sourceOver,
+            fraction: 1
+        )
     }
     guard let context = NSGraphicsContext(bitmapImageRep: rep) else {
         NSGraphicsContext.restoreGraphicsState()
         return 1
     }
     NSGraphicsContext.current = context
-    NSColor.clear.set()
-    NSRect(x: 0, y: 0, width: points, height: points).fill()
-    image.draw(
-        in: NSRect(x: 0, y: 0, width: points, height: points),
-        from: .zero,
-        operation: .sourceOver,
-        fraction: 1
-    )
+    if let appearance {
+        appearance.performAsCurrentDrawingAppearance(draw)
+    } else {
+        draw()
+    }
     NSGraphicsContext.restoreGraphicsState()
     var mid = 0
     var ink = 0
