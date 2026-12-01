@@ -56,10 +56,16 @@ final class PanelHost: NSObject {
     }
 
     func setIcon(_ data: Data) {
-        guard let image = NSImage(data: data) else { return }
-        image.isTemplate = true
-        image.size = NSSize(width: 22, height: 22)
-        statusItem?.button?.image = image
+        _ = data
+        applyStatusItemImage()
+    }
+
+    func statusItemImage() -> NSImage {
+        statusItem?.button?.image ?? StatusBarIcon.image()
+    }
+
+    private func applyStatusItemImage() {
+        statusItem?.button?.image = StatusBarIcon.image()
     }
 
     func showPanel() {
@@ -174,6 +180,7 @@ final class PanelHost: NSObject {
         item.button?.action = #selector(togglePanel)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         statusItem = item
+        applyStatusItemImage()
     }
 
     private func installMonitors() {

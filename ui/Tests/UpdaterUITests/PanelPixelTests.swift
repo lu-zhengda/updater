@@ -128,6 +128,25 @@ final class PanelPixelTests: XCTestCase {
         }
     }
 
+    func testStatusBarIconIsMenuBarSizedCrispTemplate() {
+        onMain {
+            let image = StatusBarIcon.image()
+            XCTAssertLessThanOrEqual(image.size.height, StatusBarIcon.height)
+            XCTAssertLessThanOrEqual(image.size.width, StatusBarIcon.height)
+            XCTAssertTrue(image.isTemplate)
+            XCTAssertTrue(statusItemImageHasAllowedRepresentation(image))
+            for appearance in [NSAppearance(named: .aqua), NSAppearance(named: .darkAqua)] {
+                let share = statusBarIconMidAlphaShare(image, scale: 2, appearance: appearance)
+                let reference = statusBarIconMidAlphaShare(StatusBarIcon.referenceSymbolImage(), scale: 2, appearance: appearance)
+                XCTAssertLessThan(share, reference * 1.4 + 0.03)
+            }
+            PanelHost.shared.setIcon(Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A]))
+            let applied = PanelHost.shared.statusItemImage()
+            XCTAssertTrue(applied.isTemplate)
+            XCTAssertLessThanOrEqual(applied.size.height, StatusBarIcon.height)
+        }
+    }
+
     @MainActor
     private func assertContrast(scheme: ColorScheme, background: Color, opacity: Double) {
         let probe = ZStack {
@@ -344,4 +363,79 @@ func contrast(_ a: (CGFloat, CGFloat, CGFloat, CGFloat), _ b: (CGFloat, CGFloat,
     let hi = max(luminance(a), luminance(b))
     let lo = min(luminance(a), luminance(b))
     return (hi + 0.05) / (lo + 0.05)
+}
+
+func statusItemImageHasAllowedRepresentation(_ image: NSImage) -> Bool {
+    if image.isSymbolImage {
+        return true
+    }
+    for rep in image.representations {
+        if rep is NSPDFImageRep {
+            return true
+        }
+        if let bitmap = rep as? NSBitmapImageRep {
+            let pixels = max(bitmap.pixelsWide, bitmap.pixelsHigh)
+            let points = max(bitmap.size.width, bitmap.size.height)
+            if points > 0, abs(Double(pixels) - 2 * Double(points)) < 1.5 {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+func statusBarIconMidAlphaShare(_ image: NSImage, scale: CGFloat, appearance: NSAppearance?) -> Double {
+    let points = max(image.size.width, image.size.height)
+    let pixels = Int((points * scale).rounded())
+    guard let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: pixels,
+        pixelsHigh: pixels,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    ) else {
+        return 1
+    }
+    rep.size = NSSize(width: points, height: points)
+    NSGraphicsContext.saveGraphicsState()
+    if let appearance {
+        NSAppearance.current = appearance
+    }
+    guard let context = NSGraphicsContext(bitmapImageRep: rep) else {
+        NSGraphicsContext.restoreGraphicsState()
+        return 1
+    }
+    NSGraphicsContext.current = context
+    NSColor.clear.set()
+    NSRect(x: 0, y: 0, width: points, height: points).fill()
+    image.draw(
+        in: NSRect(x: 0, y: 0, width: points, height: points),
+        from: .zero,
+        operation: .sourceOver,
+        fraction: 1
+    )
+    NSGraphicsContext.restoreGraphicsState()
+    var mid = 0
+    var ink = 0
+    for y in 0..<pixels {
+        for x in 0..<pixels {
+            let pixel = sample(rep, x, y)
+            if pixel.3 < 0.05 {
+                continue
+            }
+            ink += 1
+            if pixel.3 > 0.15 && pixel.3 < 0.85 {
+                mid += 1
+            }
+        }
+    }
+    guard ink > 0 else {
+        return 1
+    }
+    return Double(mid) / Double(ink)
 }
