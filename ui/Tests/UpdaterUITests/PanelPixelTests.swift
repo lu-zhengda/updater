@@ -134,6 +134,9 @@ final class PanelPixelTests: XCTestCase {
             XCTAssertEqual(image.size.height, StatusBarIcon.height, accuracy: 0.01)
             XCTAssertLessThanOrEqual(image.size.width, StatusBarIcon.height)
             XCTAssertTrue(image.isTemplate)
+            let retina = image.representations.compactMap { $0 as? NSBitmapImageRep }.first
+            XCTAssertEqual(retina?.pixelsHigh, 36)
+            XCTAssertEqual(retina?.pixelsWide, 36)
             let scale: CGFloat = 2
             let pixels = Int(StatusBarIcon.height * scale)
             XCTAssertLessThan(statusBarIconMidAlphaShare(image, scale: scale, appearance: nil), 0.34)
