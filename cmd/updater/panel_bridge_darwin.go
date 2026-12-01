@@ -9,7 +9,6 @@ typedef void (*updater_action_fn)(char *kind, char *arg);
 extern void updaterGoAction(char *kind, char *arg);
 void updater_ui_start(updater_action_fn handler);
 void updater_ui_set_state(const char *json);
-void updater_ui_set_icon(const void *bytes, int length);
 void updater_ui_show(void);
 void updater_ui_stop(void);
 static void updater_ui_start_panel(void) {
@@ -38,15 +37,6 @@ func (cgoPanel) publish(snap panelSnapshot) {
 	text := C.CString(string(data))
 	defer C.free(unsafe.Pointer(text))
 	C.updater_ui_set_state(text)
-}
-
-func (cgoPanel) setIcon(png []byte) error {
-	if len(png) == 0 {
-		C.updater_ui_set_icon(nil, 0)
-		return nil
-	}
-	C.updater_ui_set_icon(unsafe.Pointer(&png[0]), C.int(len(png)))
-	return nil
 }
 
 func (cgoPanel) start() error {

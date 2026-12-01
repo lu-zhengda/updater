@@ -128,6 +128,87 @@ final class PanelPixelTests: XCTestCase {
         }
     }
 
+    func testStatusBarIconIsMenuBarSizedCrispTemplate() {
+        onMain {
+            let image = StatusBarIcon.image()
+            XCTAssertEqual(image.size.height, StatusBarIcon.height, accuracy: 0.01)
+            XCTAssertLessThanOrEqual(image.size.width, StatusBarIcon.height)
+            XCTAssertTrue(image.isTemplate)
+            XCTAssertFalse(image.representations.contains { $0 is NSBitmapImageRep })
+            XCTAssertTrue(image.representations.contains { $0 is NSCustomImageRep })
+            let scale: CGFloat = 2
+            let pixels = Int(StatusBarIcon.height * scale)
+            let midShare = statusBarIconMidAlphaShare(image, scale: scale, appearance: nil)
+            let legacyImage = StatusBarIconReference.legacyCoverageImage(points: StatusBarIcon.height)
+            legacyImage.isTemplate = true
+            let legacyShare = statusBarIconMidAlphaShare(legacyImage, scale: scale, appearance: nil)
+            XCTAssertLessThan(abs(midShare - legacyShare), 0.12)
+            let legacy22 = StatusBarIconReference.legacyRasterMask(pixels: 22)
+            let legacy = StatusBarIconReference.upscaleMask(legacy22, from: 22, to: pixels)
+            let current = StatusBarIconReference.maskFromImage(image, pixels: pixels, appearance: nil)
+            let iou = StatusBarIconReference.intersectionOverUnion(current, legacy)
+            XCTAssertGreaterThan(iou, 0.82)
+            let knockoutRow = StatusBarIconReference.knockoutLowestRowFromTop(image, pixels: pixels)
+            XCTAssertGreaterThan(knockoutRow ?? 0, pixels / 2)
+            let layout = StatusBarIconReference.stripLayoutPoints()
+            XCTAssertEqual(layout.height, StatusBarIconReference.stripBarHeightPt)
+            let blobGap = max(1, Int(StatusBarIconReference.stripGapPt * scale * 0.75))
+            if let light = StatusBarIconReference.renderMenuBarStrip(scale: scale, dark: false) {
+                XCTAssertEqual(light.pixelsHigh, Int(StatusBarIconReference.stripBarHeightPt * scale))
+                XCTAssertEqual(light.pixelsWide, Int(ceil(layout.width * scale)))
+                XCTAssertEqual(StatusBarIconReference.countSeparatedIconBlobs(light, minColumnGap: blobGap, dark: false), 5)
+                let iconBoxes = StatusBarIconReference.iconInkBoundingBoxes(
+                    light,
+                    frames: layout.frames,
+                    scale: scale,
+                    dark: false
+                )
+                XCTAssertEqual(iconBoxes.count, 5)
+                for (index, box) in iconBoxes.enumerated() {
+                    XCTAssertFalse(box.isNull, "icon \(index) missing ink")
+                    XCTAssertGreaterThanOrEqual(box.minX, 1)
+                    XCTAssertGreaterThanOrEqual(box.minY, 1)
+                    XCTAssertLessThanOrEqual(box.maxX, CGFloat(light.pixelsWide - 2))
+                    XCTAssertLessThanOrEqual(box.maxY, CGFloat(light.pixelsHigh - 2))
+                    let frame = layout.frames[index]
+                    let framePx = CGRect(
+                        x: floor(frame.minX * scale),
+                        y: floor(frame.minY * scale),
+                        width: ceil(frame.width * scale),
+                        height: ceil(frame.height * scale)
+                    )
+                    XCTAssertTrue(framePx.contains(box))
+                }
+                if let ink = StatusBarIconReference.inkBoundingBox(light, dark: false) {
+                    XCTAssertGreaterThanOrEqual(ink.minX, 1)
+                    XCTAssertGreaterThanOrEqual(ink.minY, 1)
+                    XCTAssertLessThanOrEqual(ink.maxX, CGFloat(light.pixelsWide - 2))
+                    XCTAssertLessThanOrEqual(ink.maxY, CGFloat(light.pixelsHigh - 2))
+                } else {
+                    XCTFail("strip had no ink")
+                }
+                let attachment = XCTAttachment(image: NSImage(cgImage: light.cgImage!, size: light.size))
+                attachment.name = "menubar-strip-light-2x"
+                attachment.lifetime = .keepAlways
+                self.add(attachment)
+                StatusBarIconReference.writePNG(light, name: "menubar-strip-light-2x")
+            } else {
+                XCTFail("light menu bar strip did not render")
+            }
+            if let dark = StatusBarIconReference.renderMenuBarStrip(scale: scale, dark: true) {
+                XCTAssertEqual(dark.pixelsHigh, 48)
+                XCTAssertEqual(StatusBarIconReference.countSeparatedIconBlobs(dark, minColumnGap: blobGap, dark: true), 5)
+                let attachment = XCTAttachment(image: NSImage(cgImage: dark.cgImage!, size: dark.size))
+                attachment.name = "menubar-strip-dark-2x"
+                attachment.lifetime = .keepAlways
+                self.add(attachment)
+                StatusBarIconReference.writePNG(dark, name: "menubar-strip-dark-2x")
+            } else {
+                XCTFail("dark menu bar strip did not render")
+            }
+        }
+    }
+
     @MainActor
     private func assertContrast(scheme: ColorScheme, background: Color, opacity: Double) {
         let probe = ZStack {
@@ -344,4 +425,64 @@ func contrast(_ a: (CGFloat, CGFloat, CGFloat, CGFloat), _ b: (CGFloat, CGFloat,
     let hi = max(luminance(a), luminance(b))
     let lo = min(luminance(a), luminance(b))
     return (hi + 0.05) / (lo + 0.05)
+}
+
+func statusBarIconMidAlphaShare(_ image: NSImage, scale: CGFloat, appearance: NSAppearance?) -> Double {
+    let points = max(image.size.width, image.size.height)
+    let pixels = Int((points * scale).rounded())
+    guard let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: pixels,
+        pixelsHigh: pixels,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    ) else {
+        return 1
+    }
+    rep.size = NSSize(width: points, height: points)
+    NSGraphicsContext.saveGraphicsState()
+    let draw = {
+        NSColor.clear.set()
+        NSRect(x: 0, y: 0, width: points, height: points).fill()
+        image.draw(
+            in: NSRect(x: 0, y: 0, width: points, height: points),
+            from: .zero,
+            operation: .sourceOver,
+            fraction: 1
+        )
+    }
+    guard let context = NSGraphicsContext(bitmapImageRep: rep) else {
+        NSGraphicsContext.restoreGraphicsState()
+        return 1
+    }
+    NSGraphicsContext.current = context
+    if let appearance {
+        appearance.performAsCurrentDrawingAppearance(draw)
+    } else {
+        draw()
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    var mid = 0
+    var ink = 0
+    for y in 0..<pixels {
+        for x in 0..<pixels {
+            let pixel = sample(rep, x, y)
+            if pixel.3 < 0.05 {
+                continue
+            }
+            ink += 1
+            if pixel.3 > 0.15 && pixel.3 < 0.85 {
+                mid += 1
+            }
+        }
+    }
+    guard ink > 0 else {
+        return 1
+    }
+    return Double(mid) / Double(ink)
 }

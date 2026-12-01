@@ -44,7 +44,20 @@ jobs:
           go-version: "1.27.x"
 
       - name: Swift tests
-        run: swift test --package-path ui
+        env:
+          STATUS_BAR_PREVIEW_DIR: ${{ github.workspace }}/ui/.build/menubar-previews
+        run: |
+          mkdir -p ui/.build/menubar-previews
+          swift test --package-path ui
+          ls -la ui/.build/menubar-previews || true
+
+      - name: Upload menu bar icon previews
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: menubar-previews
+          path: ui/.build/menubar-previews/
+          if-no-files-found: warn
 
       - name: Panel library
         run: sh scripts/build-panel.sh

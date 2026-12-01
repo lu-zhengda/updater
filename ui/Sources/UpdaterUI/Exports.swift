@@ -26,21 +26,6 @@ public func updaterUISetState(_ json: UnsafePointer<CChar>?) {
     }
 }
 
-@_cdecl("updater_ui_set_icon")
-public func updaterUISetIcon(_ bytes: UnsafePointer<UInt8>?, _ length: Int) {
-    let data: Data
-    if let bytes, length > 0 {
-        data = Data(bytes: bytes, count: length)
-    } else {
-        data = Data()
-    }
-    DispatchQueue.main.async {
-        MainActor.assumeIsolated {
-            PanelHost.shared.setIcon(data)
-        }
-    }
-}
-
 @_cdecl("updater_ui_show")
 public func updaterUIShow() {
     DispatchQueue.main.async {
