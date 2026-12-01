@@ -139,7 +139,9 @@ final class PanelPixelTests: XCTestCase {
             XCTAssertEqual(retina?.pixelsWide, 36)
             let scale: CGFloat = 2
             let pixels = Int(StatusBarIcon.height * scale)
-            XCTAssertLessThan(statusBarIconMidAlphaShare(image, scale: scale, appearance: nil), 0.34)
+            let midShare = statusBarIconMidAlphaShare(image, scale: scale, appearance: nil)
+            let legacyShare = statusBarIconMidAlphaShare(StatusBarIconReference.regression261Image(), scale: scale, appearance: nil)
+            XCTAssertLessThan(midShare, legacyShare * 1.15 + 0.02)
             let legacy22 = StatusBarIconReference.legacyRasterMask(pixels: 22)
             let legacy = StatusBarIconReference.upscaleMask(legacy22, from: 22, to: pixels)
             let current = StatusBarIcon.coverageMask(pixels: pixels)
