@@ -260,7 +260,6 @@ fi
 
 nm -gU "$TARGET" | grep -q ' _updater_ui_start$'
 nm -gU "$TARGET" | grep -q ' _updater_ui_set_state$'
-nm -gU "$TARGET" | grep -q ' _updater_ui_set_icon$'
 nm -gU "$TARGET" | grep -q ' _updater_ui_show$'
 nm -gU "$TARGET" | grep -q ' _updater_ui_stop$'
 chmod 755 "$TARGET"

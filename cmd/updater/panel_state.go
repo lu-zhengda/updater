@@ -11,7 +11,6 @@ import (
 
 type panelController interface {
 	publish(panelSnapshot)
-	setIcon([]byte) error
 	start() error
 	stop()
 	show()
@@ -20,8 +19,6 @@ type panelController interface {
 type nopPanel struct{}
 
 func (nopPanel) publish(panelSnapshot) {}
-
-func (nopPanel) setIcon([]byte) error { return nil }
 
 func (nopPanel) start() error { return nil }
 

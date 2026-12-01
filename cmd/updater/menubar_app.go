@@ -31,9 +31,6 @@ func runMenubarApp() error {
 	requestNotificationPermission()
 	menu := &menubarApp{notified: map[string]string{}}
 	go menu.handleActions()
-	if err := panelUI.setIcon(nil); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "icon: %v\n", err)
-	}
 	go menu.refresh()
 	go func() {
 		for {

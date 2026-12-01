@@ -131,19 +131,35 @@ final class PanelPixelTests: XCTestCase {
     func testStatusBarIconIsMenuBarSizedCrispTemplate() {
         onMain {
             let image = StatusBarIcon.image()
-            XCTAssertLessThanOrEqual(image.size.height, StatusBarIcon.height)
+            XCTAssertEqual(image.size.height, StatusBarIcon.height, accuracy: 0.01)
             XCTAssertLessThanOrEqual(image.size.width, StatusBarIcon.height)
             XCTAssertTrue(image.isTemplate)
-            XCTAssertTrue(statusItemImageHasAllowedRepresentation(image))
-            for appearance in [NSAppearance(named: .aqua), NSAppearance(named: .darkAqua)] {
-                let share = statusBarIconMidAlphaShare(image, scale: 2, appearance: appearance)
-                let reference = statusBarIconMidAlphaShare(StatusBarIcon.referenceSymbolImage(), scale: 2, appearance: appearance)
-                XCTAssertLessThan(share, reference * 1.4 + 0.03)
+            let scale: CGFloat = 2
+            let pixels = Int(StatusBarIcon.height * scale)
+            XCTAssertLessThan(statusBarIconMidAlphaShare(image, scale: scale, appearance: nil), 0.34)
+            let legacy22 = StatusBarIconReference.legacyRasterMask(pixels: 22)
+            let legacy = StatusBarIconReference.upscaleMask(legacy22, from: 22, to: pixels)
+            let current = StatusBarIconReference.maskFromImage(image, pixels: pixels, appearance: nil)
+            let iou = StatusBarIconReference.intersectionOverUnion(current, legacy)
+            XCTAssertGreaterThan(iou, 0.82)
+            if let light = StatusBarIconReference.renderMenuBarStrip(scale: scale, dark: false) {
+                let attachment = XCTAttachment(image: NSImage(cgImage: light.cgImage!, size: light.size))
+                attachment.name = "menubar-strip-light-2x"
+                attachment.lifetime = .keepAlways
+                self.add(attachment)
+                StatusBarIconReference.writePNG(light, name: "menubar-strip-light-2x")
+            } else {
+                XCTFail("light menu bar strip did not render")
             }
-            PanelHost.shared.setIcon(Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A]))
-            let applied = PanelHost.shared.statusItemImage()
-            XCTAssertTrue(applied.isTemplate)
-            XCTAssertLessThanOrEqual(applied.size.height, StatusBarIcon.height)
+            if let dark = StatusBarIconReference.renderMenuBarStrip(scale: scale, dark: true) {
+                let attachment = XCTAttachment(image: NSImage(cgImage: dark.cgImage!, size: dark.size))
+                attachment.name = "menubar-strip-dark-2x"
+                attachment.lifetime = .keepAlways
+                self.add(attachment)
+                StatusBarIconReference.writePNG(dark, name: "menubar-strip-dark-2x")
+            } else {
+                XCTFail("dark menu bar strip did not render")
+            }
         }
     }
 
@@ -363,25 +379,6 @@ func contrast(_ a: (CGFloat, CGFloat, CGFloat, CGFloat), _ b: (CGFloat, CGFloat,
     let hi = max(luminance(a), luminance(b))
     let lo = min(luminance(a), luminance(b))
     return (hi + 0.05) / (lo + 0.05)
-}
-
-func statusItemImageHasAllowedRepresentation(_ image: NSImage) -> Bool {
-    if image.symbolConfiguration != nil {
-        return true
-    }
-    for rep in image.representations {
-        if rep is NSPDFImageRep {
-            return true
-        }
-        if let bitmap = rep as? NSBitmapImageRep {
-            let pixels = max(bitmap.pixelsWide, bitmap.pixelsHigh)
-            let points = max(bitmap.size.width, bitmap.size.height)
-            if points > 0, abs(Double(pixels) - 2 * Double(points)) < 1.5 {
-                return true
-            }
-        }
-    }
-    return false
 }
 
 func statusBarIconMidAlphaShare(_ image: NSImage, scale: CGFloat, appearance: NSAppearance?) -> Double {

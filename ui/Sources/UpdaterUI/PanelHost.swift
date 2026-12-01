@@ -55,11 +55,6 @@ final class PanelHost: NSObject {
         store.replace(snapshot)
     }
 
-    func setIcon(_ data: Data) {
-        _ = data
-        applyStatusItemImage()
-    }
-
     func statusItemImage() -> NSImage {
         statusItem?.button?.image ?? StatusBarIcon.image()
     }
