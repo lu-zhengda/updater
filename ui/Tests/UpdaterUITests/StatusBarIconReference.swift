@@ -324,15 +324,23 @@ enum StatusBarIconReference {
         return rep
     }
 
+    static func previewRoot() -> URL {
+        let fallback = FileManager.default.currentDirectoryPath + "/ui/.build/menubar-previews"
+        let raw = ProcessInfo.processInfo.environment["STATUS_BAR_PREVIEW_DIR"] ?? fallback
+        if raw.hasPrefix("/") {
+            return URL(fileURLWithPath: raw, isDirectory: true)
+        }
+        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+            .appendingPathComponent(raw, isDirectory: true)
+    }
+
     static func writePNG(_ rep: NSBitmapImageRep, name: String) {
-        let env = ProcessInfo.processInfo.environment["STATUS_BAR_PREVIEW_DIR"]
-        let dir = (env?.isEmpty == false) ? env! : "ui/.build/menubar-previews"
-        let root = URL(fileURLWithPath: dir, isDirectory: true)
+        let root = previewRoot()
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let url = root.appendingPathComponent("\(name).png")
         guard let data = rep.representation(using: .png, properties: [:]) else {
             return
         }
-        try? data.write(to: url)
+        try data.write(to: url)
     }
 }
