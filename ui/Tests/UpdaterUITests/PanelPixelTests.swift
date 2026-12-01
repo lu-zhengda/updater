@@ -134,17 +134,16 @@ final class PanelPixelTests: XCTestCase {
             XCTAssertEqual(image.size.height, StatusBarIcon.height, accuracy: 0.01)
             XCTAssertLessThanOrEqual(image.size.width, StatusBarIcon.height)
             XCTAssertTrue(image.isTemplate)
-            let retina = image.representations.compactMap { $0 as? NSBitmapImageRep }.first
-            XCTAssertEqual(retina?.pixelsHigh, 36)
-            XCTAssertEqual(retina?.pixelsWide, 36)
+            XCTAssertFalse(image.representations.contains { $0 is NSBitmapImageRep })
+            XCTAssertTrue(image.representations.contains { $0 is NSCustomImageRep })
             let scale: CGFloat = 2
             let pixels = Int(StatusBarIcon.height * scale)
             let midShare = statusBarIconMidAlphaShare(image, scale: scale, appearance: nil)
-            let legacyShare = statusBarIconMidAlphaShare(StatusBarIconReference.regression261Image(), scale: scale, appearance: nil)
-            XCTAssertLessThan(midShare, legacyShare * 1.15 + 0.02)
+            let legacyShare = statusBarIconMidAlphaShare(StatusBarIconReference.legacyMenuBarImage(), scale: scale, appearance: nil)
+            XCTAssertLessThan(abs(midShare - legacyShare), 0.12)
             let legacy22 = StatusBarIconReference.legacyRasterMask(pixels: 22)
             let legacy = StatusBarIconReference.upscaleMask(legacy22, from: 22, to: pixels)
-            let current = StatusBarIcon.coverageMask(pixels: pixels)
+            let current = StatusBarIconReference.maskFromImage(image, pixels: pixels, appearance: nil)
             let iou = StatusBarIconReference.intersectionOverUnion(current, legacy)
             XCTAssertGreaterThan(iou, 0.85)
             if let light = StatusBarIconReference.renderMenuBarStrip(scale: scale, dark: false) {

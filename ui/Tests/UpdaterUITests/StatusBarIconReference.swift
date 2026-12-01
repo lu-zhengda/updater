@@ -145,7 +145,8 @@ enum StatusBarIconReference {
     }
 
     static func rasterize(_ image: NSImage, pixels: Int, appearance: NSAppearance?) -> NSBitmapImageRep? {
-        let points = max(image.size.width, image.size.height)
+        let pointsW = image.size.width
+        let pointsH = image.size.height
         guard let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil,
             pixelsWide: pixels,
@@ -160,17 +161,18 @@ enum StatusBarIconReference {
         ) else {
             return nil
         }
-        rep.size = NSSize(width: points, height: points)
+        rep.size = NSSize(width: pointsW, height: pointsH)
         let draw = {
             NSColor.clear.set()
-            NSRect(x: 0, y: 0, width: points, height: points).fill()
-            image.draw(in: NSRect(x: 0, y: 0, width: points, height: points), from: .zero, operation: .sourceOver, fraction: 1)
+            NSRect(x: 0, y: 0, width: pointsW, height: pointsH).fill()
+            image.draw(in: NSRect(x: 0, y: 0, width: pointsW, height: pointsH), from: .zero, operation: .sourceOver, fraction: 1)
         }
         NSGraphicsContext.saveGraphicsState()
         guard let context = NSGraphicsContext(bitmapImageRep: rep) else {
             NSGraphicsContext.restoreGraphicsState()
             return nil
         }
+        context.cgContext.interpolationQuality = .high
         NSGraphicsContext.current = context
         if let appearance {
             appearance.performAsCurrentDrawingAppearance(draw)
@@ -181,26 +183,39 @@ enum StatusBarIconReference {
         return rep
     }
 
-    static func renderMenuBarStrip(scale: CGFloat, dark: Bool) -> NSBitmapImageRep? {
-        let barHeight: CGFloat = 22 * scale
-        let gap: CGFloat = 6 * scale
-        let icons: [NSImage] = [
-            regression261Image(),
-            StatusBarIcon.image(),
-            systemMenuBarSymbol("wifi"),
-            systemMenuBarSymbol("battery.100"),
-            systemMenuBarSymbol("magnifyingglass"),
-        ]
-        var x = gap
-        for icon in icons {
-            x += max(icon.size.width, icon.size.height) + gap
+    static func drawTemplate(_ image: NSImage, in rect: NSRect, tint: NSColor) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.saveGState()
+        let mask = NSImage(size: image.size, flipped: false) { bounds in
+            image.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1)
+            tint.setFill()
+            bounds.fill(using: .sourceAtop)
+            return true
         }
-        let width = Int(ceil(x))
-        let height = Int(ceil(barHeight))
+        mask.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+        ctx.restoreGState()
+    }
+
+    static func renderMenuBarStrip(scale: CGFloat, dark: Bool) -> NSBitmapImageRep? {
+        let barHeightPt: CGFloat = 22
+        let gapPt: CGFloat = 6
+        let entries: [(NSImage, CGFloat)] = [
+            (regression261Image(), 22),
+            (StatusBarIcon.image(), StatusBarIcon.height),
+            (systemMenuBarSymbol("wifi"), 14),
+            (systemMenuBarSymbol("battery.100"), 14),
+            (systemMenuBarSymbol("magnifyingglass"), 14),
+        ]
+        var widthPt = gapPt
+        for entry in entries {
+            widthPt += entry.1 + gapPt
+        }
+        let widthPx = Int(ceil(widthPt * scale))
+        let heightPx = Int(ceil(barHeightPt * scale))
         guard let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil,
-            pixelsWide: width,
-            pixelsHigh: height,
+            pixelsWide: widthPx,
+            pixelsHigh: heightPx,
             bitsPerSample: 8,
             samplesPerPixel: 4,
             hasAlpha: true,
@@ -211,23 +226,20 @@ enum StatusBarIconReference {
         ) else {
             return nil
         }
-        rep.size = NSSize(width: width, height: height)
+        rep.size = NSSize(width: widthPt, height: barHeightPt)
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        let fill: NSColor = dark ? NSColor(white: 0.16, alpha: 1) : NSColor(white: 0.93, alpha: 1)
+        let barFill: NSColor = dark ? NSColor(white: 0.16, alpha: 1) : NSColor(white: 0.93, alpha: 1)
+        let ink: NSColor = dark ? .white : .black
         let draw = {
-            fill.setFill()
-            NSRect(x: 0, y: 0, width: width, height: height).fill()
-            var cursor = gap
-            for icon in icons {
-                let side = max(icon.size.width, icon.size.height)
-                let originY = (CGFloat(height) - side) / 2
-                icon.draw(
-                    in: NSRect(x: cursor, y: originY, width: icon.size.width, height: icon.size.height),
-                    from: .zero,
-                    operation: .sourceOver,
-                    fraction: 1
-                )
-                cursor += side + gap
+            barFill.setFill()
+            NSRect(x: 0, y: 0, width: widthPt, height: barHeightPt).fill()
+            var cursorPt = gapPt
+            for entry in entries {
+                let sidePt = entry.1
+                let originY = (barHeightPt - sidePt) / 2
+                let frame = NSRect(x: cursorPt, y: originY, width: sidePt, height: sidePt)
+                drawTemplate(entry.0, in: frame, tint: ink)
+                cursorPt += sidePt + gapPt
             }
         }
         NSGraphicsContext.saveGraphicsState()
@@ -235,6 +247,7 @@ enum StatusBarIconReference {
             NSGraphicsContext.restoreGraphicsState()
             return nil
         }
+        context.cgContext.scaleBy(x: scale, y: scale)
         NSGraphicsContext.current = context
         appearance?.performAsCurrentDrawingAppearance(draw)
         NSGraphicsContext.restoreGraphicsState()
@@ -242,9 +255,8 @@ enum StatusBarIconReference {
     }
 
     static func writePNG(_ rep: NSBitmapImageRep, name: String) {
-        guard let dir = ProcessInfo.processInfo.environment["STATUS_BAR_PREVIEW_DIR"], !dir.isEmpty else {
-            return
-        }
+        let env = ProcessInfo.processInfo.environment["STATUS_BAR_PREVIEW_DIR"]
+        let dir = (env?.isEmpty == false) ? env! : "ui/.build/menubar-previews"
         let root = URL(fileURLWithPath: dir, isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let url = root.appendingPathComponent("\(name).png")
