@@ -100,6 +100,33 @@ enum StatusBarIconReference {
         return image
     }
 
+    /// 0.26.1 menu bar regression: a 22×22px raster mask scaled to 22×22pt (no 18pt cap).
+    static func regression261ComparisonImage() -> NSImage {
+        let side: CGFloat = 22
+        let pixels = legacyPixelSize
+        let mask = legacyRasterMask(pixels: pixels)
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            let cellW = rect.width / CGFloat(pixels)
+            let cellH = rect.height / CGFloat(pixels)
+            for py in 0..<pixels {
+                for px in 0..<pixels where mask[py * pixels + px] {
+                    let pixel = CGRect(
+                        x: rect.minX + CGFloat(px) * cellW,
+                        y: rect.maxY - CGFloat(py + 1) * cellH,
+                        width: cellW,
+                        height: cellH
+                    )
+                    ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+                    ctx.fill(pixel)
+                }
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
     static func upscaleMask(_ mask: [Bool], from: Int, to: Int) -> [Bool] {
         var out = [Bool](repeating: false, count: to * to)
         for y in 0..<to {
@@ -352,7 +379,7 @@ enum StatusBarIconReference {
         let battery = systemMenuBarSymbol("battery.100")
         let search = systemMenuBarSymbol("magnifyingglass")
         return [
-            StripEntry(image: regression261Image(), width: 22, height: 22),
+            StripEntry(image: regression261ComparisonImage(), width: 22, height: 22),
             StripEntry(image: StatusBarIcon.image(), width: StatusBarIcon.height, height: StatusBarIcon.height),
             StripEntry(image: wifi, width: wifi.size.width, height: wifi.size.height),
             StripEntry(image: battery, width: battery.size.width, height: battery.size.height),
