@@ -341,6 +341,6 @@ enum StatusBarIconReference {
         guard let data = rep.representation(using: .png, properties: [:]) else {
             return
         }
-        try data.write(to: url)
+        try? data.write(to: url)
     }
 }
