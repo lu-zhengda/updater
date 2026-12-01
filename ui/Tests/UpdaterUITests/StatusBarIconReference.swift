@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+@testable import UpdaterUI
 
 enum StatusBarIconReference {
     private static let legacyPixelSize = 22
