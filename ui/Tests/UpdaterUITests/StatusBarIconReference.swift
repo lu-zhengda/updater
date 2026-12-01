@@ -265,22 +265,72 @@ enum StatusBarIconReference {
         ctx.restoreGState()
     }
 
-    static func renderMenuBarStrip(scale: CGFloat, dark: Bool) -> NSBitmapImageRep? {
-        let barHeightPt: CGFloat = 22
-        let gapPt: CGFloat = 6
-        let entries: [NSImage] = [
-            regression261Image(),
-            StatusBarIcon.image(),
-            systemMenuBarSymbol("wifi"),
-            systemMenuBarSymbol("battery.100"),
-            systemMenuBarSymbol("magnifyingglass"),
+    static let stripBarHeightPt: CGFloat = 24
+    static let stripGapPt: CGFloat = 8
+
+    struct StripEntry {
+        let image: NSImage
+        let width: CGFloat
+        let height: CGFloat
+    }
+
+    static func stripEntries() -> [StripEntry] {
+        let wifi = systemMenuBarSymbol("wifi")
+        let battery = systemMenuBarSymbol("battery.100")
+        let search = systemMenuBarSymbol("magnifyingglass")
+        return [
+            StripEntry(image: regression261Image(), width: 22, height: 22),
+            StripEntry(image: StatusBarIcon.image(), width: StatusBarIcon.height, height: StatusBarIcon.height),
+            StripEntry(image: wifi, width: wifi.size.width, height: wifi.size.height),
+            StripEntry(image: battery, width: battery.size.width, height: battery.size.height),
+            StripEntry(image: search, width: search.size.width, height: search.size.height),
         ]
-        var widthPt = gapPt
-        for icon in entries {
-            widthPt += max(icon.size.width, icon.size.height) + gapPt
+    }
+
+    static func stripLayoutPoints() -> (width: CGFloat, height: CGFloat, frames: [NSRect]) {
+        var frames: [NSRect] = []
+        var cursorPt = stripGapPt
+        for entry in stripEntries() {
+            let originY = (stripBarHeightPt - entry.height) / 2
+            let frame = NSRect(x: cursorPt, y: originY, width: entry.width, height: entry.height)
+            frames.append(frame)
+            cursorPt += entry.width + stripGapPt
         }
-        let widthPx = Int(ceil(widthPt * scale))
-        let heightPx = Int(ceil(barHeightPt * scale))
+        return (cursorPt, stripBarHeightPt, frames)
+    }
+
+    static func iconInkBoundingBoxes(_ rep: NSBitmapImageRep, frames: [NSRect], scale: CGFloat) -> [CGRect] {
+        frames.map { frame in
+            let minX = max(0, Int(floor(frame.minX * scale)))
+            let maxX = min(rep.pixelsWide - 1, Int(ceil((frame.maxX) * scale)) - 1)
+            let minY = max(0, Int(floor(frame.minY * scale)))
+            let maxY = min(rep.pixelsHigh - 1, Int(ceil(frame.maxY * scale)) - 1)
+            var inkMinX = maxX + 1
+            var inkMinY = maxY + 1
+            var inkMaxX = minX - 1
+            var inkMaxY = minY - 1
+            var found = false
+            for y in minY...maxY {
+                for x in minX...maxX {
+                    let pixel = sample(rep, x, y)
+                    let lum = pixel.0 * 0.2126 + pixel.1 * 0.7152 + pixel.2 * 0.0722
+                    guard pixel.3 > 0.35 && lum < 0.85 else { continue }
+                    found = true
+                    inkMinX = min(inkMinX, x)
+                    inkMinY = min(inkMinY, y)
+                    inkMaxX = max(inkMaxX, x)
+                    inkMaxY = max(inkMaxY, y)
+                }
+            }
+            guard found else { return .null }
+            return CGRect(x: inkMinX, y: inkMinY, width: inkMaxX - inkMinX + 1, height: inkMaxY - inkMinY + 1)
+        }
+    }
+
+    static func renderMenuBarStrip(scale: CGFloat, dark: Bool) -> NSBitmapImageRep? {
+        let layout = stripLayoutPoints()
+        let widthPx = Int(ceil(layout.width * scale))
+        let heightPx = Int(ceil(layout.height * scale))
         guard let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil,
             pixelsWide: widthPx,
@@ -295,20 +345,16 @@ enum StatusBarIconReference {
         ) else {
             return nil
         }
-        rep.size = NSSize(width: widthPt, height: barHeightPt)
+        rep.size = NSSize(width: layout.width, height: layout.height)
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         let barFill: NSColor = dark ? NSColor(white: 0.16, alpha: 1) : NSColor(white: 0.93, alpha: 1)
         let ink: NSColor = dark ? .white : .black
+        let entries = stripEntries()
         let draw = {
             barFill.setFill()
-            NSRect(x: 0, y: 0, width: widthPt, height: barHeightPt).fill()
-            var cursorPt = gapPt
-            for icon in entries {
-                let sidePt = max(icon.size.width, icon.size.height)
-                let originY = (barHeightPt - icon.size.height) / 2
-                let frame = NSRect(x: cursorPt, y: originY, width: icon.size.width, height: icon.size.height)
-                drawTemplate(icon, in: frame, tint: ink)
-                cursorPt += sidePt + gapPt
+            NSRect(x: 0, y: 0, width: layout.width, height: layout.height).fill()
+            for index in entries.indices {
+                drawTemplate(entries[index].image, in: layout.frames[index], tint: ink)
             }
         }
         NSGraphicsContext.saveGraphicsState()
@@ -316,11 +362,99 @@ enum StatusBarIconReference {
             NSGraphicsContext.restoreGraphicsState()
             return nil
         }
-        context.cgContext.scaleBy(x: scale, y: scale)
         NSGraphicsContext.current = context
         appearance?.performAsCurrentDrawingAppearance(draw)
         NSGraphicsContext.restoreGraphicsState()
         return rep
+    }
+
+    static func inkBoundingBox(_ rep: NSBitmapImageRep, threshold: CGFloat = 0.35) -> CGRect? {
+        var minX = rep.pixelsWide
+        var minY = rep.pixelsHigh
+        var maxX = 0
+        var maxY = 0
+        var found = false
+        for y in 0..<rep.pixelsHigh {
+            for x in 0..<rep.pixelsWide {
+                let pixel = sample(rep, x, y)
+                let lum = pixel.0 * 0.2126 + pixel.1 * 0.7152 + pixel.2 * 0.0722
+                guard pixel.3 > threshold && lum < 0.85 else { continue }
+                found = true
+                minX = min(minX, x)
+                minY = min(minY, y)
+                maxX = max(maxX, x)
+                maxY = max(maxY, y)
+            }
+        }
+        guard found else { return nil }
+        return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+    }
+
+    static func countInkBlobs(_ rep: NSBitmapImageRep, threshold: CGFloat = 0.35) -> Int {
+        let wide = rep.pixelsWide
+        let high = rep.pixelsHigh
+        var seen = [Bool](repeating: false, count: wide * high)
+        func on(_ x: Int, _ y: Int) -> Bool {
+            guard x >= 0, y >= 0, x < wide, y < high else { return false }
+            let pixel = sample(rep, x, y)
+            let lum = pixel.0 * 0.2126 + pixel.1 * 0.7152 + pixel.2 * 0.0722
+            return pixel.3 > threshold && lum < 0.85
+        }
+        var blobs = 0
+        for y in 0..<high {
+            for x in 0..<wide where !seen[y * wide + x] && on(x, y) {
+                blobs += 1
+                var stack = [(x, y)]
+                seen[y * wide + x] = true
+                while let top = stack.popLast() {
+                    let nx = [top.0 + 1, top.0 - 1, top.0, top.0]
+                    let ny = [top.1, top.1, top.1 + 1, top.1 - 1]
+                    for index in 0..<4 {
+                        let px = nx[index]
+                        let py = ny[index]
+                        guard px >= 0, py >= 0, px < wide, py < high else { continue }
+                        let offset = py * wide + px
+                        guard !seen[offset], on(px, py) else { continue }
+                        seen[offset] = true
+                        stack.append((px, py))
+                    }
+                }
+            }
+        }
+        return blobs
+    }
+
+    static func knockoutLowestRowFromTop(_ image: NSImage, pixels: Int, threshold: CGFloat = 0.35) -> Int? {
+        guard let rep = rasterize(image, pixels: pixels, appearance: nil),
+              let ink = inkBoundingBox(rep, threshold: threshold) else {
+            return nil
+        }
+        let high = rep.pixelsHigh
+        var lowestFromTop = -1
+        for y in 0..<high {
+            for x in Int(ink.minX)..<Int(ink.maxX) + 1 {
+                let pixel = sample(rep, x, y)
+                guard pixel.3 < 0.15 else { continue }
+                guard neighborInk(rep, x: x, y: y, threshold: threshold) else { continue }
+                let fromTop = high - 1 - y
+                lowestFromTop = max(lowestFromTop, fromTop)
+            }
+        }
+        guard lowestFromTop >= 0 else { return nil }
+        return lowestFromTop
+    }
+
+    private static func neighborInk(_ rep: NSBitmapImageRep, x: Int, y: Int, threshold: CGFloat) -> Bool {
+        for dy in -2...2 {
+            for dx in -2...2 where dx != 0 || dy != 0 {
+                let pixel = sample(rep, x + dx, y + dy)
+                let lum = pixel.0 * 0.2126 + pixel.1 * 0.7152 + pixel.2 * 0.0722
+                if pixel.3 > threshold && lum < 0.85 {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     static func previewRoot() -> URL {

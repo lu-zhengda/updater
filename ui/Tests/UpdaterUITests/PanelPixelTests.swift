@@ -148,7 +148,39 @@ final class PanelPixelTests: XCTestCase {
             let current = StatusBarIconReference.maskFromImage(image, pixels: pixels, appearance: nil)
             let iou = StatusBarIconReference.intersectionOverUnion(current, legacy)
             XCTAssertGreaterThan(iou, 0.82)
+            let knockoutRow = StatusBarIconReference.knockoutLowestRowFromTop(image, pixels: pixels)
+            XCTAssertGreaterThan(knockoutRow ?? 0, pixels / 2)
+            let layout = StatusBarIconReference.stripLayoutPoints()
+            XCTAssertEqual(layout.height, StatusBarIconReference.stripBarHeightPt)
             if let light = StatusBarIconReference.renderMenuBarStrip(scale: scale, dark: false) {
+                XCTAssertEqual(light.pixelsHigh, Int(StatusBarIconReference.stripBarHeightPt * scale))
+                XCTAssertEqual(light.pixelsWide, Int(ceil(layout.width * scale)))
+                XCTAssertEqual(StatusBarIconReference.countInkBlobs(light), 5)
+                let iconBoxes = StatusBarIconReference.iconInkBoundingBoxes(light, frames: layout.frames, scale: scale)
+                XCTAssertEqual(iconBoxes.count, 5)
+                for (index, box) in iconBoxes.enumerated() {
+                    XCTAssertFalse(box.isNull, "icon \(index) missing ink")
+                    XCTAssertGreaterThanOrEqual(box.minX, 1)
+                    XCTAssertGreaterThanOrEqual(box.minY, 1)
+                    XCTAssertLessThanOrEqual(box.maxX, CGFloat(light.pixelsWide - 2))
+                    XCTAssertLessThanOrEqual(box.maxY, CGFloat(light.pixelsHigh - 2))
+                    let frame = layout.frames[index]
+                    let framePx = CGRect(
+                        x: floor(frame.minX * scale),
+                        y: floor(frame.minY * scale),
+                        width: ceil(frame.width * scale),
+                        height: ceil(frame.height * scale)
+                    )
+                    XCTAssertTrue(framePx.contains(box))
+                }
+                if let ink = StatusBarIconReference.inkBoundingBox(light) {
+                    XCTAssertGreaterThanOrEqual(ink.minX, 1)
+                    XCTAssertGreaterThanOrEqual(ink.minY, 1)
+                    XCTAssertLessThanOrEqual(ink.maxX, CGFloat(light.pixelsWide - 2))
+                    XCTAssertLessThanOrEqual(ink.maxY, CGFloat(light.pixelsHigh - 2))
+                } else {
+                    XCTFail("strip had no ink")
+                }
                 let attachment = XCTAttachment(image: NSImage(cgImage: light.cgImage!, size: light.size))
                 attachment.name = "menubar-strip-light-2x"
                 attachment.lifetime = .keepAlways
@@ -158,6 +190,8 @@ final class PanelPixelTests: XCTestCase {
                 XCTFail("light menu bar strip did not render")
             }
             if let dark = StatusBarIconReference.renderMenuBarStrip(scale: scale, dark: true) {
+                XCTAssertEqual(dark.pixelsHigh, 48)
+                XCTAssertEqual(StatusBarIconReference.countInkBlobs(dark), 5)
                 let attachment = XCTAttachment(image: NSImage(cgImage: dark.cgImage!, size: dark.size))
                 attachment.name = "menubar-strip-dark-2x"
                 attachment.lifetime = .keepAlways
