@@ -252,21 +252,25 @@ enum StatusBarIconReference {
         return rep
     }
 
-    static func drawTemplate(_ image: NSImage, in rect: NSRect, tint: NSColor) {
-        NSGraphicsContext.saveGraphicsState()
-        let from: NSRect
+    private static func templateSourceRect(for image: NSImage) -> NSRect {
         if let bitmap = image.representations.compactMap({ $0 as? NSBitmapImageRep }).first,
            image.representations.count == 1,
            abs(image.size.width - CGFloat(bitmap.pixelsWide)) < 0.5,
            abs(image.size.height - CGFloat(bitmap.pixelsHigh)) < 0.5 {
-            from = NSRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
-        } else {
-            from = NSRect(origin: .zero, size: image.size)
+            return NSRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
         }
-        image.draw(in: rect, from: from, operation: .sourceOver, fraction: 1)
-        tint.set()
-        rect.fill(using: .sourceAtop)
-        NSGraphicsContext.restoreGraphicsState()
+        return NSRect(origin: .zero, size: image.size)
+    }
+
+    static func drawTemplate(_ image: NSImage, in rect: NSRect, tint: NSColor) {
+        let from = templateSourceRect(for: image)
+        let mask = NSImage(size: rect.size, flipped: false) { bounds in
+            image.draw(in: bounds, from: from, operation: .sourceOver, fraction: 1)
+            tint.set()
+            bounds.fill(using: .sourceAtop)
+            return true
+        }
+        mask.draw(in: rect, from: NSRect(origin: .zero, size: rect.size), operation: .sourceOver, fraction: 1)
     }
 
     static let stripBarHeightPt: CGFloat = 24
