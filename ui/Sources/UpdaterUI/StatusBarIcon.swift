@@ -50,7 +50,7 @@ enum StatusBarIcon {
         let seal = NSBezierPath()
         for index in 0..<(points * 6) {
             let t = Double(index) / Double(points * 6) * 2 * Double.pi
-            let r = baseR + amp * cos(points * t)
+            let r = baseR + amp * cos(Double(points) * t)
             let x = cx + r * cos(t)
             let y = cy + r * sin(t)
             if index == 0 {
