@@ -262,9 +262,18 @@ enum StatusBarIconReference {
         return NSRect(origin: .zero, size: image.size)
     }
 
+    private static func isPixelMatchedLegacyBitmap(_ image: NSImage) -> Bool {
+        guard let bitmap = image.representations.compactMap({ $0 as? NSBitmapImageRep }).first,
+              image.representations.count == 1 else {
+            return false
+        }
+        return abs(image.size.width - CGFloat(bitmap.pixelsWide)) < 0.5
+            && abs(image.size.height - CGFloat(bitmap.pixelsHigh)) < 0.5
+    }
+
     static func drawTemplate(_ image: NSImage, in rect: NSRect, tint: NSColor) {
         let from = templateSourceRect(for: image)
-        if from.width != image.size.width || from.height != image.size.height {
+        if isPixelMatchedLegacyBitmap(image) {
             drawPixelMatchedBitmapTemplate(image, from: from, in: rect, tint: tint)
             return
         }
