@@ -32,7 +32,8 @@ enum StatusBarIcon {
                 for sy in 0..<4 {
                     for sx in 0..<4 {
                         let u = (Double(px) + (Double(sx) + 0.5) / 4.0) / Double(pixelWide)
-                        let v = (Double(py) + (Double(sy) + 0.5) / 4.0) / Double(pixelHigh)
+                        let row = pixelHigh - 1 - py
+                        let v = (Double(row) + (Double(sy) + 0.5) / 4.0) / Double(pixelHigh)
                         cov += sealMarkCoverage(u: u, v: v, step: step)
                     }
                 }

@@ -25,6 +25,46 @@ enum StatusBarIconReference {
         return mask
     }
 
+    static func legacyCoverageImage(points: CGFloat) -> NSImage {
+        NSImage(size: NSSize(width: points, height: points), flipped: false) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            let transform = ctx.userSpaceToDeviceSpaceTransform
+            let pixelWide = max(1, Int(abs(rect.width * transform.a)))
+            let pixelHigh = max(1, Int(abs(rect.height * transform.d)))
+            let samples = max(pixelWide, pixelHigh)
+            let step = 1.0 / (4.0 * Double(samples))
+            ctx.saveGState()
+            ctx.clip(to: rect)
+            for py in 0..<pixelHigh {
+                for px in 0..<pixelWide {
+                    var cov = 0.0
+                    for sy in 0..<4 {
+                        for sx in 0..<4 {
+                            let u = (Double(px) + (Double(sx) + 0.5) / 4.0) / Double(pixelWide)
+                            let row = pixelHigh - 1 - py
+                            let v = (Double(row) + (Double(sy) + 0.5) / 4.0) / Double(pixelHigh)
+                            cov += legacySealMarkCoverage(u: u, v: v, step: step)
+                        }
+                    }
+                    cov /= 16
+                    guard cov > 0 else { continue }
+                    let cellW = rect.width / CGFloat(pixelWide)
+                    let cellH = rect.height / CGFloat(pixelHigh)
+                    let pixel = CGRect(
+                        x: rect.minX + CGFloat(px) * cellW,
+                        y: rect.minY + CGFloat(py) * cellH,
+                        width: cellW,
+                        height: cellH
+                    )
+                    ctx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: cov))
+                    ctx.fill(pixel)
+                }
+            }
+            ctx.restoreGState()
+            return true
+        }
+    }
+
     static func legacyMenuBarImage() -> NSImage {
         let pixels = legacyPixelSize
         let mask = legacyRasterMask(pixels: pixels)
@@ -74,9 +114,39 @@ enum StatusBarIconReference {
     }
 
     static func maskFromImage(_ image: NSImage, pixels: Int, appearance: NSAppearance?) -> [Bool] {
-        guard let rep = rasterize(image, pixels: pixels, appearance: appearance) else {
+        let side = max(image.size.width, image.size.height)
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixels,
+            pixelsHigh: pixels,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
             return []
         }
+        rep.size = NSSize(width: side, height: side)
+        let draw = {
+            NSColor.clear.set()
+            NSRect(x: 0, y: 0, width: side, height: side).fill()
+            drawTemplate(image, in: NSRect(x: 0, y: 0, width: side, height: side), tint: .black)
+        }
+        NSGraphicsContext.saveGraphicsState()
+        guard let context = NSGraphicsContext(bitmapImageRep: rep) else {
+            NSGraphicsContext.restoreGraphicsState()
+            return []
+        }
+        NSGraphicsContext.current = context
+        if let appearance {
+            appearance.performAsCurrentDrawingAppearance(draw)
+        } else {
+            draw()
+        }
+        NSGraphicsContext.restoreGraphicsState()
         var mask = [Bool](repeating: false, count: pixels * pixels)
         for y in 0..<pixels {
             for x in 0..<pixels {
