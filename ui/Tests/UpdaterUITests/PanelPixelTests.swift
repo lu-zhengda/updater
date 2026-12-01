@@ -152,11 +152,17 @@ final class PanelPixelTests: XCTestCase {
             XCTAssertGreaterThan(knockoutRow ?? 0, pixels / 2)
             let layout = StatusBarIconReference.stripLayoutPoints()
             XCTAssertEqual(layout.height, StatusBarIconReference.stripBarHeightPt)
+            let blobGap = max(1, Int(StatusBarIconReference.stripGapPt * scale * 0.75))
             if let light = StatusBarIconReference.renderMenuBarStrip(scale: scale, dark: false) {
                 XCTAssertEqual(light.pixelsHigh, Int(StatusBarIconReference.stripBarHeightPt * scale))
                 XCTAssertEqual(light.pixelsWide, Int(ceil(layout.width * scale)))
-                XCTAssertEqual(StatusBarIconReference.countInkBlobs(light), 5)
-                let iconBoxes = StatusBarIconReference.iconInkBoundingBoxes(light, frames: layout.frames, scale: scale)
+                XCTAssertEqual(StatusBarIconReference.countSeparatedIconBlobs(light, minColumnGap: blobGap, dark: false), 5)
+                let iconBoxes = StatusBarIconReference.iconInkBoundingBoxes(
+                    light,
+                    frames: layout.frames,
+                    scale: scale,
+                    dark: false
+                )
                 XCTAssertEqual(iconBoxes.count, 5)
                 for (index, box) in iconBoxes.enumerated() {
                     XCTAssertFalse(box.isNull, "icon \(index) missing ink")
@@ -173,7 +179,7 @@ final class PanelPixelTests: XCTestCase {
                     )
                     XCTAssertTrue(framePx.contains(box))
                 }
-                if let ink = StatusBarIconReference.inkBoundingBox(light) {
+                if let ink = StatusBarIconReference.inkBoundingBox(light, dark: false) {
                     XCTAssertGreaterThanOrEqual(ink.minX, 1)
                     XCTAssertGreaterThanOrEqual(ink.minY, 1)
                     XCTAssertLessThanOrEqual(ink.maxX, CGFloat(light.pixelsWide - 2))
@@ -191,7 +197,7 @@ final class PanelPixelTests: XCTestCase {
             }
             if let dark = StatusBarIconReference.renderMenuBarStrip(scale: scale, dark: true) {
                 XCTAssertEqual(dark.pixelsHigh, 48)
-                XCTAssertEqual(StatusBarIconReference.countInkBlobs(dark), 5)
+                XCTAssertEqual(StatusBarIconReference.countSeparatedIconBlobs(dark, minColumnGap: blobGap, dark: true), 5)
                 let attachment = XCTAttachment(image: NSImage(cgImage: dark.cgImage!, size: dark.size))
                 attachment.name = "menubar-strip-dark-2x"
                 attachment.lifetime = .keepAlways

@@ -253,16 +253,27 @@ enum StatusBarIconReference {
     }
 
     static func drawTemplate(_ image: NSImage, in rect: NSRect, tint: NSColor) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        ctx.saveGState()
-        let mask = NSImage(size: image.size, flipped: false) { bounds in
-            image.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1)
-            tint.setFill()
-            bounds.fill(using: .sourceAtop)
-            return true
+        NSGraphicsContext.saveGraphicsState()
+        let from: NSRect
+        if let bitmap = image.representations.compactMap({ $0 as? NSBitmapImageRep }).first,
+           image.representations.count == 1,
+           abs(image.size.width - CGFloat(bitmap.pixelsWide)) < 0.5,
+           abs(image.size.height - CGFloat(bitmap.pixelsHigh)) < 0.5 {
+            from = NSRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
+        } else {
+            from = NSRect(origin: .zero, size: image.size)
         }
-        mask.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
-        ctx.restoreGState()
+        image.draw(
+            in: rect,
+            from: from,
+            operation: .sourceOver,
+            fraction: 1,
+            respectFlipped: false,
+            hints: [.interpolationNone]
+        )
+        tint.set()
+        rect.fill(using: .sourceAtop, alpha: 1)
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     static let stripBarHeightPt: CGFloat = 24
@@ -299,7 +310,23 @@ enum StatusBarIconReference {
         return (cursorPt, stripBarHeightPt, frames)
     }
 
-    static func iconInkBoundingBoxes(_ rep: NSBitmapImageRep, frames: [NSRect], scale: CGFloat) -> [CGRect] {
+    private static func isStripInk(
+        _ pixel: (CGFloat, CGFloat, CGFloat, CGFloat),
+        dark: Bool,
+        threshold: CGFloat = 0.35
+    ) -> Bool {
+        guard pixel.3 > threshold else { return false }
+        let lum = pixel.0 * 0.2126 + pixel.1 * 0.7152 + pixel.2 * 0.0722
+        let barLum = dark ? 0.16 : 0.93
+        return abs(lum - barLum) > 0.25
+    }
+
+    static func iconInkBoundingBoxes(
+        _ rep: NSBitmapImageRep,
+        frames: [NSRect],
+        scale: CGFloat,
+        dark: Bool = false
+    ) -> [CGRect] {
         frames.map { frame in
             let minX = max(0, Int(floor(frame.minX * scale)))
             let maxX = min(rep.pixelsWide - 1, Int(ceil((frame.maxX) * scale)) - 1)
@@ -313,8 +340,7 @@ enum StatusBarIconReference {
             for y in minY...maxY {
                 for x in minX...maxX {
                     let pixel = sample(rep, x, y)
-                    let lum = pixel.0 * 0.2126 + pixel.1 * 0.7152 + pixel.2 * 0.0722
-                    guard pixel.3 > 0.35 && lum < 0.85 else { continue }
+                    guard isStripInk(pixel, dark: dark) else { continue }
                     found = true
                     inkMinX = min(inkMinX, x)
                     inkMinY = min(inkMinY, y)
@@ -368,7 +394,7 @@ enum StatusBarIconReference {
         return rep
     }
 
-    static func inkBoundingBox(_ rep: NSBitmapImageRep, threshold: CGFloat = 0.35) -> CGRect? {
+    static func inkBoundingBox(_ rep: NSBitmapImageRep, dark: Bool = false, threshold: CGFloat = 0.35) -> CGRect? {
         var minX = rep.pixelsWide
         var minY = rep.pixelsHigh
         var maxX = 0
@@ -377,8 +403,7 @@ enum StatusBarIconReference {
         for y in 0..<rep.pixelsHigh {
             for x in 0..<rep.pixelsWide {
                 let pixel = sample(rep, x, y)
-                let lum = pixel.0 * 0.2126 + pixel.1 * 0.7152 + pixel.2 * 0.0722
-                guard pixel.3 > threshold && lum < 0.85 else { continue }
+                guard isStripInk(pixel, dark: dark, threshold: threshold) else { continue }
                 found = true
                 minX = min(minX, x)
                 minY = min(minY, y)
@@ -390,34 +415,38 @@ enum StatusBarIconReference {
         return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
     }
 
-    static func countInkBlobs(_ rep: NSBitmapImageRep, threshold: CGFloat = 0.35) -> Int {
+    static func countSeparatedIconBlobs(
+        _ rep: NSBitmapImageRep,
+        minColumnGap: Int,
+        dark: Bool = false,
+        threshold: CGFloat = 0.35
+    ) -> Int {
         let wide = rep.pixelsWide
         let high = rep.pixelsHigh
-        var seen = [Bool](repeating: false, count: wide * high)
-        func on(_ x: Int, _ y: Int) -> Bool {
-            guard x >= 0, y >= 0, x < wide, y < high else { return false }
-            let pixel = sample(rep, x, y)
-            let lum = pixel.0 * 0.2126 + pixel.1 * 0.7152 + pixel.2 * 0.0722
-            return pixel.3 > threshold && lum < 0.85
+        var inkColumn = [Bool](repeating: false, count: wide)
+        for x in 0..<wide {
+            for y in 0..<high {
+                let pixel = sample(rep, x, y)
+                guard isStripInk(pixel, dark: dark, threshold: threshold) else { continue }
+                inkColumn[x] = true
+                break
+            }
         }
         var blobs = 0
-        for y in 0..<high {
-            for x in 0..<wide where !seen[y * wide + x] && on(x, y) {
-                blobs += 1
-                var stack = [(x, y)]
-                seen[y * wide + x] = true
-                while let top = stack.popLast() {
-                    let nx = [top.0 + 1, top.0 - 1, top.0, top.0]
-                    let ny = [top.1, top.1, top.1 + 1, top.1 - 1]
-                    for index in 0..<4 {
-                        let px = nx[index]
-                        let py = ny[index]
-                        guard px >= 0, py >= 0, px < wide, py < high else { continue }
-                        let offset = py * wide + px
-                        guard !seen[offset], on(px, py) else { continue }
-                        seen[offset] = true
-                        stack.append((px, py))
-                    }
+        var gap = 0
+        var inBlob = false
+        for hasInk in inkColumn {
+            if hasInk {
+                gap = 0
+                if !inBlob {
+                    blobs += 1
+                    inBlob = true
+                }
+            } else if inBlob {
+                gap += 1
+                if gap >= minColumnGap {
+                    inBlob = false
+                    gap = 0
                 }
             }
         }
