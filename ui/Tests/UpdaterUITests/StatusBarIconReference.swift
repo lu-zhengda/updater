@@ -263,16 +263,9 @@ enum StatusBarIconReference {
         } else {
             from = NSRect(origin: .zero, size: image.size)
         }
-        image.draw(
-            in: rect,
-            from: from,
-            operation: .sourceOver,
-            fraction: 1,
-            respectFlipped: false,
-            hints: [.interpolationNone]
-        )
+        image.draw(in: rect, from: from, operation: .sourceOver, fraction: 1)
         tint.set()
-        rect.fill(using: .sourceAtop, alpha: 1)
+        rect.fill(using: .sourceAtop)
         NSGraphicsContext.restoreGraphicsState()
     }
 
