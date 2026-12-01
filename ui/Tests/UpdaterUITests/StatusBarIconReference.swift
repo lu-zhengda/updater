@@ -329,10 +329,12 @@ enum StatusBarIconReference {
         NSGraphicsContext.current = maskContext
         tintBlock()
         NSGraphicsContext.restoreGraphicsState()
+        let stamped = NSImage(size: rect.size)
+        stamped.addRepresentation(rep)
         NSGraphicsContext.saveGraphicsState()
         let output = NSGraphicsContext(cgContext: stripContext, flipped: false)
         NSGraphicsContext.current = output
-        rep.draw(in: rect, from: NSRect(origin: .zero, size: rect.size), operation: .sourceOver, fraction: 1)
+        stamped.draw(in: rect)
         NSGraphicsContext.restoreGraphicsState()
     }
 
