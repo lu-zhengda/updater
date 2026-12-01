@@ -41,8 +41,7 @@ enum StatusBarIconReference {
                     for sy in 0..<4 {
                         for sx in 0..<4 {
                             let u = (Double(px) + (Double(sx) + 0.5) / 4.0) / Double(pixelWide)
-                            let row = pixelHigh - 1 - py
-                            let v = (Double(row) + (Double(sy) + 0.5) / 4.0) / Double(pixelHigh)
+                            let v = (Double(py) + (Double(sy) + 0.5) / 4.0) / Double(pixelHigh)
                             cov += legacySealMarkCoverage(u: u, v: v, step: step)
                         }
                     }
@@ -52,7 +51,7 @@ enum StatusBarIconReference {
                     let cellH = rect.height / CGFloat(pixelHigh)
                     let pixel = CGRect(
                         x: rect.minX + CGFloat(px) * cellW,
-                        y: rect.minY + CGFloat(py) * cellH,
+                        y: rect.maxY - CGFloat(py + 1) * cellH,
                         width: cellW,
                         height: cellH
                     )
@@ -269,16 +268,16 @@ enum StatusBarIconReference {
     static func renderMenuBarStrip(scale: CGFloat, dark: Bool) -> NSBitmapImageRep? {
         let barHeightPt: CGFloat = 22
         let gapPt: CGFloat = 6
-        let entries: [(NSImage, CGFloat)] = [
-            (regression261Image(), 22),
-            (StatusBarIcon.image(), StatusBarIcon.height),
-            (systemMenuBarSymbol("wifi"), 14),
-            (systemMenuBarSymbol("battery.100"), 14),
-            (systemMenuBarSymbol("magnifyingglass"), 14),
+        let entries: [NSImage] = [
+            regression261Image(),
+            StatusBarIcon.image(),
+            systemMenuBarSymbol("wifi"),
+            systemMenuBarSymbol("battery.100"),
+            systemMenuBarSymbol("magnifyingglass"),
         ]
         var widthPt = gapPt
-        for entry in entries {
-            widthPt += entry.1 + gapPt
+        for icon in entries {
+            widthPt += max(icon.size.width, icon.size.height) + gapPt
         }
         let widthPx = Int(ceil(widthPt * scale))
         let heightPx = Int(ceil(barHeightPt * scale))
@@ -304,11 +303,11 @@ enum StatusBarIconReference {
             barFill.setFill()
             NSRect(x: 0, y: 0, width: widthPt, height: barHeightPt).fill()
             var cursorPt = gapPt
-            for entry in entries {
-                let sidePt = entry.1
-                let originY = (barHeightPt - sidePt) / 2
-                let frame = NSRect(x: cursorPt, y: originY, width: sidePt, height: sidePt)
-                drawTemplate(entry.0, in: frame, tint: ink)
+            for icon in entries {
+                let sidePt = max(icon.size.width, icon.size.height)
+                let originY = (barHeightPt - icon.size.height) / 2
+                let frame = NSRect(x: cursorPt, y: originY, width: icon.size.width, height: icon.size.height)
+                drawTemplate(icon, in: frame, tint: ink)
                 cursorPt += sidePt + gapPt
             }
         }
