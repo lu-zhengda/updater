@@ -4,10 +4,6 @@ import Foundation
 
 enum StatusBarIconReference {
     private static let legacyPixelSize = 22
-    private static let unitCenter = 0.5
-    private static let unitBaseR = 0.40
-    private static let unitAmp = 0.05
-    private static let scallops = 12
 
     static func legacyRasterMask(pixels: Int) -> [Bool] {
         let step = 1.0 / (4.0 * Double(pixels))
@@ -19,7 +15,7 @@ enum StatusBarIconReference {
                     for sx in 0..<4 {
                         let u = (Double(px) + (Double(sx) + 0.5) / 4.0) / Double(pixels)
                         let v = (Double(py) + (Double(sy) + 0.5) / 4.0) / Double(pixels)
-                        cov += sealMarkCoverage(u: u, v: v, step: step)
+                        cov += legacySealMarkCoverage(u: u, v: v, step: step)
                     }
                 }
                 cov /= 16
@@ -107,14 +103,14 @@ enum StatusBarIconReference {
         return Double(hit) / Double(union)
     }
 
-    private static func sealMarkCoverage(u: Double, v: Double, step: Double) -> Double {
-        let cx = unitCenter
-        let cy = unitCenter
+    private static func legacySealMarkCoverage(u: Double, v: Double, step: Double) -> Double {
+        let cx = 0.5
+        let cy = 0.5
         let dx = u - cx
         let dy = v - cy
         let dist = hypot(dx, dy)
         let theta = atan2(dy, dx)
-        let sealR = unitBaseR + unitAmp * cos(Double(scallops) * theta)
+        let sealR = 0.40 + 0.05 * cos(12 * theta)
         let seal = aa(sealR - dist, step: step)
         if seal <= 0 {
             return 0

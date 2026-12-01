@@ -139,9 +139,9 @@ final class PanelPixelTests: XCTestCase {
             XCTAssertLessThan(statusBarIconMidAlphaShare(image, scale: scale, appearance: nil), 0.34)
             let legacy22 = StatusBarIconReference.legacyRasterMask(pixels: 22)
             let legacy = StatusBarIconReference.upscaleMask(legacy22, from: 22, to: pixels)
-            let current = StatusBarIconReference.maskFromImage(image, pixels: pixels, appearance: nil)
+            let current = StatusBarIcon.coverageMask(pixels: pixels)
             let iou = StatusBarIconReference.intersectionOverUnion(current, legacy)
-            XCTAssertGreaterThan(iou, 0.82)
+            XCTAssertGreaterThan(iou, 0.85)
             if let light = StatusBarIconReference.renderMenuBarStrip(scale: scale, dark: false) {
                 let attachment = XCTAttachment(image: NSImage(cgImage: light.cgImage!, size: light.size))
                 attachment.name = "menubar-strip-light-2x"
