@@ -19,13 +19,14 @@ final class StatusItemLifecycleTests: XCTestCase {
     }
 
     private func exerciseStatusItemRemoval() {
+        let app = NSApplication.shared
         let host = PanelHost.shared
-        let previousDelegate = NSApp.delegate
+        let previousDelegate = app.delegate
         guard StatusBarRemovalSpy.begin() else { return }
         defer {
             StatusBarRemovalSpy.end()
             host.removeStatusItem()
-            NSApp.delegate = previousDelegate
+            app.delegate = previousDelegate
         }
 
         host.installStatusItem()
@@ -63,11 +64,11 @@ final class StatusItemLifecycleTests: XCTestCase {
         XCTAssertNotNil(reinstalled.button)
 
         host.installTerminateDelegate()
-        guard let bridge = NSApp.delegate as? PanelTerminateBridge else {
+        guard let bridge = app.delegate as? PanelTerminateBridge else {
             XCTFail("terminate delegate was not installed")
             return
         }
-        XCTAssertEqual(bridge.applicationShouldTerminate(NSApp), .terminateNow)
+        XCTAssertEqual(bridge.applicationShouldTerminate(app), .terminateNow)
         XCTAssertNil(host.statusItem)
         guard StatusBarRemovalSpy.items.count == 2 else {
             XCTFail("terminate removed \(StatusBarRemovalSpy.items.count) items")
@@ -76,7 +77,7 @@ final class StatusItemLifecycleTests: XCTestCase {
         XCTAssertTrue(StatusBarRemovalSpy.items[1] === reinstalled)
 
         bridge.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
-        XCTAssertEqual(bridge.applicationShouldTerminate(NSApp), .terminateNow)
+        XCTAssertEqual(bridge.applicationShouldTerminate(app), .terminateNow)
         guard callUpdaterUIStop() else { return }
         XCTAssertNil(host.statusItem)
         XCTAssertEqual(StatusBarRemovalSpy.items.count, 2)
@@ -84,7 +85,7 @@ final class StatusItemLifecycleTests: XCTestCase {
 }
 
 private func callUpdaterUIStop() -> Bool {
-    guard let raw = dlsym(RTLD_DEFAULT, "updater_ui_stop") else {
+    guard let raw = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "updater_ui_stop") else {
         XCTFail("updater_ui_stop was not exported")
         return false
     }
