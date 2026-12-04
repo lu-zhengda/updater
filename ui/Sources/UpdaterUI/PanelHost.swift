@@ -29,18 +29,22 @@ final class PanelHost: NSObject {
     var anchorOverride: CGRect?
     var visibleOverride: CGRect?
     var anchorButton: NSButton?
-    private var statusItem: NSStatusItem?
+    var statusItem: NSStatusItem?
     private var panel: KeyPanel?
     private var keyMonitor: Any?
     private var localClickMonitor: Any?
     private var globalClickMonitor: Any?
     private var terminateBridge: PanelTerminateBridge?
 
-    func start() {
-        let app = NSApplication.shared
+    func installTerminateDelegate() {
         let bridge = PanelTerminateBridge()
         terminateBridge = bridge
-        app.delegate = bridge
+        NSApplication.shared.delegate = bridge
+    }
+
+    func start() {
+        let app = NSApplication.shared
+        installTerminateDelegate()
         app.setActivationPolicy(.accessory)
         installStatusItem()
         installMonitors()
@@ -197,7 +201,7 @@ final class PanelHost: NSObject {
         statusItem = nil
     }
 
-    private func installStatusItem() {
+    func installStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.imagePosition = .imageLeading
         item.button?.setAccessibilityLabel("Updater")
