@@ -34,9 +34,13 @@ final class PanelHost: NSObject {
     private var keyMonitor: Any?
     private var localClickMonitor: Any?
     private var globalClickMonitor: Any?
+    private var terminateBridge: PanelTerminateBridge?
 
     func start() {
         let app = NSApplication.shared
+        let bridge = PanelTerminateBridge()
+        terminateBridge = bridge
+        app.delegate = bridge
         app.setActivationPolicy(.accessory)
         installStatusItem()
         installMonitors()
@@ -167,6 +171,32 @@ final class PanelHost: NSObject {
         }
     }
 
+    func stop() {
+        removeStatusItem()
+        NSApp.stop(nil)
+        NSApp.postEvent(
+            NSEvent.otherEvent(
+                with: .applicationDefined,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                subtype: 0,
+                data1: 0,
+                data2: 0
+            )!,
+            atStart: true
+        )
+    }
+
+    func removeStatusItem() {
+        closePanel()
+        guard let item = statusItem else { return }
+        NSStatusBar.system.removeStatusItem(item)
+        statusItem = nil
+    }
+
     private func installStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.imagePosition = .imageLeading
@@ -243,6 +273,30 @@ final class PanelHost: NSObject {
             flags: event.modifierFlags,
             keyCode: event.keyCode
         )
+    }
+}
+
+final class PanelTerminateBridge: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
+        removeStatusItemOnMain()
+        return .terminateNow
+    }
+
+    func applicationWillTerminate(_: Notification) {
+        removeStatusItemOnMain()
+    }
+}
+
+private func removeStatusItemOnMain() {
+    let remove = {
+        MainActor.assumeIsolated {
+            PanelHost.shared.removeStatusItem()
+        }
+    }
+    if Thread.isMainThread {
+        remove()
+    } else {
+        DispatchQueue.main.sync(execute: remove)
     }
 }
 
