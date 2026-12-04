@@ -29,14 +29,22 @@ final class PanelHost: NSObject {
     var anchorOverride: CGRect?
     var visibleOverride: CGRect?
     var anchorButton: NSButton?
-    private var statusItem: NSStatusItem?
+    var statusItem: NSStatusItem?
     private var panel: KeyPanel?
     private var keyMonitor: Any?
     private var localClickMonitor: Any?
     private var globalClickMonitor: Any?
+    private var terminateBridge: PanelTerminateBridge?
+
+    func installTerminateDelegate() {
+        let bridge = PanelTerminateBridge()
+        terminateBridge = bridge
+        NSApplication.shared.delegate = bridge
+    }
 
     func start() {
         let app = NSApplication.shared
+        installTerminateDelegate()
         app.setActivationPolicy(.accessory)
         installStatusItem()
         installMonitors()
@@ -167,7 +175,33 @@ final class PanelHost: NSObject {
         }
     }
 
-    private func installStatusItem() {
+    func stop() {
+        removeStatusItem()
+        NSApp.stop(nil)
+        NSApp.postEvent(
+            NSEvent.otherEvent(
+                with: .applicationDefined,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                subtype: 0,
+                data1: 0,
+                data2: 0
+            )!,
+            atStart: true
+        )
+    }
+
+    func removeStatusItem() {
+        closePanel()
+        guard let item = statusItem else { return }
+        NSStatusBar.system.removeStatusItem(item)
+        statusItem = nil
+    }
+
+    func installStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.imagePosition = .imageLeading
         item.button?.setAccessibilityLabel("Updater")
@@ -243,6 +277,30 @@ final class PanelHost: NSObject {
             flags: event.modifierFlags,
             keyCode: event.keyCode
         )
+    }
+}
+
+final class PanelTerminateBridge: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
+        removeStatusItemOnMain()
+        return .terminateNow
+    }
+
+    func applicationWillTerminate(_: Notification) {
+        removeStatusItemOnMain()
+    }
+}
+
+private func removeStatusItemOnMain() {
+    let remove = {
+        MainActor.assumeIsolated {
+            PanelHost.shared.removeStatusItem()
+        }
+    }
+    if Thread.isMainThread {
+        remove()
+    } else {
+        DispatchQueue.main.sync(execute: remove)
     }
 }
 

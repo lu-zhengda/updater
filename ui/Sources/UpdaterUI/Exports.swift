@@ -37,21 +37,14 @@ public func updaterUIShow() {
 
 @_cdecl("updater_ui_stop")
 public func updaterUIStop() {
-    DispatchQueue.main.async {
-        NSApp.stop(nil)
-        NSApp.postEvent(
-            NSEvent.otherEvent(
-                with: .applicationDefined,
-                location: .zero,
-                modifierFlags: [],
-                timestamp: 0,
-                windowNumber: 0,
-                context: nil,
-                subtype: 0,
-                data1: 0,
-                data2: 0
-            )!,
-            atStart: true
-        )
+    let stop = {
+        MainActor.assumeIsolated {
+            PanelHost.shared.stop()
+        }
+    }
+    if Thread.isMainThread {
+        stop()
+    } else {
+        DispatchQueue.main.async(execute: stop)
     }
 }

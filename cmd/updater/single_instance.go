@@ -234,9 +234,9 @@ func decideMenubarInstance(self menubarSelf, others []otherMenubarInstance, home
 }
 
 // ensureSingleMenubarInstance activates an existing menu bar owner and returns
-// errMenubarAlreadyRunning when this process must exit. CLI subcommands never
-// call this — only runMenubarApp does.
-func ensureSingleMenubarInstance() error {
+// errMenubarAlreadyRunning when this process must exit. Takeover pids are
+// returned so the caller can stop peers before creating a status item.
+func ensureSingleMenubarInstance() ([]int, error) {
 	return applyMenubarInstanceDecision(true)
 }
 
@@ -244,25 +244,30 @@ func ensureSingleMenubarInstance() error {
 // A stale instance quits when an installed copy is present or its executable
 // vanishes; an installed copy asks stale peers to quit.
 func reclaimOrYieldMenubar() error {
-	return applyMenubarInstanceDecision(false)
+	_, err := applyMenubarInstanceDecision(false)
+	return err
 }
 
-func applyMenubarInstanceDecision(startup bool) error {
+func finishMenubarTakeover(pids []int) {
+	takeoverMenubarInstances(pids, menubarTerminateTimeout, menubarPeers(), realMenubarClock{})
+}
+
+func applyMenubarInstanceDecision(startup bool) ([]int, error) {
 	selfPID := os.Getpid()
 	fromBundle := runningFromAppBundle()
 
 	if !fromBundle {
 		if !startup {
-			return nil
+			return nil, nil
 		}
 		held, err := tryAcquireMenubarLock()
 		if err != nil {
-			return fmt.Errorf("single-instance lock: %w", err)
+			return nil, fmt.Errorf("single-instance lock: %w", err)
 		}
 		if !held {
-			return errMenubarAlreadyRunning
+			return nil, errMenubarAlreadyRunning
 		}
-		return nil
+		return nil, nil
 	}
 
 	selfPath, err := os.Executable()
@@ -283,22 +288,23 @@ func applyMenubarInstanceDecision(startup bool) error {
 
 	switch decision.Action {
 	case menubarActionContinue:
-		return nil
+		return nil, nil
 	case menubarActionYield:
 		activateRunningApplication(decision.ActivatePID)
-		return errMenubarAlreadyRunning
+		return nil, errMenubarAlreadyRunning
 	case menubarActionQuitStale:
 		if decision.ActivatePID != 0 {
 			activateRunningApplication(decision.ActivatePID)
 		}
-		return errMenubarStaleQuit
+		return nil, errMenubarStaleQuit
 	case menubarActionTakeover:
-		for _, pid := range decision.TerminatePIDs {
-			terminateMenubarInstance(pid, menubarTerminateTimeout)
+		if startup {
+			return decision.TerminatePIDs, nil
 		}
-		return nil
+		finishMenubarTakeover(decision.TerminatePIDs)
+		return nil, nil
 	}
-	return nil
+	return nil, nil
 }
 
 // enrichMenubarPeers fills Path/Version/Exists for peers reported by AppKit.

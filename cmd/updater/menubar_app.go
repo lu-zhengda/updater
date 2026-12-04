@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/lu-zhengda/updater/internal/app"
@@ -19,26 +22,52 @@ import (
 
 var extraPathDirs = []string{"/opt/homebrew/bin", "/usr/local/bin"}
 
+var menubarStopRequested atomic.Bool
+
 func runMenubarApp() error {
 	useCgoPanel()
 	ensurePath()
-	if err := ensureSingleMenubarInstance(); err != nil {
+	watchMenubarStopSignals()
+	pids, err := ensureSingleMenubarInstance()
+	if err != nil {
 		if errors.Is(err, errMenubarAlreadyRunning) || errors.Is(err, errMenubarStaleQuit) {
 			return nil
 		}
 		return err
 	}
-	requestNotificationPermission()
-	menu := &menubarApp{notified: map[string]string{}}
-	go menu.handleActions()
-	go menu.refresh()
-	go func() {
-		for {
-			time.Sleep(menubarCheckInterval())
-			menu.refresh()
+	var startErr error
+	startMenubarAfterTakeover(pids, menubarTerminateTimeout, menubarPeers(), realMenubarClock{}, func() {
+		if menubarStopRequested.Load() {
+			return
 		}
+		requestNotificationPermission()
+		menu := &menubarApp{notified: map[string]string{}}
+		go menu.handleActions()
+		go menu.refresh()
+		go func() {
+			for {
+				time.Sleep(menubarCheckInterval())
+				menu.refresh()
+			}
+		}()
+		startErr = panelUI.start()
+	})
+	return startErr
+}
+
+func watchMenubarStopSignals() {
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		<-sigs
+		signal.Stop(sigs)
+		requestMenubarStop()
 	}()
-	return panelUI.start()
+}
+
+func requestMenubarStop() {
+	menubarStopRequested.Store(true)
+	panelUI.stop()
 }
 
 func ensurePath() {
@@ -116,7 +145,7 @@ func (m *menubarApp) refresh() {
 
 	if err := reclaimOrYieldMenubar(); err != nil {
 		if errors.Is(err, errMenubarAlreadyRunning) || errors.Is(err, errMenubarStaleQuit) {
-			panelUI.stop()
+			requestMenubarStop()
 			return
 		}
 		_, _ = fmt.Fprintf(os.Stderr, "menubar reclaim: %v\n", err)
@@ -273,7 +302,7 @@ func (m *menubarApp) handleActions() {
 		case "login":
 			m.setLogin(action.arg == "1")
 		case "quit":
-			panelUI.stop()
+			requestMenubarStop()
 			return
 		}
 	}
