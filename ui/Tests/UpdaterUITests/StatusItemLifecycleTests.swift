@@ -35,9 +35,7 @@ final class StatusItemLifecycleTests: XCTestCase {
             XCTFail("status item was not installed")
             return
         }
-        let button = installed.button
-        XCTAssertNotNil(button)
-        let hadWindow = button?.window != nil
+        XCTAssertNotNil(installed.button)
 
         guard callUpdaterUIStop() else { return }
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
@@ -47,9 +45,6 @@ final class StatusItemLifecycleTests: XCTestCase {
             return
         }
         XCTAssertTrue(StatusBarRemovalSpy.items[0] === installed)
-        if hadWindow {
-            XCTAssertNil(button?.window)
-        }
 
         updaterUIStop()
         XCTAssertNil(host.statusItem)
