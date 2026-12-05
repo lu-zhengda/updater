@@ -87,7 +87,6 @@ static int updaterPIDAlive(int pid) {
 import "C"
 
 import (
-	"time"
 	"unsafe"
 
 	"github.com/lu-zhengda/updater/internal/app"
@@ -130,17 +129,27 @@ func activateRunningApplication(pid int) {
 	C.updaterActivatePID(C.int(pid))
 }
 
-func terminateMenubarInstance(pid int, timeout time.Duration) {
+func menubarPeers() menubarPeerControl {
+	return menubarPeerControl{
+		Alive:     menubarPeerAlive,
+		Terminate: menubarPeerTerminate,
+	}
+}
+
+func menubarPeerAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	return C.updaterPIDAlive(C.int(pid)) != 0
+}
+
+func menubarPeerTerminate(pid int, force bool) {
 	if pid <= 0 {
 		return
 	}
-	C.updaterTerminatePID(C.int(pid), 0)
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if C.updaterPIDAlive(C.int(pid)) == 0 {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
+	flag := C.int(0)
+	if force {
+		flag = 1
 	}
-	C.updaterTerminatePID(C.int(pid), 1)
+	C.updaterTerminatePID(C.int(pid), flag)
 }
