@@ -18,7 +18,7 @@ import (
 const masRelease = "7.0.0"
 
 // ErrMASUpdateCancelled indicates the user dismissed the App Store authorization prompt.
-var ErrMASUpdateCancelled = errors.New("App Store update cancelled")
+var ErrMASUpdateCancelled = errors.New("app store update cancelled")
 
 type masArtifact struct {
 	arch, packageSHA, binarySHA, binarySize string
