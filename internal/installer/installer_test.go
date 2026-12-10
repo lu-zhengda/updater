@@ -311,7 +311,7 @@ func TestInstallDMG_MountFails(t *testing.T) {
 	}
 
 	inst := New(runner, nil)
-	err := inst.installDMG(context.Background(), dmgPath, "/Applications/Test.app", "Test", nil)
+	err := inst.installDMG(context.Background(), dmgPath, "/Applications/Test.app", "Test", "", nil)
 	if err == nil {
 		t.Fatal("expected error when mount fails")
 	}
@@ -335,7 +335,7 @@ func TestInstallDMG_NoMountPoint(t *testing.T) {
 	}
 
 	inst := New(runner, nil)
-	err := inst.installDMG(context.Background(), dmgPath, "/Applications/Test.app", "Test", nil)
+	err := inst.installDMG(context.Background(), dmgPath, "/Applications/Test.app", "Test", "", nil)
 	if err == nil {
 		t.Fatal("expected error when no mount point found")
 	}
@@ -364,12 +364,12 @@ func TestInstallDMG_NoAppInVolume(t *testing.T) {
 	}
 
 	inst := New(runner, nil)
-	err := inst.installDMG(context.Background(), dmgPath, "/Applications/Test.app", "Test", nil)
+	err := inst.installDMG(context.Background(), dmgPath, "/Applications/Test.app", "Test", "", nil)
 	if err == nil {
 		t.Fatal("expected error when no .app found in volume")
 	}
-	if !strings.Contains(err.Error(), "no .app bundle found in DMG") {
-		t.Errorf("error = %q, want containing 'no .app bundle found in DMG'", err.Error())
+	if !strings.Contains(err.Error(), "no .app bundle or .pkg installer found in DMG") {
+		t.Errorf("error = %q, want containing 'no .app bundle or .pkg installer found in DMG'", err.Error())
 	}
 }
 
@@ -679,7 +679,7 @@ func TestVerificationFailureDoesNotRequireRollback(t *testing.T) {
 	}}
 	inst := New(runner, nil)
 	inst.verifier = rejectVerifier{}
-	err := inst.installDMG(context.Background(), dmgPath, filepath.Join(t.TempDir(), "TestApp.app"), "TestApp", nil)
+	err := inst.installDMG(context.Background(), dmgPath, filepath.Join(t.TempDir(), "TestApp.app"), "TestApp", "", nil)
 	if err == nil || !strings.Contains(err.Error(), "security verification") {
 		t.Fatalf("expected security verification error, got %v", err)
 	}
@@ -696,4 +696,772 @@ func TestMayRequireRollback(t *testing.T) {
 	if !MayRequireRollback(err) {
 		t.Fatal("post-mutation install error must request rollback")
 	}
+}
+
+type pkgVerifierFunc func(context.Context, string, string) error
+
+func (f pkgVerifierFunc) VerifyReplacementApp(context.Context, string, string) error {
+	return fmt.Errorf("unexpected app verification")
+}
+
+func (f pkgVerifierFunc) VerifyInstallerPackage(ctx context.Context, installed, pkgPath string) error {
+	return f(ctx, installed, pkgPath)
+}
+
+func rewriteMountArgs(args []string, mountPoint, realMount string) []string {
+	prefix := mountPoint + string(os.PathSeparator)
+	mapped := make([]string, len(args))
+	for i, arg := range args {
+		if arg == mountPoint {
+			mapped[i] = realMount
+			continue
+		}
+		if rest, ok := strings.CutPrefix(arg, prefix); ok {
+			mapped[i] = filepath.Join(realMount, rest)
+			continue
+		}
+		mapped[i] = arg
+	}
+	return mapped
+}
+
+func TestInstallDMG_PkgOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		prompt     bool
+		output     string
+		commandErr error
+		wantErr    string
+		wantAuth   bool
+		rollback   bool
+	}{
+		{name: "manual prompt success", prompt: true, output: "installed\n"},
+		{name: "manual prompt cancelled", prompt: true, output: "-128: User canceled.\n", wantErr: "cancelled", wantAuth: true},
+		{name: "unattended sudo password required", prompt: false, commandErr: &exec.ExitError{Stderr: []byte("sudo: a password is required\n")}, wantErr: "run the update manually", wantAuth: true},
+		{name: "unattended sudo multiline stderr", prompt: false, commandErr: &exec.ExitError{Stderr: []byte("sudo: a terminal is required\nsudo: a password is required\n")}, wantErr: "run the update manually", wantAuth: true},
+		{name: "unattended sudo success", prompt: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dmgPath := filepath.Join(t.TempDir(), "datadog-agent.dmg")
+			if err := os.WriteFile(dmgPath, []byte("fake dmg"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			mountPoint := "/Volumes/Datadog Agent 7.86.1"
+			pkgName := "Datadog Agent Installer-7.86.1.pkg"
+			var steps []string
+			var copiedDst string
+			var verifiedPkg string
+			detachCount := 0
+
+			runner := bundleVersionRunner(func(_ context.Context, name string, args ...string) ([]byte, error) {
+				switch name {
+				case "hdiutil":
+					if len(args) > 0 && args[0] == "attach" {
+						steps = append(steps, "attach")
+						return []byte("<string>" + mountPoint + "</string>\n"), nil
+					}
+					if len(args) > 0 && args[0] == "detach" {
+						detachCount++
+						steps = append(steps, "detach")
+						if len(args) < 3 || args[1] != mountPoint || args[2] != "-quiet" {
+							t.Fatalf("unexpected detach args: %q", args)
+						}
+						return nil, nil
+					}
+				case "ls":
+					steps = append(steps, "ls")
+					if len(args) != 1 || args[0] != mountPoint {
+						t.Fatalf("unexpected ls args: %q", args)
+					}
+					return []byte(pkgName + "\nREADME.txt\n"), nil
+				case "cp":
+					steps = append(steps, "cp")
+					if len(args) != 4 || args[0] != "-a" || args[1] != "--" || args[2] != filepath.Join(mountPoint, pkgName) {
+						t.Fatalf("unexpected cp args: %q", args)
+					}
+					copiedDst = args[3]
+					if filepath.Base(copiedDst) != pkgName {
+						t.Fatalf("copied basename = %q, want %q", filepath.Base(copiedDst), pkgName)
+					}
+					return nil, nil
+				case "/usr/bin/osascript":
+					steps = append(steps, "osascript")
+					if !tc.prompt {
+						t.Fatal("unexpected osascript call when prompt is disabled")
+					}
+					if len(args) != 3 || !slices.Equal(args[:2], []string{"-e", authorizePackageScript}) || args[2] != copiedDst {
+						t.Fatalf("unexpected osascript args: %q", args)
+					}
+					return []byte(tc.output), tc.commandErr
+				case "/usr/bin/sudo":
+					steps = append(steps, "sudo")
+					if tc.prompt {
+						t.Fatal("unexpected sudo call when prompt is enabled")
+					}
+					wantArgs := []string{"-n", "/usr/sbin/installer", "-pkg", copiedDst, "-target", "/"}
+					if !slices.Equal(args, wantArgs) {
+						t.Fatalf("sudo args = %q, want %q", args, wantArgs)
+					}
+					return []byte(tc.output), tc.commandErr
+				}
+				t.Fatalf("unexpected command: %s %q", name, args)
+				return nil, nil
+			})
+
+			inst := New(runner, nil)
+			inst.AllowAuthorizationPrompt = tc.prompt
+			inst.verifier = pkgVerifierFunc(func(_ context.Context, installed, pkgPath string) error {
+				steps = append(steps, "verify")
+				verifiedPkg = pkgPath
+				if installed != "/Applications/Datadog Agent.app" {
+					t.Fatalf("verified installed path = %q", installed)
+				}
+				return nil
+			})
+
+			err := inst.installDMG(t.Context(), dmgPath, "/Applications/Datadog Agent.app", "Datadog Agent", pkgName, func() {
+				t.Fatal("package install from DMG must not invoke beforeReplace")
+			})
+
+			if (err == nil) != (tc.wantErr == "") || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("installDMG() error = %v, want substring %q", err, tc.wantErr)
+			}
+			if errors.Is(err, ErrPackageAuthorization) != tc.wantAuth {
+				t.Fatalf("ErrPackageAuthorization = %v, want %v (err=%v)", errors.Is(err, ErrPackageAuthorization), tc.wantAuth, err)
+			}
+			if MayRequireRollback(err) != tc.rollback {
+				t.Fatalf("MayRequireRollback = %v, want %v", MayRequireRollback(err), tc.rollback)
+			}
+			if detachCount != 1 {
+				t.Fatalf("detach count = %d, want 1", detachCount)
+			}
+			if verifiedPkg == "" || verifiedPkg != copiedDst {
+				t.Fatalf("verifiedPkg = %q, copiedDst = %q", verifiedPkg, copiedDst)
+			}
+			wantStep := "sudo"
+			if tc.prompt {
+				wantStep = "osascript"
+			}
+			wantOrder := []string{"attach", "ls", "cp", "detach", "verify", wantStep}
+			if !slices.Equal(steps, wantOrder) {
+				t.Fatalf("execution order = %v, want %v", steps, wantOrder)
+			}
+			if _, statErr := os.Stat(filepath.Dir(copiedDst)); !os.IsNotExist(statErr) {
+				t.Fatalf("temp pkg dir %q was not cleaned up", filepath.Dir(copiedDst))
+			}
+		})
+	}
+}
+
+func TestInstallDMG_PkgSelection(t *testing.T) {
+	tests := []struct {
+		name       string
+		mountPoint string
+		ls         string
+		appName    string
+		pkgHint    string
+		wantPkg    string
+		wantErr    string
+	}{
+		{
+			name:       "hint selects exact pkg among multiple",
+			mountPoint: "/Volumes/Datadog Agent 7.86.1",
+			ls:         "Uninstall.pkg\ndatadog-agent-7.86.1-1.arm64.pkg\nOther.pkg\n",
+			appName:    "Datadog Agent",
+			pkgHint:    "datadog-agent-7.86.1-1.arm64.pkg",
+			wantPkg:    "datadog-agent-7.86.1-1.arm64.pkg",
+		},
+		{
+			name:       "hint with spaces",
+			mountPoint: "/Volumes/Vendor Disk Image",
+			ls:         "Helper.pkg\nDatadog Agent Installer-7.86.1.pkg\n",
+			appName:    "Other",
+			pkgHint:    "Datadog Agent Installer-7.86.1.pkg",
+			wantPkg:    "Datadog Agent Installer-7.86.1.pkg",
+		},
+		{
+			name:       "malicious hint ignored and falls back to single pkg",
+			mountPoint: "/Volumes/Vendor",
+			ls:         "App.pkg\n",
+			appName:    "App",
+			pkgHint:    "../evil.pkg",
+			wantPkg:    "App.pkg",
+		},
+		{
+			name:       "path separator hint ignored and matches app name",
+			mountPoint: "/Volumes/Vendor",
+			ls:         "datadog-agent-7.86.1-1.arm64.pkg\nUninstall.pkg\n",
+			appName:    "Datadog Agent",
+			pkgHint:    "nested/Uninstall.pkg",
+			wantPkg:    "datadog-agent-7.86.1-1.arm64.pkg",
+		},
+		{
+			name:       "exact app name match beats other pkg",
+			mountPoint: "/Volumes/Tool",
+			ls:         "Tool.pkg\nTool Uninstaller.pkg\n",
+			appName:    "Tool",
+			wantPkg:    "Tool.pkg",
+		},
+		{
+			name:       "single top-level pkg fallback when name differs",
+			mountPoint: "/Volumes/Disk",
+			ls:         "Installer-v2.pkg\nREADME.txt\n",
+			appName:    "Unrelated Name",
+			wantPkg:    "Installer-v2.pkg",
+		},
+		{
+			name:       "multiple unrelated pkgs return error",
+			mountPoint: "/Volumes/Disk",
+			ls:         "Alpha.pkg\nBeta.pkg\n",
+			appName:    "Gamma",
+			wantErr:    "multiple .pkg installers found in DMG",
+		},
+		{
+			name:       "multiple prefix-matching pkgs return error",
+			mountPoint: "/Volumes/Disk",
+			ls:         "MyApp-arm64.pkg\nMyApp-x86_64.pkg\n",
+			appName:    "MyApp",
+			wantErr:    "multiple .pkg installers found in DMG",
+		},
+		{
+			name:       "uninstaller excluded so install pkg is selected",
+			mountPoint: "/Volumes/Tool",
+			ls:         "Install.pkg\nTool Uninstaller.pkg\n",
+			appName:    "Tool",
+			wantPkg:    "Install.pkg",
+		},
+		{
+			name:       "uninstaller excluded leaving multiple installers returns error",
+			mountPoint: "/Volumes/Tool",
+			ls:         "Install.pkg\nHelper.pkg\nTool Uninstaller.pkg\n",
+			appName:    "Tool",
+			wantErr:    "multiple .pkg installers found in DMG",
+		},
+		{
+			name:       "uninstaller as only pkg is rejected",
+			mountPoint: "/Volumes/Tool",
+			ls:         "Tool Uninstaller.pkg\n",
+			appName:    "Tool",
+			wantErr:    "no .app bundle or .pkg installer found in DMG",
+		},
+		{
+			name:       "remove and removal pkgs as only pkgs are rejected",
+			mountPoint: "/Volumes/Tool",
+			ls:         "Remove Tool.pkg\nTool Removal.pkg\n",
+			appName:    "Tool",
+			wantErr:    "no .app bundle or .pkg installer found in DMG",
+		},
+		{
+			name:       "explicit hint still wins over uninstaller filter",
+			mountPoint: "/Volumes/Tool",
+			ls:         "Install.pkg\nTool Uninstaller.pkg\n",
+			appName:    "Tool",
+			pkgHint:    "Tool Uninstaller.pkg",
+			wantPkg:    "Tool Uninstaller.pkg",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dmgPath := filepath.Join(t.TempDir(), "test.dmg")
+			if err := os.WriteFile(dmgPath, []byte("dmg"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var gotCopiedSrc string
+			detached := false
+			installed := false
+
+			runner := bundleVersionRunner(func(_ context.Context, name string, args ...string) ([]byte, error) {
+				switch name {
+				case "hdiutil":
+					if args[0] == "attach" {
+						return []byte("<string>" + tt.mountPoint + "</string>\n"), nil
+					}
+					if args[0] == "detach" {
+						detached = true
+						return nil, nil
+					}
+				case "ls":
+					return []byte(tt.ls), nil
+				case "cp":
+					gotCopiedSrc = args[2]
+					return nil, nil
+				case "/usr/bin/osascript":
+					installed = true
+					return []byte("installed\n"), nil
+				}
+				return nil, nil
+			})
+
+			inst := New(runner, nil)
+			inst.AllowAuthorizationPrompt = true
+			inst.verifier = allowVerifier{}
+
+			err := inst.installDMG(t.Context(), dmgPath, "/Applications/Test.app", tt.appName, tt.pkgHint, nil)
+			if !detached {
+				t.Fatal("expected DMG to be detached")
+			}
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %v, want substring %q", err, tt.wantErr)
+				}
+				if gotCopiedSrc != "" || installed {
+					t.Fatalf("ambiguous DMG must not copy (%q) or install (%v)", gotCopiedSrc, installed)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			wantSrc := filepath.Join(tt.mountPoint, tt.wantPkg)
+			if gotCopiedSrc != wantSrc {
+				t.Errorf("copied src = %q, want %q", gotCopiedSrc, wantSrc)
+			}
+			if !installed {
+				t.Error("expected package installer to run")
+			}
+		})
+	}
+}
+
+func TestInstallDMG_AppStillPreferredOverPkg(t *testing.T) {
+	root := t.TempDir()
+	realMount := filepath.Join(root, "mount")
+	mountPoint := "/Volumes/DualApp"
+	srcApp := filepath.Join(realMount, "Test.app")
+	if err := os.MkdirAll(filepath.Join(srcApp, "Contents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcApp, "Contents", "version.txt"), []byte("2.0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realMount, "Extra.pkg"), []byte("pkg"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dstApp := filepath.Join(root, "Applications", "Test.app")
+	if err := os.MkdirAll(filepath.Join(dstApp, "Contents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dstApp, "Contents", "version.txt"), []byte("1.0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dmgPath := filepath.Join(root, "test.dmg")
+	if err := os.WriteFile(dmgPath, []byte("dmg"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	realRunner := &checker.RealCmdRunner{}
+	detached := false
+	beforeCalled := false
+	runner := bundleVersionRunner(func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		switch name {
+		case "hdiutil":
+			if args[0] == "attach" {
+				return []byte(mountPoint + "\n"), nil
+			}
+			if args[0] == "detach" {
+				detached = true
+				return nil, nil
+			}
+		case "/usr/bin/osascript", "/usr/bin/sudo":
+			t.Fatalf("unexpected pkg install command %s when .app is present", name)
+		}
+		return realRunner.Run(ctx, name, rewriteMountArgs(args, mountPoint, realMount)...)
+	})
+
+	inst := New(runner, nil)
+	inst.AllowAuthorizationPrompt = true
+	inst.verifier = allowVerifier{}
+	if err := inst.installDMG(t.Context(), dmgPath, dstApp, "Test", "Extra.pkg", func() { beforeCalled = true }); err != nil {
+		t.Fatalf("installDMG() error: %v", err)
+	}
+	if !detached || !beforeCalled {
+		t.Fatalf("detached=%v beforeCalled=%v, want both true", detached, beforeCalled)
+	}
+	got, err := os.ReadFile(filepath.Join(dstApp, "Contents", "version.txt"))
+	if err != nil || string(got) != "2.0" {
+		t.Fatalf("installed version = %q (%v), want 2.0", got, err)
+	}
+}
+
+func TestInstallDMG_PkgCopyAndInstallFailureCleanup(t *testing.T) {
+	t.Run("copy failure detaches and cleans temp dir", func(t *testing.T) {
+		dmgPath := filepath.Join(t.TempDir(), "test.dmg")
+		if err := os.WriteFile(dmgPath, []byte("dmg"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mountPoint := "/Volumes/FailCopy"
+		var stagedDir string
+		detachCount := 0
+		verifyCalled := false
+
+		runner := bundleVersionRunner(func(_ context.Context, name string, args ...string) ([]byte, error) {
+			switch name {
+			case "hdiutil":
+				if args[0] == "attach" {
+					return []byte(mountPoint + "\n"), nil
+				}
+				detachCount++
+				return nil, nil
+			case "ls":
+				return []byte("App.pkg\n"), nil
+			case "cp":
+				stagedDir = filepath.Dir(args[3])
+				return nil, fmt.Errorf("disk full")
+			default:
+				t.Fatalf("unexpected command after copy failure: %s %q", name, args)
+				return nil, nil
+			}
+		})
+
+		inst := New(runner, nil)
+		inst.AllowAuthorizationPrompt = true
+		inst.verifier = pkgVerifierFunc(func(context.Context, string, string) error {
+			verifyCalled = true
+			return nil
+		})
+		err := inst.installDMG(t.Context(), dmgPath, "/Applications/App.app", "App", "", nil)
+		if err == nil || !strings.Contains(err.Error(), "failed to copy DMG package") {
+			t.Fatalf("error = %v, want copy failure", err)
+		}
+		if MayRequireRollback(err) || verifyCalled || detachCount != 1 {
+			t.Fatalf("rollback=%v verifyCalled=%v detachCount=%d", MayRequireRollback(err), verifyCalled, detachCount)
+		}
+		if stagedDir == "" {
+			t.Fatal("expected cp to receive staged path")
+		}
+		if _, statErr := os.Stat(stagedDir); !os.IsNotExist(statErr) {
+			t.Fatalf("temp dir %q left behind after copy failure", stagedDir)
+		}
+	})
+
+	t.Run("verification failure detaches once and cleans temp dir", func(t *testing.T) {
+		dmgPath := filepath.Join(t.TempDir(), "test.dmg")
+		if err := os.WriteFile(dmgPath, []byte("dmg"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mountPoint := "/Volumes/BadSig"
+		var stagedDir string
+		detachCount := 0
+
+		runner := bundleVersionRunner(func(_ context.Context, name string, args ...string) ([]byte, error) {
+			switch name {
+			case "hdiutil":
+				if args[0] == "attach" {
+					return []byte(mountPoint + "\n"), nil
+				}
+				detachCount++
+				return nil, nil
+			case "ls":
+				return []byte("App.pkg\n"), nil
+			case "cp":
+				stagedDir = filepath.Dir(args[3])
+				return nil, nil
+			default:
+				t.Fatalf("unexpected command after verification failure: %s %q", name, args)
+				return nil, nil
+			}
+		})
+
+		inst := New(runner, nil)
+		inst.AllowAuthorizationPrompt = true
+		inst.verifier = rejectVerifier{}
+		err := inst.installDMG(t.Context(), dmgPath, "/Applications/App.app", "App", "", nil)
+		if err == nil || !strings.Contains(err.Error(), "security verification") {
+			t.Fatalf("error = %v, want security verification failure", err)
+		}
+		if MayRequireRollback(err) || detachCount != 1 {
+			t.Fatalf("rollback=%v detachCount=%d", MayRequireRollback(err), detachCount)
+		}
+		if _, statErr := os.Stat(stagedDir); !os.IsNotExist(statErr) {
+			t.Fatalf("temp dir %q left behind after verification failure", stagedDir)
+		}
+	})
+
+	t.Run("installer failure detaches once and cleans temp dir", func(t *testing.T) {
+		dmgPath := filepath.Join(t.TempDir(), "test.dmg")
+		if err := os.WriteFile(dmgPath, []byte("dmg"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mountPoint := "/Volumes/FailInstall"
+		var stagedDir string
+		detachCount := 0
+
+		runner := bundleVersionRunner(func(_ context.Context, name string, args ...string) ([]byte, error) {
+			switch name {
+			case "hdiutil":
+				if args[0] == "attach" {
+					return []byte(mountPoint + "\n"), nil
+				}
+				detachCount++
+				return nil, nil
+			case "ls":
+				return []byte("App.pkg\n"), nil
+			case "cp":
+				stagedDir = filepath.Dir(args[3])
+				return nil, nil
+			case "/usr/bin/osascript":
+				return []byte("1: installer script failed\n"), nil
+			}
+			return nil, nil
+		})
+
+		inst := New(runner, nil)
+		inst.AllowAuthorizationPrompt = true
+		inst.verifier = allowVerifier{}
+		err := inst.installDMG(t.Context(), dmgPath, "/Applications/App.app", "App", "", nil)
+		if err == nil || !strings.Contains(err.Error(), "installer script failed") {
+			t.Fatalf("error = %v, want installer failure", err)
+		}
+		if !MayRequireRollback(err) || detachCount != 1 {
+			t.Fatalf("rollback=%v detachCount=%d", MayRequireRollback(err), detachCount)
+		}
+		if _, statErr := os.Stat(stagedDir); !os.IsNotExist(statErr) {
+			t.Fatalf("temp dir %q left behind after install failure", stagedDir)
+		}
+	})
+}
+
+func TestInstallDMG_RealFilesRejectsSymlinkAndCleansTempDir(t *testing.T) {
+	t.Run("real file with spaces is copied and cleaned up", func(t *testing.T) {
+		root := t.TempDir()
+		realMount := filepath.Join(root, "Datadog Agent 7.86.1")
+		mountPoint := "/Volumes/Datadog Agent 7.86.1"
+		if err := os.MkdirAll(realMount, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		pkgName := "Datadog Agent Installer-7.86.1.pkg"
+		realPkg := filepath.Join(realMount, pkgName)
+		if err := os.WriteFile(realPkg, []byte("pkg-bytes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		realRunner := &checker.RealCmdRunner{}
+		if _, err := realRunner.Run(t.Context(), "/usr/bin/xattr", "-w", "com.apple.quarantine", "0083;12345678;Updater;", realPkg); err != nil {
+			t.Fatalf("xattr write failed: %v", err)
+		}
+		dmgPath := filepath.Join(root, "datadog.dmg")
+		if err := os.WriteFile(dmgPath, []byte("dmg"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var stagedPath string
+		detached := false
+		runner := bundleVersionRunner(func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			switch name {
+			case "hdiutil":
+				if args[0] == "attach" {
+					return []byte("<string>" + mountPoint + "</string>\n"), nil
+				}
+				detached = true
+				return nil, nil
+			case "/usr/bin/osascript":
+				stagedPath = args[2]
+				got, err := os.ReadFile(stagedPath)
+				if err != nil || string(got) != "pkg-bytes" {
+					t.Fatalf("staged pkg missing or wrong content: %q (%v)", got, err)
+				}
+				return []byte("installed\n"), nil
+			}
+			return realRunner.Run(ctx, name, rewriteMountArgs(args, mountPoint, realMount)...)
+		})
+
+		inst := New(runner, nil)
+		inst.AllowAuthorizationPrompt = true
+		inst.verifier = pkgVerifierFunc(func(ctx context.Context, _, pkgPath string) error {
+			if !detached {
+				t.Fatal("DMG must be detached before VerifyInstallerPackage runs")
+			}
+			got, err := os.ReadFile(pkgPath)
+			if err != nil || string(got) != "pkg-bytes" {
+				t.Fatalf("staged pkg unreadable during verification: %q (%v)", got, err)
+			}
+			attrs, err := realRunner.Run(ctx, "/usr/bin/xattr", pkgPath)
+			if err != nil || !strings.Contains(string(attrs), "com.apple.quarantine") {
+				t.Fatalf("staged pkg did not preserve quarantine xattr: %q (%v)", attrs, err)
+			}
+			return nil
+		})
+		if err := inst.installDMG(t.Context(), dmgPath, "/Applications/Datadog Agent.app", "Datadog Agent", pkgName, nil); err != nil {
+			t.Fatalf("installDMG() error: %v", err)
+		}
+		if stagedPath == "" {
+			t.Fatal("expected staged pkg path")
+		}
+		if _, err := os.Stat(filepath.Dir(stagedPath)); !os.IsNotExist(err) {
+			t.Fatalf("staged temp dir %q not cleaned up", filepath.Dir(stagedPath))
+		}
+	})
+
+	t.Run("symlink pkg in real volume is rejected before copy", func(t *testing.T) {
+		root := t.TempDir()
+		mountPoint := filepath.Join(root, "Symlink Volume")
+		if err := os.MkdirAll(mountPoint, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outside := filepath.Join(root, "outside.pkg")
+		if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		linkPkg := filepath.Join(mountPoint, "Evil.pkg")
+		if err := os.Symlink(outside, linkPkg); err != nil {
+			t.Fatal(err)
+		}
+		danglingPkg := filepath.Join(mountPoint, "Dangling.pkg")
+		if err := os.Symlink(filepath.Join(root, "missing.pkg"), danglingPkg); err != nil {
+			t.Fatal(err)
+		}
+
+		runner := bundleVersionRunner(func(_ context.Context, name string, args ...string) ([]byte, error) {
+			t.Fatalf("symlink pkg must not invoke %s %q", name, args)
+			return nil, nil
+		})
+		inst := New(runner, nil)
+		for _, src := range []string{linkPkg, danglingPkg} {
+			if _, err := inst.stageDMGPackage(t.Context(), mountPoint, src, t.TempDir()); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+				t.Fatalf("stageDMGPackage(%q) = %v, want symbolic link rejection", src, err)
+			}
+		}
+
+		bundlePkg := filepath.Join(mountPoint, "Bundle.pkg")
+		if err := os.MkdirAll(filepath.Join(bundlePkg, "Contents"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(bundlePkg, "Contents", "payload")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := inst.stageDMGPackage(t.Context(), mountPoint, bundlePkg, t.TempDir()); err == nil || !strings.Contains(err.Error(), "symbolic links") {
+			t.Fatalf("stageDMGPackage(bundle with nested symlink) = %v, want symbolic link rejection", err)
+		}
+	})
+
+	t.Run("post-copy symlink staged pkg is rejected", func(t *testing.T) {
+		root := t.TempDir()
+		mountPoint := "/Volumes/SwapTest"
+		outside := filepath.Join(root, "outside.pkg")
+		if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dmgPath := filepath.Join(root, "swap.dmg")
+		if err := os.WriteFile(dmgPath, []byte("dmg"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		detached := false
+		var stagedDir string
+		runner := bundleVersionRunner(func(_ context.Context, name string, args ...string) ([]byte, error) {
+			switch name {
+			case "hdiutil":
+				if args[0] == "attach" {
+					return []byte(mountPoint + "\n"), nil
+				}
+				detached = true
+				return nil, nil
+			case "ls":
+				return []byte("Evil.pkg\n"), nil
+			case "cp":
+				stagedDir = filepath.Dir(args[3])
+				return nil, os.Symlink(outside, args[3])
+			default:
+				t.Fatalf("staged symlink must not reach %s %q", name, args)
+				return nil, nil
+			}
+		})
+		inst := New(runner, nil)
+		inst.AllowAuthorizationPrompt = true
+		inst.verifier = allowVerifier{}
+		err := inst.installDMG(t.Context(), dmgPath, "/Applications/Evil.app", "Evil", "Evil.pkg", nil)
+		if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+			t.Fatalf("error = %v, want symbolic link rejection", err)
+		}
+		if !detached {
+			t.Fatal("expected DMG to be detached")
+		}
+		if _, statErr := os.Stat(stagedDir); !os.IsNotExist(statErr) {
+			t.Fatalf("staged temp dir %q left behind", stagedDir)
+		}
+	})
+}
+
+func TestInstallDMG_DetachRetryAndForceFallback(t *testing.T) {
+	origDelay := dmgDetachRetryDelay
+	dmgDetachRetryDelay = 0
+	t.Cleanup(func() { dmgDetachRetryDelay = origDelay })
+
+	t.Run("busy detach succeeds on retry without force", func(t *testing.T) {
+		dmgPath := filepath.Join(t.TempDir(), "test.dmg")
+		if err := os.WriteFile(dmgPath, []byte("dmg"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mountPoint := "/Volumes/RetryTest"
+		var detachCalls [][]string
+		runner := bundleVersionRunner(func(_ context.Context, name string, args ...string) ([]byte, error) {
+			switch name {
+			case "hdiutil":
+				if args[0] == "attach" {
+					return []byte(mountPoint + "\n"), nil
+				}
+				detachCalls = append(detachCalls, append([]string(nil), args...))
+				if len(detachCalls) == 1 {
+					return nil, fmt.Errorf("hdiutil: detach failed - Resource busy")
+				}
+				return nil, nil
+			case "ls":
+				return []byte("App.pkg\n"), nil
+			case "cp":
+				return nil, nil
+			case "/usr/bin/osascript":
+				return []byte("installed\n"), nil
+			}
+			return nil, nil
+		})
+		inst := New(runner, nil)
+		inst.AllowAuthorizationPrompt = true
+		inst.verifier = allowVerifier{}
+		if err := inst.installDMG(t.Context(), dmgPath, "/Applications/App.app", "App", "", nil); err != nil {
+			t.Fatalf("installDMG() error: %v", err)
+		}
+		if len(detachCalls) != 2 {
+			t.Fatalf("detach calls = %d (%v), want 2", len(detachCalls), detachCalls)
+		}
+		if slices.Contains(detachCalls[1], "-force") {
+			t.Fatalf("unexpected -force on successful retry: %v", detachCalls[1])
+		}
+	})
+
+	t.Run("persistent busy detach falls back to force", func(t *testing.T) {
+		dmgPath := filepath.Join(t.TempDir(), "test.dmg")
+		if err := os.WriteFile(dmgPath, []byte("dmg"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mountPoint := "/Volumes/ForceTest"
+		var detachCalls [][]string
+		runner := bundleVersionRunner(func(_ context.Context, name string, args ...string) ([]byte, error) {
+			switch name {
+			case "hdiutil":
+				if args[0] == "attach" {
+					return []byte(mountPoint + "\n"), nil
+				}
+				detachCalls = append(detachCalls, append([]string(nil), args...))
+				if !slices.Contains(args, "-force") {
+					return nil, fmt.Errorf("hdiutil: detach failed - Resource busy")
+				}
+				return nil, nil
+			case "ls":
+				return []byte("App.pkg\n"), nil
+			case "cp":
+				return nil, nil
+			case "/usr/bin/osascript":
+				return []byte("installed\n"), nil
+			}
+			return nil, nil
+		})
+		inst := New(runner, nil)
+		inst.AllowAuthorizationPrompt = true
+		inst.verifier = allowVerifier{}
+		if err := inst.installDMG(t.Context(), dmgPath, "/Applications/App.app", "App", "", nil); err != nil {
+			t.Fatalf("installDMG() error: %v", err)
+		}
+		if len(detachCalls) != 4 || !slices.Equal(detachCalls[3], []string{"detach", mountPoint, "-force", "-quiet"}) {
+			t.Fatalf("detach calls = %v, want 3 quiet retries then -force", detachCalls)
+		}
+	})
 }

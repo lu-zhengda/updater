@@ -73,6 +73,29 @@ func TestBrewInfoChecker_Check(t *testing.T) {
 	}
 }
 
+func TestBrewInfoChecker_CheckCarriesManualPkgHint(t *testing.T) {
+	jsonResp := `{"casks":[{"token":"datadog-agent","version":"7.86.1-1","url":"https://example.com/datadog-agent-7.86.1-1.arm64.dmg","sha256":"abc123","artifacts":[{"installer":[{"manual":"datadog-agent-7.86.1-1.arm64.pkg"}]}]}]}`
+	runner := &MockCmdRunner{Output: []byte(jsonResp)}
+
+	c := NewBrewInfoChecker(runner)
+	a := &app.App{
+		Name:     "Datadog Agent",
+		Version:  "7.85.0",
+		CaskName: "datadog-agent",
+	}
+
+	result, err := c.Check(context.Background(), a)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !result.HasUpdate {
+		t.Fatal("expected HasUpdate to be true")
+	}
+	if result.InstallerPackage != "datadog-agent-7.86.1-1.arm64.pkg" {
+		t.Errorf("InstallerPackage = %q, want %q", result.InstallerPackage, "datadog-agent-7.86.1-1.arm64.pkg")
+	}
+}
+
 func TestBrewInfoChecker_CheckNoUpdate(t *testing.T) {
 	jsonResp := `{"casks":[{"token":"1password","version":"8.10.50"}]}`
 	runner := &MockCmdRunner{Output: []byte(jsonResp)}
@@ -222,6 +245,73 @@ func TestParseBrewInfo(t *testing.T) {
 			want: brewCaskArtifact{
 				Version:     "150.0",
 				DownloadURL: "https://example.com/chrome.dmg",
+			},
+		},
+		{
+			name: "installer manual pkg hint",
+			data: `{"casks":[{"token":"datadog-agent","version":"7.86.1-1","url":"https://example.com/datadog-agent.dmg","sha256":"deadbeef","artifacts":[{"uninstall":[{"pkgutil":"com.datadoghq.agent"}]},{"installer":[{"manual":"Datadog Agent Installer-7.86.1.pkg"}]}]}]}`,
+			want: brewCaskArtifact{
+				Version:          "7.86.1-1",
+				DownloadURL:      "https://example.com/datadog-agent.dmg",
+				DownloadDigest:   "sha256:deadbeef",
+				InstallerPackage: "Datadog Agent Installer-7.86.1.pkg",
+			},
+		},
+		{
+			name: "installer manual ignores path traversal",
+			data: `{"casks":[{"token":"evil","version":"1.0.0","url":"https://example.com/evil.dmg","artifacts":[{"installer":[{"manual":"../evil.pkg"}]}]}]}`,
+			want: brewCaskArtifact{
+				Version:     "1.0.0",
+				DownloadURL: "https://example.com/evil.dmg",
+			},
+		},
+		{
+			name: "installer manual ignores nested path",
+			data: `{"casks":[{"token":"nested","version":"1.0.0","url":"https://example.com/nested.dmg","artifacts":[{"installer":[{"manual":"sub/Installer.pkg"}]}]}]}`,
+			want: brewCaskArtifact{
+				Version:     "1.0.0",
+				DownloadURL: "https://example.com/nested.dmg",
+			},
+		},
+		{
+			name: "installer manual ignores backslash path",
+			data: `{"casks":[{"token":"winpath","version":"1.0.0","url":"https://example.com/win.dmg","artifacts":[{"installer":[{"manual":"sub\\Installer.pkg"}]}]}]}`,
+			want: brewCaskArtifact{
+				Version:     "1.0.0",
+				DownloadURL: "https://example.com/win.dmg",
+			},
+		},
+		{
+			name: "installer manual ignores double dots in filename",
+			data: `{"casks":[{"token":"dots","version":"1.0.0","url":"https://example.com/dots.dmg","artifacts":[{"installer":[{"manual":"foo..bar.pkg"}]}]}]}`,
+			want: brewCaskArtifact{
+				Version:     "1.0.0",
+				DownloadURL: "https://example.com/dots.dmg",
+			},
+		},
+		{
+			name: "installer manual ignores non-pkg",
+			data: `{"casks":[{"token":"other","version":"1.0.0","url":"https://example.com/other.dmg","artifacts":[{"installer":[{"manual":"Install.app"}]}]}]}`,
+			want: brewCaskArtifact{
+				Version:     "1.0.0",
+				DownloadURL: "https://example.com/other.dmg",
+			},
+		},
+		{
+			name: "installer manual ignores bare extension and hidden pkg",
+			data: `{"casks":[{"token":"hidden","version":"1.0.0","url":"https://example.com/hidden.dmg","artifacts":[{"installer":[{"manual":".pkg"},{"manual":".hidden.pkg"}]}]}]}`,
+			want: brewCaskArtifact{
+				Version:     "1.0.0",
+				DownloadURL: "https://example.com/hidden.dmg",
+			},
+		},
+		{
+			name: "installer script entry skipped before valid manual pkg",
+			data: `{"casks":[{"token":"mixed","version":"1.0.0","url":"https://example.com/mixed.dmg","artifacts":[{"installer":[{"script":{"executable":"setup.sh"}},{"manual":"App Installer.pkg"}]}]}]}`,
+			want: brewCaskArtifact{
+				Version:          "1.0.0",
+				DownloadURL:      "https://example.com/mixed.dmg",
+				InstallerPackage: "App Installer.pkg",
 			},
 		},
 		{

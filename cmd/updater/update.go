@@ -510,7 +510,7 @@ func performUpdate(cmd *cobra.Command, ctx context.Context, r *checker.UpdateRes
 // do not record the manual handoff as a completed installation.
 func tryDirectInstall(ctx context.Context, r *checker.UpdateResult, runner checker.CmdRunner, bm *backup.Manager, inst *installer.Installer) (err error, rolledBack bool) {
 	var wasRunning bool
-	err = inst.Install(ctx, r.DownloadURL, r.App.Path, r.App.Name, r.DownloadDigest, func() {
+	err = inst.InstallWithPackageHint(ctx, r.DownloadURL, r.App.Path, r.App.Name, r.DownloadDigest, r.InstallerPackage, func() {
 		wasRunning = quitAppIfRunning(ctx, r.App, runner)
 	})
 	if err == nil {
