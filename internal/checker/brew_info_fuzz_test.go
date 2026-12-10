@@ -48,5 +48,8 @@ func FuzzParseBrewInfo(f *testing.F) {
 				t.Fatalf("digest %q, want sha256:%s", got.DownloadDigest, sha)
 			}
 		}
+		if got.InstallerPackage != "" && !isSafePkgFilename(got.InstallerPackage) {
+			t.Fatalf("unsafe InstallerPackage %q", got.InstallerPackage)
+		}
 	})
 }

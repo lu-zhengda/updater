@@ -78,9 +78,10 @@ func ListInstalledCLICasks(ctx context.Context, runner CmdRunner) (map[string]st
 
 // brewCaskArtifact is the update-relevant data parsed from brew info output.
 type brewCaskArtifact struct {
-	Version        string
-	DownloadURL    string
-	DownloadDigest string
+	Version          string
+	DownloadURL      string
+	DownloadDigest   string
+	InstallerPackage string
 }
 
 // BrewInfoChecker checks for updates using `brew info --cask --json=v2`.
@@ -124,14 +125,15 @@ func (b *BrewInfoChecker) Check(ctx context.Context, a *app.App) (*UpdateResult,
 
 	currentVersion := caskInstalledVersion(a.Version, a.Build, artifact.Version)
 	return &UpdateResult{
-		App:            a,
-		Source:         "brew-info",
-		CurrentVersion: currentVersion,
-		LatestVersion:  artifact.Version,
-		HasUpdate:      version.IsNewer(currentVersion, artifact.Version),
-		IsMajorUpdate:  version.IsMajorUpgrade(currentVersion, artifact.Version),
-		DownloadURL:    artifact.DownloadURL,
-		DownloadDigest: artifact.DownloadDigest,
+		App:              a,
+		Source:           "brew-info",
+		CurrentVersion:   currentVersion,
+		LatestVersion:    artifact.Version,
+		HasUpdate:        version.IsNewer(currentVersion, artifact.Version),
+		IsMajorUpdate:    version.IsMajorUpgrade(currentVersion, artifact.Version),
+		DownloadURL:      artifact.DownloadURL,
+		DownloadDigest:   artifact.DownloadDigest,
+		InstallerPackage: artifact.InstallerPackage,
 	}, nil
 }
 
@@ -255,11 +257,62 @@ func parseBrewInfo(data []byte) (brewCaskArtifact, error) {
 		return brewCaskArtifact{}, fmt.Errorf("empty version in brew info response")
 	}
 
-	artifact := brewCaskArtifact{Version: v, DownloadURL: cask.URL}
+	artifact := brewCaskArtifact{
+		Version:          v,
+		DownloadURL:      cask.URL,
+		InstallerPackage: extractManualPkgHint(cask.Artifacts),
+	}
 	if cask.Sha256 != "" && cask.Sha256 != "no_check" {
 		artifact.DownloadDigest = "sha256:" + cask.Sha256
 	}
 	return artifact, nil
+}
+
+func extractManualPkgHint(artifacts []map[string]json.RawMessage) string {
+	for _, artifact := range artifacts {
+		raw := artifact["installer"]
+		if raw == nil {
+			continue
+		}
+		var entries []json.RawMessage
+		if err := json.Unmarshal(raw, &entries); err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			var manual struct {
+				Manual string `json:"manual"`
+			}
+			if err := json.Unmarshal(entry, &manual); err != nil {
+				continue
+			}
+			if isSafePkgFilename(manual.Manual) {
+				return manual.Manual
+			}
+		}
+	}
+	return ""
+}
+
+func isSafePkgFilename(name string) bool {
+	if name == "" || strings.TrimSpace(name) != name {
+		return false
+	}
+	if strings.HasPrefix(name, ".") || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	if path.Base(name) != name {
+		return false
+	}
+	ext := path.Ext(name)
+	if !strings.EqualFold(ext, ".pkg") {
+		return false
+	}
+	return strings.TrimSpace(strings.TrimSuffix(name, ext)) != ""
 }
 
 // CaskInfoVersion returns the version brew info --cask --json=v2 reports.

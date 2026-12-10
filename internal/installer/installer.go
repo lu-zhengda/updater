@@ -29,6 +29,8 @@ import (
 
 const maxDownloadSize int64 = 4 << 30 // 4 GiB
 
+var dmgDetachRetryDelay = 200 * time.Millisecond
+
 // ErrPackageAuthorization means the package installer never received permission to run.
 var ErrPackageAuthorization = errors.New("package installation requires administrator authorization")
 
@@ -76,11 +78,17 @@ func New(runner checker.CmdRunner, client *http.Client) *Installer {
 // app at appPath. beforeReplace can quit a running app before replacing its
 // bundle. A macOS package manages its own lifecycle after authorization.
 func (inst *Installer) Install(ctx context.Context, downloadURL, appPath, appName, expectedDigest string, beforeReplace func()) error {
+	return inst.InstallWithPackageHint(ctx, downloadURL, appPath, appName, expectedDigest, "", beforeReplace)
+}
+
+// InstallWithPackageHint downloads the update from downloadURL and installs it,
+// preferring pkgHint when a mounted DMG contains a macOS installer package.
+func (inst *Installer) InstallWithPackageHint(ctx context.Context, downloadURL, appPath, appName, expectedDigest, pkgHint string, beforeReplace func()) error {
 	tmpDir, err := os.MkdirTemp("", "updater-install-*")
 	if err != nil {
 		return fmt.Errorf("failed to create temp dir: %w", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	localPath, err := inst.download(ctx, downloadURL, tmpDir, expectedDigest)
 	if err != nil {
@@ -90,7 +98,7 @@ func (inst *Installer) Install(ctx context.Context, downloadURL, appPath, appNam
 	ext := strings.ToLower(filepath.Ext(localPath))
 	switch ext {
 	case ".dmg":
-		return inst.installDMG(ctx, localPath, appPath, appName, beforeReplace)
+		return inst.installDMG(ctx, localPath, appPath, appName, pkgHint, beforeReplace)
 	case ".zip":
 		return inst.installZIP(ctx, localPath, appPath, appName, beforeReplace)
 	case ".pkg":
@@ -204,8 +212,8 @@ func filenameFromResponse(resp *http.Response, rawURL string) (string, error) {
 	return "download", nil
 }
 
-// installDMG mounts a DMG, copies the .app to the target location, and detaches.
-func (inst *Installer) installDMG(ctx context.Context, dmgPath, appPath, appName string, beforeReplace func()) error {
+// installDMG mounts a DMG, installs the .app or .pkg inside, and detaches.
+func (inst *Installer) installDMG(ctx context.Context, dmgPath, appPath, appName, pkgHint string, beforeReplace func()) error {
 	// Mount DMG silently.
 	output, err := inst.runner.Run(ctx, "hdiutil", "attach", "-nobrowse", "-plist", dmgPath)
 	if err != nil {
@@ -217,17 +225,112 @@ func (inst *Installer) installDMG(ctx context.Context, dmgPath, appPath, appName
 	if mountPoint == "" {
 		return fmt.Errorf("failed to find mount point in hdiutil output")
 	}
-	defer func() {
-		_, _ = inst.runner.Run(ctx, "hdiutil", "detach", mountPoint, "-quiet")
-	}()
+	detached := false
+	detach := func() {
+		if detached {
+			return
+		}
+		detached = true
+		inst.detachDMG(ctx, mountPoint)
+	}
+	defer detach()
 
 	// Find the .app bundle in the mounted volume.
-	appBundle := findAppInVolume(ctx, inst.runner, mountPoint, appName)
-	if appBundle == "" {
-		return fmt.Errorf("no .app bundle found in DMG for %s", appName)
+	entries, err := listVolumeEntries(ctx, inst.runner, mountPoint)
+	if err != nil {
+		return fmt.Errorf("failed to inspect mounted DMG for %s: %w", appName, err)
+	}
+	if appBundle := selectAppInVolume(entries, mountPoint, appName); appBundle != "" {
+		return inst.replaceApp(ctx, appBundle, appPath, beforeReplace)
 	}
 
-	return inst.replaceApp(ctx, appBundle, appPath, beforeReplace)
+	pkgSource, err := selectPkgInVolume(entries, mountPoint, appName, pkgHint)
+	if err != nil {
+		return err
+	}
+	if pkgSource == "" {
+		return fmt.Errorf("no .app bundle or .pkg installer found in DMG for %s", appName)
+	}
+
+	pkgTmpDir, err := os.MkdirTemp("", "updater-dmg-pkg-*")
+	if err != nil {
+		return fmt.Errorf("failed to create temp dir for DMG package: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(pkgTmpDir) }()
+
+	stagedPkg, err := inst.stageDMGPackage(ctx, mountPoint, pkgSource, pkgTmpDir)
+	if err != nil {
+		return err
+	}
+
+	detach()
+	return inst.installPKG(ctx, stagedPkg, appPath)
+}
+
+func (inst *Installer) detachDMG(ctx context.Context, mountPoint string) {
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	detachCtx, cancel := context.WithTimeout(baseCtx, 30*time.Second)
+	defer cancel()
+	for attempt := 0; attempt < 3; attempt++ {
+		if _, err := inst.runner.Run(detachCtx, "hdiutil", "detach", mountPoint, "-quiet"); err == nil {
+			return
+		}
+		if attempt < 2 && dmgDetachRetryDelay > 0 {
+			time.Sleep(dmgDetachRetryDelay)
+		}
+	}
+	_, _ = inst.runner.Run(detachCtx, "hdiutil", "detach", mountPoint, "-force", "-quiet")
+}
+
+func (inst *Installer) stageDMGPackage(ctx context.Context, mountPoint, srcPkg, pkgTmpDir string) (string, error) {
+	if err := ensureContainedPath(mountPoint, srcPkg); err != nil {
+		return "", fmt.Errorf("DMG package path escapes mounted volume: %w", err)
+	}
+	if err := rejectSymlinkOrSpecial(srcPkg); err != nil {
+		return "", err
+	}
+	dstPkg := filepath.Join(pkgTmpDir, filepath.Base(srcPkg))
+	if err := ensureContainedPath(pkgTmpDir, dstPkg); err != nil {
+		return "", fmt.Errorf("staged package path escapes temporary directory: %w", err)
+	}
+	if _, err := inst.runner.Run(ctx, "cp", "-a", "--", srcPkg, dstPkg); err != nil {
+		return "", fmt.Errorf("failed to copy DMG package: %w", err)
+	}
+	if err := rejectSymlinkOrSpecial(dstPkg); err != nil {
+		return "", err
+	}
+	return dstPkg, nil
+}
+
+func rejectSymlinkOrSpecial(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("failed to inspect installer package: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("installer package must not be a symbolic link")
+	}
+	if info.Mode().IsRegular() {
+		return nil
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("installer package is not a regular file or directory")
+	}
+	return filepath.WalkDir(path, func(entryPath string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("installer package directory must not contain symbolic links: %s", filepath.Base(entryPath))
+		}
+		return nil
+	})
 }
 
 // replaceApp swaps the verified staged copy and the installed bundle atomically.
@@ -301,14 +404,31 @@ func extractMountPoint(output string) string {
 // findAppInVolume searches for a .app bundle in the mounted volume.
 // Prefers matching by appName, falls back to first .app found.
 func findAppInVolume(ctx context.Context, runner checker.CmdRunner, mountPoint, appName string) string {
-	output, err := runner.Run(ctx, "ls", mountPoint)
+	entries, err := listVolumeEntries(ctx, runner, mountPoint)
 	if err != nil {
 		return ""
 	}
+	return selectAppInVolume(entries, mountPoint, appName)
+}
 
+func listVolumeEntries(ctx context.Context, runner checker.CmdRunner, mountPoint string) ([]string, error) {
+	output, err := runner.Run(ctx, "ls", mountPoint)
+	if err != nil {
+		return nil, err
+	}
+	var entries []string
+	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+		entry := strings.TrimSpace(line)
+		if entry != "" {
+			entries = append(entries, entry)
+		}
+	}
+	return entries, nil
+}
+
+func selectAppInVolume(entries []string, mountPoint, appName string) string {
 	var firstApp string
-	for _, entry := range strings.Split(strings.TrimSpace(string(output)), "\n") {
-		entry = strings.TrimSpace(entry)
+	for _, entry := range entries {
 		if !strings.HasSuffix(entry, ".app") {
 			continue
 		}
@@ -323,6 +443,132 @@ func findAppInVolume(ctx context.Context, runner checker.CmdRunner, mountPoint, 
 		}
 	}
 	return firstApp
+}
+
+func selectPkgInVolume(entries []string, mountPoint, appName, pkgHint string) (string, error) {
+	var pkgs []string
+	for _, entry := range entries {
+		if isSafePkgFilename(entry) {
+			pkgs = append(pkgs, entry)
+		}
+	}
+	if len(pkgs) == 0 {
+		return "", nil
+	}
+	if isSafePkgFilename(pkgHint) {
+		for _, pkg := range pkgs {
+			if pkg == pkgHint {
+				return filepath.Join(mountPoint, pkg), nil
+			}
+		}
+		var foldMatches []string
+		for _, pkg := range pkgs {
+			if strings.EqualFold(pkg, pkgHint) {
+				foldMatches = append(foldMatches, pkg)
+			}
+		}
+		if len(foldMatches) == 1 {
+			return filepath.Join(mountPoint, foldMatches[0]), nil
+		}
+	}
+	if appName != "" {
+		match, ambiguous := matchPkgByAppName(pkgs, appName)
+		if ambiguous {
+			return "", fmt.Errorf("multiple .pkg installers found in DMG for %s", appName)
+		}
+		if match != "" {
+			return filepath.Join(mountPoint, match), nil
+		}
+	}
+	if len(pkgs) == 1 {
+		return filepath.Join(mountPoint, pkgs[0]), nil
+	}
+	return "", fmt.Errorf("multiple .pkg installers found in DMG for %s", appName)
+}
+
+func matchPkgByAppName(pkgs []string, appName string) (string, bool) {
+	var exact []string
+	for _, pkg := range pkgs {
+		stem := strings.TrimSuffix(pkg, filepath.Ext(pkg))
+		if strings.EqualFold(stem, appName) {
+			exact = append(exact, pkg)
+		}
+	}
+	if len(exact) == 1 {
+		return exact[0], false
+	}
+	if len(exact) > 1 {
+		return "", true
+	}
+	normApp := normalizePackageName(appName)
+	if normApp == "" {
+		return "", false
+	}
+	var prefix []string
+	for _, pkg := range pkgs {
+		stem := strings.TrimSuffix(pkg, filepath.Ext(pkg))
+		if hasNamePrefix(normalizePackageName(stem), normApp) {
+			prefix = append(prefix, pkg)
+		}
+	}
+	if len(prefix) == 1 {
+		return prefix[0], false
+	}
+	if len(prefix) > 1 {
+		return "", true
+	}
+	return "", false
+}
+
+func normalizePackageName(s string) string {
+	s = strings.ToLower(s)
+	var b strings.Builder
+	inSpace := true
+	for _, r := range s {
+		if r == '-' || r == '_' || r == ' ' || r == '\t' {
+			if !inSpace {
+				b.WriteByte(' ')
+				inSpace = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		inSpace = false
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func hasNamePrefix(normStem, normApp string) bool {
+	if normApp == "" || !strings.HasPrefix(normStem, normApp) {
+		return false
+	}
+	if len(normStem) == len(normApp) {
+		return true
+	}
+	next := normStem[len(normApp)]
+	return next == ' ' || next == '.'
+}
+
+func isSafePkgFilename(name string) bool {
+	if name == "" || strings.TrimSpace(name) != name {
+		return false
+	}
+	if strings.HasPrefix(name, ".") || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	if filepath.Base(name) != name {
+		return false
+	}
+	ext := filepath.Ext(name)
+	if !strings.EqualFold(ext, ".pkg") {
+		return false
+	}
+	return strings.TrimSpace(strings.TrimSuffix(name, ext)) != ""
 }
 
 // installZIP extracts a ZIP and copies the .app to the target location.
@@ -386,12 +632,19 @@ func (inst *Installer) installPKG(ctx context.Context, pkgPath, appPath string) 
 	out, err := inst.runner.Run(ctx, "/usr/bin/sudo", "-n", "/usr/sbin/installer", "-pkg", pkgPath, "-target", "/")
 	if err != nil {
 		var exit *exec.ExitError
-		if len(out) == 0 && errors.As(err, &exit) && strings.TrimSpace(string(exit.Stderr)) == "sudo: a password is required" {
+		if len(out) == 0 && errors.As(err, &exit) && isSudoAuthError(string(exit.Stderr)) {
 			return fmt.Errorf("%w; run the update manually", ErrPackageAuthorization)
 		}
 		return &installError{err: fmt.Errorf("failed to install PKG: %w", err), mayHaveModified: true}
 	}
 	return nil
+}
+
+func isSudoAuthError(stderr string) bool {
+	return strings.Contains(stderr, "sudo: a password is required") ||
+		strings.Contains(stderr, "sudo: a terminal is required") ||
+		strings.Contains(stderr, "sudo: no askpass program specified") ||
+		strings.Contains(stderr, "sudo: sorry, you must have a tty")
 }
 
 func secureDownloadClientWith(client *http.Client) *http.Client {

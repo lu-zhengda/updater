@@ -18,18 +18,19 @@ var ErrUpdateScheduled = errors.New("self-update started; Updater will restart w
 
 // UpdateResult holds the outcome of checking a single app for updates.
 type UpdateResult struct {
-	App            *app.App
-	Source         string
-	CurrentVersion string
-	LatestVersion  string
-	DownloadURL    string
-	DownloadDigest string // optional "sha256:<hex>" or "sha512:<base64>"
-	ReleaseNotes   string
-	NativeUpgrade  bool // offers replacing an Intel-only app with an ARM-capable build
-	HasUpdate      bool
-	IsMajorUpdate  bool // true when latest has a higher major version
-	StaleSource    bool // true when the source's latest is older than installed
-	Error          error
+	App              *app.App
+	Source           string
+	CurrentVersion   string
+	LatestVersion    string
+	DownloadURL      string
+	DownloadDigest   string // optional "sha256:<hex>" or "sha512:<base64>"
+	InstallerPackage string // optional bare .pkg filename inside a DMG
+	ReleaseNotes     string
+	NativeUpgrade    bool // offers replacing an Intel-only app with an ARM-capable build
+	HasUpdate        bool
+	IsMajorUpdate    bool // true when latest has a higher major version
+	StaleSource      bool // true when the source's latest is older than installed
+	Error            error
 	// Explicit override provenance is copied from the checked app when present.
 	SourceOverrideActive bool
 	SourceOverrideKind   string
