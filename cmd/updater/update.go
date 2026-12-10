@@ -334,8 +334,7 @@ func executeUpdate(ctx context.Context, r *checker.UpdateResult, runner checker.
 			if ctx.Err() != nil || errors.Is(err, installer.ErrMASUpdateCancelled) {
 				return err, false
 			}
-			_, _ = runner.Run(ctx, "open", "macappstore://showUpdatesPage")
-			return checker.ErrOpenedExternally, false
+			return openAppStoreUpdates(ctx, runner), false
 		}
 		if r.App.MASID != "" {
 			before, beforeErr := r.App.InstalledVersion()
@@ -344,20 +343,17 @@ func executeUpdate(ctx context.Context, r *checker.UpdateResult, runner checker.
 				if ctx.Err() != nil {
 					return err, false
 				}
-				_, _ = runner.Run(ctx, "open", "macappstore://showUpdatesPage")
-				return checker.ErrOpenedExternally, false
+				return openAppStoreUpdates(ctx, runner), false
 			}
 			if beforeErr == nil {
 				if after, afterErr := r.App.InstalledVersion(); afterErr == nil && !versionpkg.IsNewer(before, after) {
-					_, _ = runner.Run(ctx, "open", "macappstore://showUpdatesPage")
-					return checker.ErrOpenedExternally, false
+					return openAppStoreUpdates(ctx, runner), false
 				}
 			}
 			_, _ = fmt.Println(string(output))
 			return nil, false
 		}
-		_, _ = runner.Run(ctx, "open", "macappstore://showUpdatesPage")
-		return checker.ErrOpenedExternally, false
+		return openAppStoreUpdates(ctx, runner), false
 
 	case "formula":
 		if r.App.FormulaName == "" {
@@ -651,6 +647,13 @@ func caskDirectInstall(r *checker.UpdateResult) bool {
 // openForSelfUpdate opens an app so it can self-update via its built-in updater.
 func openForSelfUpdate(ctx context.Context, a *app.App, runner checker.CmdRunner) {
 	_, _ = runner.Run(ctx, "open", "-a", a.Path)
+}
+
+func openAppStoreUpdates(ctx context.Context, runner checker.CmdRunner) error {
+	if _, err := runner.Run(ctx, "open", "macappstore://showUpdatesPage"); err != nil {
+		return fmt.Errorf("failed to open App Store updates page: %w", err)
+	}
+	return checker.ErrOpenedExternally
 }
 
 // describeAction returns a human-readable action string for each update source.

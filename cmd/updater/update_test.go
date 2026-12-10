@@ -973,4 +973,25 @@ func TestExecuteUpdate_MASQuietAppStoreHandoff(t *testing.T) {
 			t.Fatalf("cancelled update should not open App Store: %v", runner.calls)
 		}
 	})
+
+	t.Run("App Store launch failure returns error instead of ErrOpenedExternally", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "Canva.app")
+		writeFakeAppPlist(t, bundle, "com.canva.canvaeditor", "1.128.0")
+		launchErr := errors.New("open failed")
+		runner := &yoloRunner{MultiMockCmdRunner: checker.MultiMockCmdRunner{Responses: map[string]checker.MockResponse{
+			"mas upgrade 897446215":               {Output: []byte("")},
+			"open macappstore://showUpdatesPage":  {Err: launchErr},
+		}}}
+		res := &checker.UpdateResult{
+			App:            &app.App{Name: "Canva", BundleID: "com.canva.canvaeditor", Path: bundle, MASID: "897446215", Source: app.SourceMAS},
+			Source:         "mas",
+			CurrentVersion: "1.128.0",
+			LatestVersion:  "1.129.1",
+			HasUpdate:      true,
+		}
+		err, _ := executeUpdate(context.Background(), res, runner, nil, nil)
+		if !errors.Is(err, launchErr) || errors.Is(err, checker.ErrOpenedExternally) {
+			t.Fatalf("executeUpdate() = %v, want wrapped launch error", err)
+		}
+	})
 }
