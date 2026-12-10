@@ -923,6 +923,42 @@ func TestInstallDMG_PkgSelection(t *testing.T) {
 			appName:    "MyApp",
 			wantErr:    "multiple .pkg installers found in DMG",
 		},
+		{
+			name:       "uninstaller excluded so install pkg is selected",
+			mountPoint: "/Volumes/Tool",
+			ls:         "Install.pkg\nTool Uninstaller.pkg\n",
+			appName:    "Tool",
+			wantPkg:    "Install.pkg",
+		},
+		{
+			name:       "uninstaller excluded leaving multiple installers returns error",
+			mountPoint: "/Volumes/Tool",
+			ls:         "Install.pkg\nHelper.pkg\nTool Uninstaller.pkg\n",
+			appName:    "Tool",
+			wantErr:    "multiple .pkg installers found in DMG",
+		},
+		{
+			name:       "uninstaller as only pkg is rejected",
+			mountPoint: "/Volumes/Tool",
+			ls:         "Tool Uninstaller.pkg\n",
+			appName:    "Tool",
+			wantErr:    "no .app bundle or .pkg installer found in DMG",
+		},
+		{
+			name:       "remove and removal pkgs as only pkgs are rejected",
+			mountPoint: "/Volumes/Tool",
+			ls:         "Remove Tool.pkg\nTool Removal.pkg\n",
+			appName:    "Tool",
+			wantErr:    "no .app bundle or .pkg installer found in DMG",
+		},
+		{
+			name:       "explicit hint still wins over uninstaller filter",
+			mountPoint: "/Volumes/Tool",
+			ls:         "Install.pkg\nTool Uninstaller.pkg\n",
+			appName:    "Tool",
+			pkgHint:    "Tool Uninstaller.pkg",
+			wantPkg:    "Tool Uninstaller.pkg",
+		},
 	}
 
 	for _, tt := range tests {

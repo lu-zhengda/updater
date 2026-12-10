@@ -471,8 +471,17 @@ func selectPkgInVolume(entries []string, mountPoint, appName, pkgHint string) (s
 			return filepath.Join(mountPoint, foldMatches[0]), nil
 		}
 	}
+	var autoPkgs []string
+	for _, pkg := range pkgs {
+		if !isUninstallPkgName(pkg) {
+			autoPkgs = append(autoPkgs, pkg)
+		}
+	}
+	if len(autoPkgs) == 0 {
+		return "", nil
+	}
 	if appName != "" {
-		match, ambiguous := matchPkgByAppName(pkgs, appName)
+		match, ambiguous := matchPkgByAppName(autoPkgs, appName)
 		if ambiguous {
 			return "", fmt.Errorf("multiple .pkg installers found in DMG for %s", appName)
 		}
@@ -480,10 +489,17 @@ func selectPkgInVolume(entries []string, mountPoint, appName, pkgHint string) (s
 			return filepath.Join(mountPoint, match), nil
 		}
 	}
-	if len(pkgs) == 1 {
-		return filepath.Join(mountPoint, pkgs[0]), nil
+	if len(autoPkgs) == 1 {
+		return filepath.Join(mountPoint, autoPkgs[0]), nil
 	}
 	return "", fmt.Errorf("multiple .pkg installers found in DMG for %s", appName)
+}
+
+func isUninstallPkgName(name string) bool {
+	stem := strings.ToLower(strings.TrimSuffix(name, filepath.Ext(name)))
+	return strings.Contains(stem, "uninstall") ||
+		strings.Contains(stem, "remove") ||
+		strings.Contains(stem, "removal")
 }
 
 func matchPkgByAppName(pkgs []string, appName string) (string, bool) {
