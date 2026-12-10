@@ -3,6 +3,7 @@ package installer
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -99,6 +100,9 @@ func TestManualAppStoreUpdate(t *testing.T) {
 				t.Fatalf("UpdateAppStoreApp = %q, %v, prompted=%v", got, err, prompted)
 			case test.wantError != "" && (err == nil || !strings.Contains(err.Error(), test.wantError)):
 				t.Fatalf("UpdateAppStoreApp error = %v, want %q", err, test.wantError)
+			}
+			if test.name == "declined" && !errors.Is(err, ErrMASUpdateCancelled) {
+				t.Fatalf("declined error = %v, want ErrMASUpdateCancelled", err)
 			}
 		})
 	}

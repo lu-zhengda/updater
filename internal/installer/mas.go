@@ -2,6 +2,7 @@ package installer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,6 +16,9 @@ import (
 )
 
 const masRelease = "7.0.0"
+
+// ErrMASUpdateCancelled indicates the user dismissed the App Store authorization prompt.
+var ErrMASUpdateCancelled = errors.New("App Store update cancelled")
 
 type masArtifact struct {
 	arch, packageSHA, binarySHA, binarySize string
@@ -104,7 +108,7 @@ func (inst *Installer) authorizeMASUpdate(ctx context.Context, target *app.App, 
 	case "ok":
 		return nil
 	case "-128", "-60006":
-		return fmt.Errorf("App Store update cancelled")
+		return ErrMASUpdateCancelled
 	default:
 		if detail == "" {
 			detail = result

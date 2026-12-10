@@ -215,15 +215,19 @@ func TestRunUpdateReportsUnavailableAppStore(t *testing.T) {
 	updateCmd.SetContext(context.Background())
 	t.Cleanup(func() { updateCmd.SetOut(nil); updateCmd.SetErr(nil) })
 	flagBundleID, flagAll, flagDryRun = "com.test.store", false, true
-	if err := runUpdate(updateCmd, nil); !errors.Is(err, storeErr) {
-		t.Fatalf("expected the App Store error, got %v and output %q", err, out.String())
+	if err := runUpdate(updateCmd, nil); err != nil {
+		t.Fatalf("expected quiet App Store check without fallback, got %v and output %q", err, out.String())
+	}
+	if out.String() != "Store App is up to date.\n" {
+		t.Fatalf("single check output = %q, want up to date", out.String())
 	}
 	flagBundleID, flagAll = "", true
 	out.Reset()
+	stderr.Reset()
 	if err := runUpdate(updateCmd, nil); err != nil {
 		t.Fatal(err)
 	}
-	if out.String() != "No updates available from apps checked successfully.\n" || !bytes.Contains(stderr.Bytes(), []byte(storeErr.Error())) {
+	if out.String() != "All apps are up to date.\n" || stderr.Len() != 0 {
 		t.Fatalf("batch reported %q and warnings %q", out.String(), stderr.String())
 	}
 }

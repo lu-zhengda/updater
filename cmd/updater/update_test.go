@@ -18,6 +18,7 @@ import (
 	"github.com/lu-zhengda/updater/internal/checker"
 	"github.com/lu-zhengda/updater/internal/config"
 	"github.com/lu-zhengda/updater/internal/history"
+	"github.com/lu-zhengda/updater/internal/installer"
 	"github.com/spf13/cobra"
 )
 
@@ -864,4 +865,112 @@ func TestAutoUpdateSkipsGitHubWithoutDownload(t *testing.T) {
 			t.Errorf("%s with download: skip reason = %q", source, got)
 		}
 	}
+}
+
+func writeFakeAppPlist(t *testing.T, bundlePath, bundleID, ver string) {
+	t.Helper()
+	contents := filepath.Join(bundlePath, "Contents")
+	if err := os.MkdirAll(contents, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plist := fmt.Sprintf(`<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>%s</string><key>CFBundleShortVersionString</key><string>%s</string></dict></plist>`, bundleID, ver)
+	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(plist), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExecuteUpdate_MASQuietAppStoreHandoff(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	t.Run("mas upgrade fails hands off quietly", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "Canva.app")
+		writeFakeAppPlist(t, bundle, "com.canva.canvaeditor", "1.128.0")
+		runner := &yoloRunner{MultiMockCmdRunner: checker.MultiMockCmdRunner{Responses: map[string]checker.MockResponse{
+			"mas upgrade 897446215": {Err: errors.New("exit status 37")},
+		}}}
+		res := &checker.UpdateResult{
+			App:            &app.App{Name: "Canva", BundleID: "com.canva.canvaeditor", Path: bundle, MASID: "897446215", Source: app.SourceMAS},
+			Source:         "mas",
+			CurrentVersion: "1.128.0",
+			LatestVersion:  "1.129.1",
+			HasUpdate:      true,
+		}
+		err, rolledBack := executeUpdate(context.Background(), res, runner, nil, nil)
+		if !errors.Is(err, checker.ErrOpenedExternally) || rolledBack {
+			t.Fatalf("executeUpdate() = %v, rolledBack=%v; want ErrOpenedExternally", err, rolledBack)
+		}
+		wantCalls := []string{"mas upgrade 897446215", "open macappstore://showUpdatesPage"}
+		if !slices.Equal(runner.calls, wantCalls) {
+			t.Fatalf("calls = %v, want %v", runner.calls, wantCalls)
+		}
+	})
+
+	t.Run("mas upgrade exits zero without advancing version hands off quietly", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "Canva.app")
+		writeFakeAppPlist(t, bundle, "com.canva.canvaeditor", "1.128.0")
+		runner := &yoloRunner{MultiMockCmdRunner: checker.MultiMockCmdRunner{Responses: map[string]checker.MockResponse{
+			"mas upgrade 897446215": {Output: []byte("")},
+		}}}
+		res := &checker.UpdateResult{
+			App:            &app.App{Name: "Canva", BundleID: "com.canva.canvaeditor", Path: bundle, MASID: "897446215", Source: app.SourceMAS},
+			Source:         "mas",
+			CurrentVersion: "1.128.0",
+			LatestVersion:  "1.129.1",
+			HasUpdate:      true,
+		}
+		err, rolledBack := executeUpdate(context.Background(), res, runner, nil, nil)
+		if !errors.Is(err, checker.ErrOpenedExternally) || rolledBack {
+			t.Fatalf("executeUpdate() = %v, rolledBack=%v; want ErrOpenedExternally", err, rolledBack)
+		}
+		wantCalls := []string{"mas upgrade 897446215", "open macappstore://showUpdatesPage"}
+		if !slices.Equal(runner.calls, wantCalls) {
+			t.Fatalf("calls = %v, want %v", runner.calls, wantCalls)
+		}
+	})
+
+	t.Run("interactive UpdateAppStoreApp failure hands off quietly", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "Canva.app")
+		writeFakeAppPlist(t, bundle, "com.canva.canvaeditor", "1.128.0")
+		runner := &yoloRunner{MultiMockCmdRunner: checker.MultiMockCmdRunner{Responses: map[string]checker.MockResponse{
+			"/usr/bin/mdls -raw -name kMDItemAppStoreAdamID " + bundle: {Err: errors.New("mdls failed")},
+		}}}
+		inst := installer.New(runner, nil)
+		inst.AllowAuthorizationPrompt = true
+		res := &checker.UpdateResult{
+			App:            &app.App{Name: "Canva", BundleID: "com.canva.canvaeditor", Path: bundle, MASID: "897446215", Source: app.SourceMAS},
+			Source:         "mas",
+			CurrentVersion: "1.128.0",
+			LatestVersion:  "1.129.1",
+			HasUpdate:      true,
+		}
+		err, rolledBack := executeUpdate(context.Background(), res, runner, nil, inst)
+		if !errors.Is(err, checker.ErrOpenedExternally) || rolledBack {
+			t.Fatalf("executeUpdate() = %v, rolledBack=%v; want ErrOpenedExternally", err, rolledBack)
+		}
+		if !slices.Contains(runner.calls, "open macappstore://showUpdatesPage") {
+			t.Fatalf("expected App Store handoff, calls = %v", runner.calls)
+		}
+	})
+
+	t.Run("mas upgrade cancelled context does not open App Store", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		runner := &yoloRunner{MultiMockCmdRunner: checker.MultiMockCmdRunner{Responses: map[string]checker.MockResponse{
+			"mas upgrade 897446215": {Err: context.Canceled},
+		}}}
+		res := &checker.UpdateResult{
+			App:            &app.App{Name: "Canva", BundleID: "com.canva.canvaeditor", MASID: "897446215", Source: app.SourceMAS},
+			Source:         "mas",
+			CurrentVersion: "1.128.0",
+			LatestVersion:  "1.129.1",
+			HasUpdate:      true,
+		}
+		err, _ := executeUpdate(ctx, res, runner, nil, nil)
+		if err == nil || errors.Is(err, checker.ErrOpenedExternally) {
+			t.Fatalf("executeUpdate() = %v, want cancellation error", err)
+		}
+		if slices.Contains(runner.calls, "open macappstore://showUpdatesPage") {
+			t.Fatalf("cancelled update should not open App Store: %v", runner.calls)
+		}
+	})
 }
