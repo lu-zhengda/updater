@@ -3,12 +3,16 @@ package updater
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/lu-zhengda/updater/internal/app"
@@ -1404,5 +1408,113 @@ func TestDiscoverApps(t *testing.T) {
 	}
 	if !foundMacOS {
 		t.Error("macOS system entry not found in discovered apps")
+	}
+}
+
+func TestEnrichApps_PopulatesMASIDFromMDLS(t *testing.T) {
+	apps := []*app.App{
+		{Name: "Canva", BundleID: "com.canva.canvaeditor", Path: "/Applications/Canva.app", Source: app.SourceMAS},
+		{Name: "Missing", BundleID: "com.example.missing", Path: "/Applications/Missing.app", Source: app.SourceMAS},
+		{Name: "Preset", BundleID: "com.example.preset", Path: "/Applications/Preset.app", Source: app.SourceMAS, MASID: "12345"},
+	}
+	runner := &checker.MultiMockCmdRunner{Responses: map[string]checker.MockResponse{
+		"mdls -raw -name kMDItemAppStoreAdamID /Applications/Canva.app":   {Output: []byte("897446215")},
+		"mdls -raw -name kMDItemAppStoreAdamID /Applications/Missing.app": {Output: []byte("(null)")},
+		"brew --caskroom": {Err: exec.ErrNotFound},
+	}}
+
+	enriched, err := EnrichApps(context.Background(), apps, &config.Config{}, runner)
+	if err != nil {
+		t.Fatalf("EnrichApps() error = %v", err)
+	}
+	if enriched[0].MASID != "897446215" {
+		t.Errorf("Canva MASID = %q, want 897446215", enriched[0].MASID)
+	}
+	if enriched[1].MASID != "" {
+		t.Errorf("Missing MASID = %q, want empty", enriched[1].MASID)
+	}
+	if enriched[2].MASID != "12345" {
+		t.Errorf("Preset MASID = %q, want 12345", enriched[2].MASID)
+	}
+}
+
+type syncCountingRunner struct {
+	mu        sync.Mutex
+	counts    map[string]int
+	responses map[string]checker.MockResponse
+}
+
+func (r *syncCountingRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	key := name
+	if len(args) > 0 {
+		key = name + " " + strings.Join(args, " ")
+	}
+	r.mu.Lock()
+	if r.counts == nil {
+		r.counts = make(map[string]int)
+	}
+	r.counts[key]++
+	resp := r.responses[key]
+	r.mu.Unlock()
+	return resp.Output, resp.Err
+}
+
+func TestCheckAll_BatchesMASLookupAndDeduplicatesOutdated(t *testing.T) {
+	var httpHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpHits.Add(1)
+		q := r.URL.Query()
+		if q.Get("entity") != "desktopSoftware" || q.Get("media") != "software" {
+			t.Errorf("unexpected query: %s", r.URL.RawQuery)
+		}
+		_, _ = w.Write([]byte(`{
+			"resultCount": 4,
+			"results": [
+				{"trackId": 897446215, "version": "1.129.1", "minimumOsVersion": "13.0"},
+				{"trackId": 310633997, "version": "26.48.74", "minimumOsVersion": "12.1"},
+				{"trackId": 545519333, "version": "10.160", "minimumOsVersion": "14.0"},
+				{"trackId": 1459712793, "version": "2.6.4", "minimumOsVersion": "14.0"}
+			]
+		}`))
+	}))
+	defer srv.Close()
+
+	runner := &syncCountingRunner{responses: map[string]checker.MockResponse{
+		"mas outdated":            {Err: &exec.ExitError{}},
+		"sw_vers -productVersion": {Output: []byte("15.4")},
+	}}
+	masChecker := checker.NewMASChecker(runner).WithHTTPClient(srv.Client()).WithLookupURL(srv.URL)
+	apps := []*app.App{
+		{Name: "Canva", BundleID: "com.canva.canvaeditor", Version: "1.128.0", Source: app.SourceMAS, MASID: "897446215"},
+		{Name: "WhatsApp", BundleID: "net.whatsapp.WhatsApp", Version: "26.48.74", Source: app.SourceMAS, MASID: "310633997"},
+		{Name: "Prime Video", BundleID: "com.amazon.aiv.AIVApp", Version: "10.160", Source: app.SourceMAS, MASID: "545519333"},
+		{Name: "Calculate84", BundleID: "com.calculate84", Version: "2.6.4", Source: app.SourceMAS, MASID: "1459712793"},
+	}
+
+	results := CheckAll(context.Background(), apps, []checker.Checker{masChecker}, 4)
+	if len(results) != 4 {
+		t.Fatalf("got %d results, want 4", len(results))
+	}
+	if runner.counts["mas outdated"] != 1 {
+		t.Errorf("mas outdated called %d times, want 1", runner.counts["mas outdated"])
+	}
+	if httpHits.Load() != 1 {
+		t.Errorf("lookup HTTP calls = %d, want 1", httpHits.Load())
+	}
+
+	byBundle := make(map[string]*checker.UpdateResult, len(results))
+	for _, r := range results {
+		byBundle[r.App.BundleID] = r
+		if r.Error != nil {
+			t.Errorf("%s unexpected error: %v", r.App.Name, r.Error)
+		}
+	}
+	if !byBundle["com.canva.canvaeditor"].HasUpdate || byBundle["com.canva.canvaeditor"].LatestVersion != "1.129.1" {
+		t.Errorf("Canva = %+v, want update to 1.129.1", byBundle["com.canva.canvaeditor"])
+	}
+	for _, id := range []string{"net.whatsapp.WhatsApp", "com.amazon.aiv.AIVApp", "com.calculate84"} {
+		if byBundle[id].HasUpdate {
+			t.Errorf("%s unexpectedly flagged update: %+v", id, byBundle[id])
+		}
 	}
 }

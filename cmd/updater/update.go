@@ -18,6 +18,7 @@ import (
 	"github.com/lu-zhengda/updater/internal/config"
 	"github.com/lu-zhengda/updater/internal/history"
 	"github.com/lu-zhengda/updater/internal/installer"
+	versionpkg "github.com/lu-zhengda/updater/internal/version"
 	"github.com/spf13/cobra"
 )
 
@@ -327,22 +328,32 @@ func executeUpdate(ctx context.Context, r *checker.UpdateResult, runner checker.
 		if inst != nil && inst.AllowAuthorizationPrompt {
 			installed, err := inst.UpdateAppStoreApp(ctx, r.App, r.LatestVersion)
 			if err == nil {
-				fmt.Printf("  Updated %s to %s\n", r.App.Name, installed)
+				_, _ = fmt.Printf("  Updated %s to %s\n", r.App.Name, installed)
+				return nil, false
 			}
-			return err, false
+			if ctx.Err() != nil || errors.Is(err, installer.ErrMASUpdateCancelled) {
+				return err, false
+			}
+			return openAppStoreUpdates(ctx, runner), false
 		}
 		if r.App.MASID != "" {
+			before, beforeErr := r.App.InstalledVersion()
 			output, err := runner.Run(ctx, "mas", "upgrade", r.App.MASID)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "  mas upgrade failed, opening App Store: %v\n", err)
-				_, _ = runner.Run(ctx, "open", "macappstore://showUpdatesPage")
-				return checker.ErrOpenedExternally, false
+				if ctx.Err() != nil {
+					return err, false
+				}
+				return openAppStoreUpdates(ctx, runner), false
 			}
-			fmt.Println(string(output))
+			if beforeErr == nil {
+				if after, afterErr := r.App.InstalledVersion(); afterErr == nil && !versionpkg.IsNewer(before, after) {
+					return openAppStoreUpdates(ctx, runner), false
+				}
+			}
+			_, _ = fmt.Println(string(output))
 			return nil, false
 		}
-		_, _ = runner.Run(ctx, "open", "macappstore://showUpdatesPage")
-		return checker.ErrOpenedExternally, false
+		return openAppStoreUpdates(ctx, runner), false
 
 	case "formula":
 		if r.App.FormulaName == "" {
@@ -636,6 +647,13 @@ func caskDirectInstall(r *checker.UpdateResult) bool {
 // openForSelfUpdate opens an app so it can self-update via its built-in updater.
 func openForSelfUpdate(ctx context.Context, a *app.App, runner checker.CmdRunner) {
 	_, _ = runner.Run(ctx, "open", "-a", a.Path)
+}
+
+func openAppStoreUpdates(ctx context.Context, runner checker.CmdRunner) error {
+	if _, err := runner.Run(ctx, "open", "macappstore://showUpdatesPage"); err != nil {
+		return fmt.Errorf("failed to open App Store updates page: %w", err)
+	}
+	return checker.ErrOpenedExternally
 }
 
 // describeAction returns a human-readable action string for each update source.

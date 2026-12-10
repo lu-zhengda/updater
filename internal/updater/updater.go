@@ -349,6 +349,13 @@ func EnrichApps(ctx context.Context, apps []*app.App, cfg *config.Config, runner
 func enrichApps(ctx context.Context, apps []*app.App, cfg *config.Config, runner checker.CmdRunner, deferCaskProbes bool) ([]*app.App, error) {
 	// Phase 0: Apply explicit source overrides before legacy mappings or brew heuristics.
 	applyExplicitSourceOverrides(apps, cfg)
+	if runner != nil {
+		for _, a := range apps {
+			if a.Source == app.SourceMAS && a.MASID == "" && a.Path != "" {
+				a.MASID = checker.ReadMASID(ctx, runner, a.Path)
+			}
+		}
+	}
 	cliTokens := make(map[string]bool)
 	for _, a := range apps {
 		if a.IsBrewCLICask() {
@@ -618,7 +625,7 @@ func BuildCheckers(runner checker.CmdRunner, githubToken string) []checker.Check
 		checker.NewSparkleChecker(httpClient),
 		checker.NewVendorChecker(httpClient).WithCask(runner),
 		runChecker{Checker: checker.NewBrewChecker(runner), refresh: refresh},
-		checker.NewMASChecker(runner),
+		checker.NewMASChecker(runner).WithHTTPClient(httpClient),
 		githubChecker,
 		checker.NewSystemChecker(runner),
 		runChecker{Checker: checker.NewBrewFormulaChecker(runner), refresh: refresh},
@@ -747,12 +754,26 @@ func CheckAll(ctx context.Context, apps []*app.App, checkers []checker.Checker, 
 	return CheckAllProgress(ctx, apps, checkers, maxConcurrency, nil)
 }
 
+type batchAppPreparer interface {
+	PrepareApps(apps []*app.App)
+}
+
 // CheckAllProgress is CheckAll with a progress callback: onResult is invoked
 // once per completed app check, from checker goroutines (calls are serialized,
 // but not on the caller's goroutine). onResult may be nil.
 func CheckAllProgress(ctx context.Context, apps []*app.App, checkers []checker.Checker, maxConcurrency int, onResult func(*checker.UpdateResult)) []*checker.UpdateResult {
 	if maxConcurrency <= 0 {
 		maxConcurrency = 10
+	}
+
+	for _, c := range checkers {
+		target := c
+		if scoped, ok := c.(runChecker); ok {
+			target = scoped.Checker
+		}
+		if preparer, ok := target.(batchAppPreparer); ok {
+			preparer.PrepareApps(apps)
+		}
 	}
 
 	var (

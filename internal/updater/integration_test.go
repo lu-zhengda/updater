@@ -217,7 +217,7 @@ func TestAppStoreReceiptKeepsChannel(t *testing.T) {
 	}{
 		{name: "current", wantSource: "mas", wantVersion: "1.0.0"},
 		{name: "update", mas: checker.MockResponse{Output: []byte("123 Example (1.0.0 -> 1.1.0)\n")}, wantSource: "mas", wantVersion: "1.1.0", wantUpdate: true},
-		{name: "unavailable", mas: checker.MockResponse{Err: storeErr}, wantSource: "mas"},
+		{name: "unavailable", mas: checker.MockResponse{Err: storeErr}, wantSource: "mas", wantVersion: "1.0.0"},
 		{name: "explicit switch", mas: checker.MockResponse{Err: storeErr}, override: true, wantSource: "github", wantVersion: "1.2.0", wantUpdate: true, wantRequests: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -257,12 +257,8 @@ func TestAppStoreReceiptKeepsChannel(t *testing.T) {
 				t.Fatalf("expected one result, got %d", len(results))
 			}
 			r := results[0]
-			wantErr := tc.mas.Err
-			if tc.override {
-				wantErr = nil
-			}
 			if r.Source != tc.wantSource || r.LatestVersion != tc.wantVersion || r.HasUpdate != tc.wantUpdate ||
-				!errors.Is(r.Error, wantErr) || r.SourceOverrideActive != tc.override || requests.Load() != tc.wantRequests {
+				r.Error != nil || r.SourceOverrideActive != tc.override || requests.Load() != tc.wantRequests {
 				t.Fatalf("unexpected update route %+v, requests to alternate sources %d", r, requests.Load())
 			}
 		})
