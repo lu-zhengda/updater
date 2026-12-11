@@ -847,7 +847,7 @@ func TestEnrichApps_GenericElectron_GetsCaskViaDisplayName(t *testing.T) {
 }
 
 func TestEnrichApps_Phase4_PrismMismatchRejected(t *testing.T) {
-	const prismCaskJSON = `{"casks":[{"token":"prism","version":"11.2.0","url":"https://example.com/InstallPrism11.dmg","artifacts":[{"uninstall":[{"quit":"com.GraphPad.Prism"}]},{"app":["Prism 11.app"],"target":"/Applications/Prism 11.app"}]}]}`
+	const prismCaskJSON = `{"casks":[{"token":"prism","version":"11.2.0","url":"https://example.com/InstallPrism11.dmg","artifacts":[{"uninstall":[{"quit":"com.GraphPad.Prism"}]},{"app":["Prism 11.app"],"target":"/Applications/Prism 11.app"},{"zap":[{"delete":["/Library/Application Support/GraphPad"],"trash":["~/Library/Caches/com.GraphPad.Prism","~/Library/Preferences/com.GraphPad.Prism.plist"]}]}]}]}`
 
 	t.Run("Phase 4 drops unrelated cask quietly", func(t *testing.T) {
 		cfg := &config.Config{}
@@ -934,6 +934,35 @@ func TestEnrichApps_Phase4_PrismMismatchRejected(t *testing.T) {
 		}
 		if result[0].CaskName != "manager" {
 			t.Errorf("CaskName = %q, want %q", result[0].CaskName, "manager")
+		}
+	})
+
+	t.Run("Phase 4 accepts renamed cask via zap bundle id path", func(t *testing.T) {
+		cfg := &config.Config{}
+		apps := []*app.App{
+			{
+				Name:     "Cursor",
+				BundleID: "com.todesktop.230313mzl4w4u92",
+				Version:  "1.0.0",
+				Source:   app.SourceUnknown,
+				Path:     "/Applications/Cursor.app",
+			},
+		}
+		runner := &checker.MultiMockCmdRunner{
+			Responses: map[string]checker.MockResponse{
+				"brew --caskroom": {Output: []byte("")},
+				"brew info --cask --json=v2 cursor": {
+					Output: []byte(`{"casks":[{"token":"grok-build-app","version":"2.0.0","artifacts":[{"app":["Grok Build.app"],"target":"/Applications/Grok Build.app"},{"binary":["/Applications/Grok Build.app/Contents/Resources/app/bin/code",{"target":"cursor"}],"target":"/opt/homebrew/bin/cursor"},{"zap":[{"trash":["~/.cursor","~/Library/Application Support/Cursor","~/Library/Caches/com.todesktop.230313mzl4w4u92","~/Library/Caches/com.todesktop.230313mzl4w4u92.ShipIt"]}]}]}]}`),
+				},
+			},
+		}
+
+		result, err := EnrichApps(context.Background(), apps, cfg, runner)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if result[0].CaskName != "cursor" {
+			t.Errorf("CaskName = %q, want %q", result[0].CaskName, "cursor")
 		}
 	})
 }

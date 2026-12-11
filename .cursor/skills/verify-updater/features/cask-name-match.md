@@ -1,13 +1,13 @@
 # Cask name-match confirmation
 
-When Updater guesses Homebrew cask tokens from an unmanaged app's filename, display name, or bundle ID, it confirms each candidate against the cask's `brew info --cask --json=v2` metadata before adopting it. A candidate is accepted only if it is an app cask and either its `app` / `.app` `artifact` filename matches the installed bundle or its `uninstall` identifiers (`quit`, `launchctl`, or `pkgutil`) match the app's `CFBundleIdentifier`. Unconfirmed guesses are dropped quietly with no error or false update.
+When Updater guesses Homebrew cask tokens from an unmanaged app's filename, display name, or bundle ID, it confirms each candidate against the cask's `brew info --cask --json=v2` metadata before adopting it. A candidate is accepted only if it is an app cask and either its `app` / `.app` `artifact` filename matches the installed bundle, its `uninstall` identifiers (`quit`, `launchctl`, or `pkgutil`) match the app's `CFBundleIdentifier`, or a `zap` `trash`/`delete` path's final component matches the bundle ID. Unconfirmed guesses are dropped quietly with no error or false update.
 
 ## Sub-features
 
 - `phase4-enrichment-confirmation` validates each guessed token in `EnrichApps` Phase 4 via `checker.AppCaskMatches`, leaving `CaskName` empty when no candidate confirms.
 - `deferred-check-confirmation` validates `PendingCaskTokens` in `BrewInfoChecker.caskInfo` via `caskMatchesApp`, continuing past mismatching candidates to try later ones and returning `checker.ErrNoMatchingCask` (dropped quietly by `CheckAllProgress`) when none match.
 - `artifact-filename-match` compares the installed app's base name (from `Path`, or `Name` when `Path` is empty, case-insensitive, with or without `.app`) against the cask's `artifacts[].app` entries (strings, `{"target": "..."}` objects, and the sibling `target` key) and `artifacts[].artifact` entries whose source or target ends in `.app`.
-- `uninstall-bundle-id-match` compares the installed app's non-empty `BundleID` (case-insensitive) against `artifacts[].uninstall[]` `quit` (string or list), `launchctl` (string or list), and `pkgutil` (string or list, exact match or `<BundleID>.` prefix), preserving legitimate matches even when the `.app` bundle was renamed.
+- `uninstall-and-zap-bundle-id-match` compares the installed app's non-empty `BundleID` (case-insensitive) against `artifacts[].uninstall[]` `quit` (string or list), `launchctl` (string or list), and `pkgutil` (string or list, exact match or `<BundleID>.` prefix), as well as the final path component (base name) of `artifacts[].zap[]` `trash` and `delete` entries (string or list, exact match or `<BundleID>.` prefix, covering `.plist`, `.ShipIt`, `.sfl*`, and `.savedState`). This preserves legitimate matches when the `.app` bundle or upstream product was renamed.
 - `explicit-and-brew-bypass` skips confirmation for apps owned by Homebrew (`InstalledViaBrew: true`), explicit config `CaskMappings`, and `source_overrides`.
 
 ## How to get to it (user POV)

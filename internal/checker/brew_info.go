@@ -472,10 +472,16 @@ func matchesCandidateAppPath(candidate, want string, requireAppExt bool) bool {
 }
 
 func artifactMatchesBundleID(artifact map[string]json.RawMessage, bundleID string) bool {
-	raw := artifact["uninstall"]
-	if !hasJSONValue(raw) {
-		return false
+	if raw := artifact["uninstall"]; hasJSONValue(raw) && uninstallMatchesBundleID(raw, bundleID) {
+		return true
 	}
+	if raw := artifact["zap"]; hasJSONValue(raw) && zapMatchesBundleID(raw, bundleID) {
+		return true
+	}
+	return false
+}
+
+func uninstallMatchesBundleID(raw json.RawMessage, bundleID string) bool {
 	var entries []json.RawMessage
 	if json.Unmarshal(raw, &entries) != nil {
 		return false
@@ -500,6 +506,40 @@ func artifactMatchesBundleID(artifact map[string]json.RawMessage, bundleID strin
 		}
 	}
 	return false
+}
+
+func zapMatchesBundleID(raw json.RawMessage, bundleID string) bool {
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil {
+		return false
+	}
+	for _, entryRaw := range entries {
+		var entry map[string]json.RawMessage
+		if json.Unmarshal(entryRaw, &entry) != nil {
+			continue
+		}
+		for _, key := range []string{"trash", "delete"} {
+			for _, p := range parseStringOrList(entry[key]) {
+				if zapPathMatchesBundleID(p, bundleID) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func zapPathMatchesBundleID(rawPath, bundleID string) bool {
+	rawPath = strings.TrimSpace(rawPath)
+	if rawPath == "" || bundleID == "" {
+		return false
+	}
+	base := path.Base(strings.ReplaceAll(rawPath, `\`, `/`))
+	if base == "." || base == "/" {
+		return false
+	}
+	lower := strings.ToLower(base)
+	return lower == bundleID || strings.HasPrefix(lower, bundleID+".")
 }
 
 func parseStringOrList(raw json.RawMessage) []string {

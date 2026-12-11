@@ -400,9 +400,10 @@ func TestAppCaskMatches(t *testing.T) {
 
 func TestCaskMatchesApp(t *testing.T) {
 	const (
-		prismCask   = `{"casks":[{"token":"prism","version":"11.2.0","artifacts":[{"uninstall":[{"quit":"com.GraphPad.Prism"}]},{"app":["Prism 11.app"],"target":"/Applications/Prism 11.app"}]}]}`
+		prismCask   = `{"casks":[{"token":"prism","version":"11.2.0","artifacts":[{"uninstall":[{"quit":"com.GraphPad.Prism"}]},{"app":["Prism 11.app"],"target":"/Applications/Prism 11.app"},{"zap":[{"delete":["/Library/Application Support/GraphPad","/Library/GraphPad"],"trash":["~/Library/Caches/com.GraphPad.Prism","~/Library/Preferences/com.GraphPad.Prism.plist","~/Library/Saved Application State/com.GraphPad.Prism.savedState"]}]}]}]}`
 		vscodeCask  = `{"casks":[{"token":"visual-studio-code","version":"1.99.0","artifacts":[{"uninstall":[{"launchctl":"com.microsoft.VSCode.ShipIt","quit":"com.microsoft.VSCode"}]},{"app":["Visual Studio Code.app"],"target":"/Applications/Visual Studio Code.app"}]}]}`
 		thoriumCask = `{"casks":[{"token":"alex313031-thorium","version":"130.0","artifacts":[{"app":["Thorium.app",{"target":"Thorium Browser.app"}],"target":"/Applications/Thorium Browser.app"}]}]}`
+		cursorCask  = `{"casks":[{"token":"grok-build-app","version":"2.0.0","artifacts":[{"app":["Grok Build.app"],"target":"/Applications/Grok Build.app"},{"binary":["/Applications/Grok Build.app/Contents/Resources/app/bin/code",{"target":"cursor"}],"target":"/opt/homebrew/bin/cursor"},{"zap":[{"trash":["~/.cursor","~/Library/Application Support/Cursor","~/Library/Caches/com.todesktop.230313mzl4w4u92","~/Library/Caches/com.todesktop.230313mzl4w4u92.ShipIt","~/Library/HTTPStorages/com.todesktop.230313mzl4w4u92","~/Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/com.todesktop.230313mzl4w4u92.sfl*"]}]}]}]}`
 	)
 
 	tests := []struct {
@@ -638,8 +639,78 @@ func TestCaskMatchesApp(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "renamed product Cursor matches renamed cask Grok Build via zap trash bundle id",
+			data: cursorCask,
+			app: &app.App{
+				Name:     "Cursor",
+				BundleID: "com.todesktop.230313mzl4w4u92",
+				Path:     "/Applications/Cursor.app",
+			},
+			want: true,
+		},
+		{
+			name: "zap trash single string matches bundle id with dot suffix case-insensitively",
+			data: `{"casks":[{"token":"example","artifacts":[{"app":["Other.app"]},{"zap":[{"trash":"~/Library/Preferences/COM.EXAMPLE.APP.plist"}]}]}]}`,
+			app: &app.App{
+				Name:     "Renamed",
+				BundleID: "com.example.app",
+				Path:     "/Applications/Renamed.app",
+			},
+			want: true,
+		},
+		{
+			name: "zap delete single string matches exact bundle id base name",
+			data: `{"casks":[{"token":"example","artifacts":[{"app":["Other.app"]},{"zap":[{"delete":"/Library/Caches/com.example.app"}]}]}]}`,
+			app: &app.App{
+				Name:     "Renamed",
+				BundleID: "com.example.app",
+				Path:     "/Applications/Renamed.app",
+			},
+			want: true,
+		},
+		{
+			name: "zap delete list matches savedState suffix",
+			data: `{"casks":[{"token":"example","artifacts":[{"app":["Other.app"]},{"zap":[{"delete":["/Library/Application Support/Other","~/Library/Saved Application State/com.example.app.savedState"]}]}]}]}`,
+			app: &app.App{
+				Name:     "Renamed",
+				BundleID: "com.example.app",
+				Path:     "/Applications/Renamed.app",
+			},
+			want: true,
+		},
+		{
+			name: "zap trash suffix without dot boundary does not match",
+			data: `{"casks":[{"token":"example","artifacts":[{"app":["Other.app"]},{"zap":[{"trash":["~/Library/Caches/com.todesktop.230313mzl4w4u92x"]}]}]}]}`,
+			app: &app.App{
+				Name:     "Cursor",
+				BundleID: "com.todesktop.230313mzl4w4u92",
+				Path:     "/Applications/Cursor.app",
+			},
+			want: false,
+		},
+		{
+			name: "zap trash bundle id only in parent directory component does not match",
+			data: `{"casks":[{"token":"example","artifacts":[{"app":["Other.app"]},{"zap":[{"trash":["~/Library/Caches/com.todesktop.230313mzl4w4u92/Cache.db","~/Library/Application Support/com.todesktop.230313mzl4w4u92/settings.json"]}]}]}]}`,
+			app: &app.App{
+				Name:     "Cursor",
+				BundleID: "com.todesktop.230313mzl4w4u92",
+				Path:     "/Applications/Cursor.app",
+			},
+			want: false,
+		},
+		{
+			name: "zap rmdir is not treated as trash or delete",
+			data: `{"casks":[{"token":"example","artifacts":[{"app":["Other.app"]},{"zap":[{"rmdir":"~/Library/Caches/com.todesktop.230313mzl4w4u92"}]}]}]}`,
+			app: &app.App{
+				Name:     "Cursor",
+				BundleID: "com.todesktop.230313mzl4w4u92",
+				Path:     "/Applications/Cursor.app",
+			},
+			want: false,
+		},
+		{
 			name: "odd and malformed artifacts do not panic",
-			data: `{"casks":[{"token":"weird","artifacts":[{"app":null,"target":"/Applications/Prism.app"},{"app":123},{"app":[null,42,{"target":99},{"other":"Prism.app"},["nested"]]},{"artifact":"not-an-array"},{"artifact":[null,{"target":false}]},{"uninstall":"not-a-list"},{"uninstall":[null,123,{"quit":456,"launchctl":{"bad":true},"pkgutil":[null,789]}]}]}]}`,
+			data: `{"casks":[{"token":"weird","artifacts":[{"app":null,"target":"/Applications/Prism.app"},{"app":123},{"app":[null,42,{"target":99},{"other":"Prism.app"},["nested"]]},{"artifact":"not-an-array"},{"artifact":[null,{"target":false}]},{"uninstall":"not-a-list"},{"uninstall":[null,123,{"quit":456,"launchctl":{"bad":true},"pkgutil":[null,789]}]},{"zap":"not-a-list"},{"zap":[null,123,{"trash":456,"delete":{"bad":true}},{"trash":[null,789,"/","."]}]}]}]}`,
 			app: &app.App{
 				Name:     "Prism",
 				BundleID: "dev.prism.manager",
