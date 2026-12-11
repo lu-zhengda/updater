@@ -498,7 +498,7 @@ func enrichApps(ctx context.Context, apps []*app.App, cfg *config.Config, runner
 				defer func() { <-sem }()
 				found := ""
 				for _, cand := range item.candidates {
-					if checker.AppCaskExists(ctx, runner, cand) {
+					if checker.AppCaskMatches(ctx, runner, cand, item.app) {
 						found = cand
 						break
 					}

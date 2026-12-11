@@ -148,7 +148,7 @@ func (b *BrewInfoChecker) caskInfo(ctx context.Context, a *app.App) (string, []b
 				return "", nil, err
 			}
 			data, err := b.runner.Run(ctx, "brew", "info", "--cask", "--json=v2", candidate)
-			if err == nil && isAppCask(data) {
+			if err == nil && caskMatchesApp(data, a) {
 				return candidate, data, nil
 			}
 		}
@@ -326,16 +326,205 @@ func CaskInfoVersion(data []byte) (string, error) {
 	return artifact.Version, nil
 }
 
-// AppCaskExists checks whether Homebrew has a cask suitable for app enrichment.
-func AppCaskExists(ctx context.Context, runner CmdRunner, name string) bool {
+// AppCaskMatches reports whether Homebrew has an app cask whose artifacts or
+// uninstall identifiers confirm it matches the installed app.
+func AppCaskMatches(ctx context.Context, runner CmdRunner, name string, a *app.App) bool {
 	output, err := runner.Run(ctx, "brew", "info", "--cask", "--json=v2", name)
 	if err != nil {
 		return false
 	}
-	return isAppCask(output)
+	return caskMatchesApp(output, a)
 }
 
-func isAppCask(output []byte) bool {
+func caskMatchesApp(output []byte, a *app.App) bool {
+	if a == nil {
+		return false
+	}
 	var info brewInfoResponse
-	return json.Unmarshal(output, &info) == nil && len(info.Casks) > 0 && !info.Casks[0].cliOnly()
+	if json.Unmarshal(output, &info) != nil || len(info.Casks) == 0 || info.Casks[0].cliOnly() {
+		return false
+	}
+	if a.InstalledViaBrew {
+		return true
+	}
+	return info.Casks[0].matchesApp(a)
+}
+
+func (c brewInfoCask) matchesApp(a *app.App) bool {
+	appName := installedAppName(a)
+	bundleID := strings.ToLower(strings.TrimSpace(a.BundleID))
+	for _, artifact := range c.Artifacts {
+		if appName != "" && artifactMatchesAppName(artifact, appName) {
+			return true
+		}
+		if bundleID != "" && artifactMatchesBundleID(artifact, bundleID) {
+			return true
+		}
+	}
+	return false
+}
+
+func installedAppName(a *app.App) string {
+	if a == nil {
+		return ""
+	}
+	if p := strings.TrimSpace(a.Path); p != "" {
+		return normalizeAppBaseName(p)
+	}
+	if n := strings.TrimSpace(a.Name); n != "" {
+		return stripAppSuffix(n)
+	}
+	return ""
+}
+
+func normalizeAppBaseName(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	base := path.Base(strings.ReplaceAll(raw, `\`, `/`))
+	if base == "." || base == "/" {
+		return ""
+	}
+	return stripAppSuffix(base)
+}
+
+func stripAppSuffix(name string) string {
+	name = strings.TrimSpace(name)
+	if len(name) >= 4 && strings.EqualFold(name[len(name)-4:], ".app") {
+		name = name[:len(name)-4]
+	}
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
+func hasAppExt(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	base := path.Base(strings.ReplaceAll(raw, `\`, `/`))
+	if base == "." || base == "/" {
+		return false
+	}
+	return strings.EqualFold(path.Ext(base), ".app") && len(base) > len(".app")
+}
+
+func hasJSONValue(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return trimmed != "" && trimmed != "null"
+}
+
+func artifactMatchesAppName(artifact map[string]json.RawMessage, want string) bool {
+	if raw := artifact["app"]; hasJSONValue(raw) {
+		if matchAppArtifactEntries(raw, artifact["target"], want, false) {
+			return true
+		}
+	}
+	if raw := artifact["artifact"]; hasJSONValue(raw) {
+		if matchAppArtifactEntries(raw, artifact["target"], want, true) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchAppArtifactEntries(raw, siblingTarget json.RawMessage, want string, requireAppExt bool) bool {
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) == nil {
+		for _, entry := range entries {
+			var s string
+			if json.Unmarshal(entry, &s) == nil {
+				if matchesCandidateAppPath(s, want, requireAppExt) {
+					return true
+				}
+				continue
+			}
+			var targetObj struct {
+				Target string `json:"target"`
+			}
+			if json.Unmarshal(entry, &targetObj) == nil && targetObj.Target != "" {
+				if matchesCandidateAppPath(targetObj.Target, want, requireAppExt) {
+					return true
+				}
+			}
+		}
+	} else {
+		var s string
+		if json.Unmarshal(raw, &s) == nil && matchesCandidateAppPath(s, want, requireAppExt) {
+			return true
+		}
+	}
+	if hasJSONValue(siblingTarget) {
+		var target string
+		if json.Unmarshal(siblingTarget, &target) == nil && matchesCandidateAppPath(target, want, requireAppExt) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesCandidateAppPath(candidate, want string, requireAppExt bool) bool {
+	if requireAppExt && !hasAppExt(candidate) {
+		return false
+	}
+	got := normalizeAppBaseName(candidate)
+	return got != "" && got == want
+}
+
+func artifactMatchesBundleID(artifact map[string]json.RawMessage, bundleID string) bool {
+	raw := artifact["uninstall"]
+	if !hasJSONValue(raw) {
+		return false
+	}
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil {
+		return false
+	}
+	for _, entryRaw := range entries {
+		var entry map[string]json.RawMessage
+		if json.Unmarshal(entryRaw, &entry) != nil {
+			continue
+		}
+		for _, key := range []string{"quit", "launchctl"} {
+			for _, id := range parseStringOrList(entry[key]) {
+				if strings.EqualFold(id, bundleID) {
+					return true
+				}
+			}
+		}
+		for _, id := range parseStringOrList(entry["pkgutil"]) {
+			lower := strings.ToLower(id)
+			if lower == bundleID || strings.HasPrefix(lower, bundleID+".") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func parseStringOrList(raw json.RawMessage) []string {
+	if !hasJSONValue(raw) {
+		return nil
+	}
+	var single string
+	if json.Unmarshal(raw, &single) == nil {
+		if s := strings.TrimSpace(single); s != "" {
+			return []string{s}
+		}
+		return nil
+	}
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &list) != nil {
+		return nil
+	}
+	var out []string
+	for _, elem := range list {
+		var s string
+		if json.Unmarshal(elem, &s) == nil {
+			if s = strings.TrimSpace(s); s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
 }

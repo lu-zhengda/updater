@@ -2,6 +2,7 @@ package checker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -355,25 +356,376 @@ func TestParseBrewInfo(t *testing.T) {
 	}
 }
 
-func TestAppCaskExists(t *testing.T) {
-	t.Run("cask exists", func(t *testing.T) {
-		runner := &MockCmdRunner{Output: []byte(`{"casks":[{"token":"firefox"}]}`)}
-		if !AppCaskExists(context.Background(), runner, "firefox") {
-			t.Error("expected AppCaskExists to return true")
+func TestAppCaskMatches(t *testing.T) {
+	firefox := &app.App{
+		Name:     "Firefox",
+		BundleID: "org.mozilla.firefox",
+		Path:     "/Applications/Firefox.app",
+	}
+
+	t.Run("matching app cask", func(t *testing.T) {
+		runner := &MockCmdRunner{Output: []byte(`{"casks":[{"token":"firefox","artifacts":[{"app":["Firefox.app"],"target":"/Applications/Firefox.app"}]}]}`)}
+		if !AppCaskMatches(context.Background(), runner, "firefox", firefox) {
+			t.Error("expected AppCaskMatches to return true")
 		}
 	})
 
 	t.Run("cask does not exist", func(t *testing.T) {
 		runner := &MockCmdRunner{Err: fmt.Errorf("exit status 1")}
-		if AppCaskExists(context.Background(), runner, "nonexistent") {
-			t.Error("expected AppCaskExists to return false")
+		if AppCaskMatches(context.Background(), runner, "nonexistent", firefox) {
+			t.Error("expected AppCaskMatches to return false")
 		}
 	})
 
 	t.Run("CLI cask returned for an alias", func(t *testing.T) {
-		runner := &MockCmdRunner{Output: []byte(`{"casks":[{"token":"tool","artifacts":[{"binary":["bin/tool"]}]}]}`)}
-		if AppCaskExists(context.Background(), runner, "old-tool") {
-			t.Error("expected AppCaskExists to reject a CLI cask")
+		runner := &MockCmdRunner{Output: []byte(`{"casks":[{"token":"tool","artifacts":[{"uninstall":[{"quit":"org.mozilla.firefox"}]},{"binary":["bin/tool"]}]}]}`)}
+		if AppCaskMatches(context.Background(), runner, "old-tool", firefox) {
+			t.Error("expected AppCaskMatches to reject a CLI cask")
+		}
+	})
+
+	t.Run("unrelated app cask rejected", func(t *testing.T) {
+		prism := &app.App{
+			Name:     "Prism",
+			BundleID: "dev.prism.manager",
+			Version:  "1.3.3",
+			Path:     "/Applications/Prism.app",
+		}
+		runner := &MockCmdRunner{Output: []byte(`{"casks":[{"token":"prism","version":"11.2.0","artifacts":[{"uninstall":[{"quit":"com.GraphPad.Prism"}]},{"app":["Prism 11.app"],"target":"/Applications/Prism 11.app"}]}]}`)}
+		if AppCaskMatches(context.Background(), runner, "prism", prism) {
+			t.Error("expected AppCaskMatches to reject unrelated Prism cask")
+		}
+	})
+}
+
+func TestCaskMatchesApp(t *testing.T) {
+	const (
+		prismCask   = `{"casks":[{"token":"prism","version":"11.2.0","artifacts":[{"uninstall":[{"quit":"com.GraphPad.Prism"}]},{"app":["Prism 11.app"],"target":"/Applications/Prism 11.app"}]}]}`
+		vscodeCask  = `{"casks":[{"token":"visual-studio-code","version":"1.99.0","artifacts":[{"uninstall":[{"launchctl":"com.microsoft.VSCode.ShipIt","quit":"com.microsoft.VSCode"}]},{"app":["Visual Studio Code.app"],"target":"/Applications/Visual Studio Code.app"}]}]}`
+		thoriumCask = `{"casks":[{"token":"alex313031-thorium","version":"130.0","artifacts":[{"app":["Thorium.app",{"target":"Thorium Browser.app"}],"target":"/Applications/Thorium Browser.app"}]}]}`
+	)
+
+	tests := []struct {
+		name string
+		data string
+		app  *app.App
+		want bool
+	}{
+		{
+			name: "Prism false positive rejected",
+			data: prismCask,
+			app: &app.App{
+				Name:     "Prism",
+				BundleID: "dev.prism.manager",
+				Version:  "1.3.3",
+				Path:     "/Applications/Prism.app",
+			},
+			want: false,
+		},
+		{
+			name: "GraphPad Prism matches by app filename and bundle id",
+			data: prismCask,
+			app: &app.App{
+				Name:     "Prism 11",
+				BundleID: "com.GraphPad.Prism",
+				Path:     "/Applications/Prism 11.app",
+			},
+			want: true,
+		},
+		{
+			name: "Visual Studio Code matches by app filename",
+			data: vscodeCask,
+			app: &app.App{
+				Name:     "Code",
+				BundleID: "com.other.unrelated",
+				Path:     "/Applications/Visual Studio Code.app",
+			},
+			want: true,
+		},
+		{
+			name: "app filename match is case-insensitive",
+			data: vscodeCask,
+			app: &app.App{
+				Name: "Code",
+				Path: "/Applications/visual studio code.APP",
+			},
+			want: true,
+		},
+		{
+			name: "app path without .app extension still matches",
+			data: vscodeCask,
+			app: &app.App{
+				Name: "Code",
+				Path: "/Applications/Visual Studio Code",
+			},
+			want: true,
+		},
+		{
+			name: "empty path falls back to Name plus .app",
+			data: vscodeCask,
+			app: &app.App{
+				Name: "Visual Studio Code",
+			},
+			want: true,
+		},
+		{
+			name: "nested app artifact path uses base name",
+			data: `{"casks":[{"token":"wezterm","artifacts":[{"app":["WezTerm-macos-20240203/WezTerm.app"],"target":"/Applications/WezTerm.app"}]}]}`,
+			app: &app.App{
+				Name: "WezTerm",
+				Path: "/Applications/WezTerm.app",
+			},
+			want: true,
+		},
+		{
+			name: "app artifact target object matches target name",
+			data: thoriumCask,
+			app: &app.App{
+				Name: "Thorium Browser",
+				Path: "/Applications/Thorium Browser.app",
+			},
+			want: true,
+		},
+		{
+			name: "app artifact target object also matches source name",
+			data: thoriumCask,
+			app: &app.App{
+				Name: "Thorium",
+				Path: "/Applications/Thorium.app",
+			},
+			want: true,
+		},
+		{
+			name: "app artifact sibling target matches when list only has source",
+			data: `{"casks":[{"token":"example","artifacts":[{"app":["Source.app"],"target":"/Applications/Renamed Target.app"}]}]}`,
+			app: &app.App{
+				Name: "Renamed Target",
+				Path: "/Applications/Renamed Target.app",
+			},
+			want: true,
+		},
+		{
+			name: "artifact-type entry ending in .app matches source",
+			data: `{"casks":[{"token":"isabelle","artifacts":[{"artifact":["Isabelle2025-2.app",{"target":"/Applications/Isabelle.app"}],"target":"/Applications/Isabelle.app"}]}]}`,
+			app: &app.App{
+				Name: "Isabelle2025-2",
+				Path: "/Applications/Isabelle2025-2.app",
+			},
+			want: true,
+		},
+		{
+			name: "artifact-type entry ending in .app matches target",
+			data: `{"casks":[{"token":"isabelle","artifacts":[{"artifact":["Isabelle2025-2.app",{"target":"/Applications/Isabelle.app"}],"target":"/Applications/Isabelle.app"}]}]}`,
+			app: &app.App{
+				Name: "Isabelle",
+				Path: "/Applications/Isabelle.app",
+			},
+			want: true,
+		},
+		{
+			name: "artifact-type entry not ending in .app is rejected",
+			data: `{"casks":[{"token":"prism","artifacts":[{"artifact":["Prism.qlgenerator",{"target":"/Library/QuickLook/Prism.qlgenerator"}],"target":"/Library/QuickLook/Prism.qlgenerator"}]}]}`,
+			app: &app.App{
+				Name: "Prism",
+				Path: "/Applications/Prism.app",
+			},
+			want: false,
+		},
+		{
+			name: "renamed app matches by uninstall quit string",
+			data: vscodeCask,
+			app: &app.App{
+				Name:     "My Editor",
+				BundleID: "com.microsoft.vscode",
+				Path:     "/Applications/My Editor.app",
+			},
+			want: true,
+		},
+		{
+			name: "renamed app matches by uninstall quit list",
+			data: `{"casks":[{"token":"example","artifacts":[{"uninstall":[{"quit":["com.example.helper","com.Example.App"]}]},{"app":["Original.app"]}]}]}`,
+			app: &app.App{
+				Name:     "Renamed",
+				BundleID: "com.example.app",
+				Path:     "/Applications/Renamed.app",
+			},
+			want: true,
+		},
+		{
+			name: "renamed app matches by uninstall launchctl string",
+			data: vscodeCask,
+			app: &app.App{
+				Name:     "ShipIt",
+				BundleID: "COM.MICROSOFT.VSCODE.SHIPIT",
+				Path:     "/Applications/Other.app",
+			},
+			want: true,
+		},
+		{
+			name: "renamed app matches by uninstall launchctl list",
+			data: `{"casks":[{"token":"example","artifacts":[{"uninstall":[{"launchctl":["com.example.agent","com.example.app"]}]},{"app":["Original.app"]}]}]}`,
+			app: &app.App{
+				Name:     "Renamed",
+				BundleID: "com.example.app",
+				Path:     "/Applications/Renamed.app",
+			},
+			want: true,
+		},
+		{
+			name: "renamed app matches by uninstall pkgutil exact",
+			data: `{"casks":[{"token":"example","artifacts":[{"uninstall":[{"pkgutil":"com.example.app"}]},{"pkg":["Example.pkg"]}]}]}`,
+			app: &app.App{
+				Name:     "Renamed",
+				BundleID: "com.example.app",
+				Path:     "/Applications/Renamed.app",
+			},
+			want: true,
+		},
+		{
+			name: "renamed app matches by uninstall pkgutil dot prefix",
+			data: `{"casks":[{"token":"example","artifacts":[{"uninstall":[{"pkgutil":["com.other.pkg","com.Example.App.pkg"]}]},{"pkg":["Example.pkg"]}]}]}`,
+			app: &app.App{
+				Name:     "Renamed",
+				BundleID: "com.example.app",
+				Path:     "/Applications/Renamed.app",
+			},
+			want: true,
+		},
+		{
+			name: "pkgutil prefix requires dot boundary",
+			data: `{"casks":[{"token":"example","artifacts":[{"uninstall":[{"pkgutil":"com.example.app2"}]},{"pkg":["Example.pkg"]}]}]}`,
+			app: &app.App{
+				Name:     "Renamed",
+				BundleID: "com.example.app",
+				Path:     "/Applications/Renamed.app",
+			},
+			want: false,
+		},
+		{
+			name: "empty bundle id does not match empty uninstall strings",
+			data: `{"casks":[{"token":"example","artifacts":[{"uninstall":[{"quit":"","pkgutil":""}]},{"app":["Other.app"]}]}]}`,
+			app: &app.App{
+				Name: "Mine",
+				Path: "/Applications/Mine.app",
+			},
+			want: false,
+		},
+		{
+			name: "brew-installed app skips confirmation",
+			data: prismCask,
+			app: &app.App{
+				Name:             "Prism",
+				BundleID:         "dev.prism.manager",
+				Path:             "/Applications/Prism.app",
+				InstalledViaBrew: true,
+			},
+			want: true,
+		},
+		{
+			name: "brew-installed app still rejects CLI-only cask",
+			data: `{"casks":[{"token":"tool","artifacts":[{"binary":["bin/tool"]}]}]}`,
+			app: &app.App{
+				Name:             "Tool",
+				Path:             "/Applications/Tool.app",
+				InstalledViaBrew: true,
+			},
+			want: false,
+		},
+		{
+			name: "nil app returns false",
+			data: vscodeCask,
+			app:  nil,
+			want: false,
+		},
+		{
+			name: "odd and malformed artifacts do not panic",
+			data: `{"casks":[{"token":"weird","artifacts":[{"app":null,"target":"/Applications/Prism.app"},{"app":123},{"app":[null,42,{"target":99},{"other":"Prism.app"},["nested"]]},{"artifact":"not-an-array"},{"artifact":[null,{"target":false}]},{"uninstall":"not-a-list"},{"uninstall":[null,123,{"quit":456,"launchctl":{"bad":true},"pkgutil":[null,789]}]}]}]}`,
+			app: &app.App{
+				Name:     "Prism",
+				BundleID: "dev.prism.manager",
+				Path:     "/Applications/Prism.app",
+			},
+			want: false,
+		},
+		{
+			name: "malformed JSON returns false",
+			data: `not json`,
+			app: &app.App{
+				Name: "Prism",
+				Path: "/Applications/Prism.app",
+			},
+			want: false,
+		},
+		{
+			name: "cask with no artifacts rejected for non-brew app",
+			data: `{"casks":[{"token":"prism","version":"11.2.0"}]}`,
+			app: &app.App{
+				Name:     "Prism",
+				BundleID: "dev.prism.manager",
+				Path:     "/Applications/Prism.app",
+			},
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := caskMatchesApp([]byte(tt.data), tt.app); got != tt.want {
+				t.Errorf("caskMatchesApp() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestBrewInfoChecker_PendingCaskTokens(t *testing.T) {
+	t.Run("Prism false positive returns ErrNoMatchingCask", func(t *testing.T) {
+		runner := &MultiMockCmdRunner{
+			Responses: map[string]MockResponse{
+				"brew info --cask --json=v2 prism": {
+					Output: []byte(`{"casks":[{"token":"prism","version":"11.2.0","url":"https://example.com/prism11.dmg","artifacts":[{"uninstall":[{"quit":"com.GraphPad.Prism"}]},{"app":["Prism 11.app"],"target":"/Applications/Prism 11.app"}]}]}`),
+				},
+				"brew info --cask --json=v2 manager": {
+					Err: fmt.Errorf("exit status 1"),
+				},
+			},
+		}
+		a := &app.App{
+			Name:              "Prism",
+			BundleID:          "dev.prism.manager",
+			Version:           "1.3.3",
+			Path:              "/Applications/Prism.app",
+			PendingCaskTokens: []string{"prism", "manager"},
+		}
+		_, err := NewBrewInfoChecker(runner).Check(context.Background(), a)
+		if !errors.Is(err, ErrNoMatchingCask) {
+			t.Fatalf("Check() error = %v, want ErrNoMatchingCask", err)
+		}
+	})
+
+	t.Run("skips mismatching first candidate and uses later matching candidate", func(t *testing.T) {
+		runner := &MultiMockCmdRunner{
+			Responses: map[string]MockResponse{
+				"brew info --cask --json=v2 prism": {
+					Output: []byte(`{"casks":[{"token":"prism","version":"11.2.0","url":"https://example.com/prism11.dmg","artifacts":[{"uninstall":[{"quit":"com.GraphPad.Prism"}]},{"app":["Prism 11.app"],"target":"/Applications/Prism 11.app"}]}]}`),
+				},
+				"brew info --cask --json=v2 prism-manager": {
+					Output: []byte(`{"casks":[{"token":"prism-manager","version":"1.4.0","url":"https://example.com/prism-manager.dmg","artifacts":[{"uninstall":[{"quit":"dev.prism.manager"}]},{"app":["Prism.app"],"target":"/Applications/Prism.app"}]}]}`),
+				},
+			},
+		}
+		a := &app.App{
+			Name:              "Prism",
+			BundleID:          "dev.prism.manager",
+			Version:           "1.3.3",
+			Path:              "/Applications/Prism.app",
+			PendingCaskTokens: []string{"prism", "prism-manager"},
+		}
+		res, err := NewBrewInfoChecker(runner).Check(context.Background(), a)
+		if err != nil {
+			t.Fatalf("Check() unexpected error: %v", err)
+		}
+		if !res.HasUpdate || res.LatestVersion != "1.4.0" || res.DownloadURL != "https://example.com/prism-manager.dmg" {
+			t.Fatalf("Check() = %+v, want version 1.4.0 from prism-manager", res)
 		}
 	})
 }

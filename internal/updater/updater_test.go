@@ -575,7 +575,7 @@ func TestEnrichApps_Phase4_CaskProbe_Found(t *testing.T) {
 	runner := &checker.MultiMockCmdRunner{
 		Responses: map[string]checker.MockResponse{
 			"brew --caskroom": {Output: []byte("")}, // not installed
-			"brew info --cask --json=v2 discoverable-app": {Output: []byte(`{"casks":[{"token":"discoverable-app"}]}`)},
+			"brew info --cask --json=v2 discoverable-app": {Output: []byte(`{"casks":[{"token":"discoverable-app","artifacts":[{"app":["Discoverable App.app"],"target":"/Applications/Discoverable App.app"}]}]}`)},
 		},
 	}
 
@@ -693,7 +693,7 @@ func TestEnrichApps_Phase4_SparkleProbe(t *testing.T) {
 		Responses: map[string]checker.MockResponse{
 			"brew --caskroom": {Output: []byte("")}, // not installed via brew
 			"brew info --cask --json=v2 pdf-expert": {
-				Output: []byte(`{"casks":[{"token":"pdf-expert","version":"3.12.0"}]}`),
+				Output: []byte(`{"casks":[{"token":"pdf-expert","version":"3.12.0","artifacts":[{"app":["PDF Expert.app"],"target":"/Applications/PDF Expert.app"}]}]}`),
 			},
 		},
 	}
@@ -740,7 +740,7 @@ func TestEnrichApps_VSCode_GetsCaskViaBasename(t *testing.T) {
 			"brew --caskroom": {Output: []byte("")}, // not installed via brew
 			// "visual-studio-code" probe succeeds → should be selected.
 			"brew info --cask --json=v2 visual-studio-code": {
-				Output: []byte(`{"casks":[{"token":"visual-studio-code","version":"1.87.0"}]}`),
+				Output: []byte(`{"casks":[{"token":"visual-studio-code","version":"1.87.0","artifacts":[{"uninstall":[{"launchctl":"com.microsoft.VSCode.ShipIt","quit":"com.microsoft.VSCode"}]},{"app":["Visual Studio Code.app"],"target":"/Applications/Visual Studio Code.app"}]}]}`),
 			},
 		},
 	}
@@ -784,7 +784,7 @@ func TestEnrichApps_GitHubDesktop_GetsCaskViaBundleIDSegment(t *testing.T) {
 			"brew info --cask --json=v2 githubclient":   {Err: fmt.Errorf("exit 1")},
 			// "github" is the real cask token.
 			"brew info --cask --json=v2 github": {
-				Output: []byte(`{"casks":[{"token":"github","version":"3.4.5"}]}`),
+				Output: []byte(`{"casks":[{"token":"github","version":"3.4.5","artifacts":[{"app":["GitHub Desktop.app"],"target":"/Applications/GitHub Desktop.app"}]}]}`),
 			},
 		},
 	}
@@ -828,7 +828,7 @@ func TestEnrichApps_GenericElectron_GetsCaskViaDisplayName(t *testing.T) {
 			"brew info --cask --json=v2 acme-helper": {Err: fmt.Errorf("exit 1")},
 			// display-name candidate "acme" is the correct cask.
 			"brew info --cask --json=v2 acme": {
-				Output: []byte(`{"casks":[{"token":"acme","version":"2.1.0"}]}`),
+				Output: []byte(`{"casks":[{"token":"acme","version":"2.1.0","artifacts":[{"uninstall":[{"quit":"com.acme.acmeapp"}]},{"app":["Acme.app"],"target":"/Applications/Acme.app"}]}]}`),
 			},
 		},
 	}
@@ -844,6 +844,98 @@ func TestEnrichApps_GenericElectron_GetsCaskViaDisplayName(t *testing.T) {
 	if !brewInfoChecker.CanCheck(result[0]) {
 		t.Error("BrewInfoChecker.CanCheck = false, want true (app has CaskName)")
 	}
+}
+
+func TestEnrichApps_Phase4_PrismMismatchRejected(t *testing.T) {
+	const prismCaskJSON = `{"casks":[{"token":"prism","version":"11.2.0","url":"https://example.com/InstallPrism11.dmg","artifacts":[{"uninstall":[{"quit":"com.GraphPad.Prism"}]},{"app":["Prism 11.app"],"target":"/Applications/Prism 11.app"}]}]}`
+
+	t.Run("Phase 4 drops unrelated cask quietly", func(t *testing.T) {
+		cfg := &config.Config{}
+		apps := []*app.App{
+			{
+				Name:     "Prism",
+				BundleID: "dev.prism.manager",
+				Version:  "1.3.3",
+				Source:   app.SourceUnknown,
+				Path:     "/Applications/Prism.app",
+			},
+		}
+		runner := &checker.MultiMockCmdRunner{
+			Responses: map[string]checker.MockResponse{
+				"brew --caskroom":                    {Output: []byte("")},
+				"brew info --cask --json=v2 prism":   {Output: []byte(prismCaskJSON)},
+				"brew info --cask --json=v2 manager": {Err: fmt.Errorf("exit 1")},
+			},
+		}
+
+		result, err := EnrichApps(context.Background(), apps, cfg, runner)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if result[0].CaskName != "" {
+			t.Errorf("CaskName = %q, want empty", result[0].CaskName)
+		}
+	})
+
+	t.Run("deferred check drops unrelated cask quietly", func(t *testing.T) {
+		t.Setenv("HOMEBREW_NO_AUTO_UPDATE", "1")
+		cfg := &config.Config{}
+		apps := []*app.App{
+			{
+				Name:     "Prism",
+				BundleID: "dev.prism.manager",
+				Version:  "1.3.3",
+				Source:   app.SourceUnknown,
+				Path:     "/Applications/Prism.app",
+			},
+		}
+		runner := &checker.MultiMockCmdRunner{
+			Responses: map[string]checker.MockResponse{
+				"brew --caskroom":                    {Output: []byte("")},
+				"brew info --cask --json=v2 prism":   {Output: []byte(prismCaskJSON)},
+				"brew info --cask --json=v2 manager": {Err: fmt.Errorf("exit 1")},
+			},
+		}
+
+		enriched, err := enrichApps(context.Background(), apps, cfg, runner, true)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		results := CheckAll(context.Background(), enriched, BuildCheckers(runner, ""), 2)
+		if len(results) != 0 {
+			t.Fatalf("expected unmatched Prism guess to be dropped quietly, got %+v", results)
+		}
+	})
+
+	t.Run("Phase 4 continues past mismatching candidate to later match", func(t *testing.T) {
+		cfg := &config.Config{}
+		apps := []*app.App{
+			{
+				Name:     "Prism",
+				BundleID: "dev.prism.manager",
+				Version:  "1.3.3",
+				Source:   app.SourceUnknown,
+				Path:     "/Applications/Prism.app",
+			},
+		}
+		runner := &checker.MultiMockCmdRunner{
+			Responses: map[string]checker.MockResponse{
+				"brew --caskroom":                  {Output: []byte("")},
+				"brew info --cask --json=v2 prism": {Output: []byte(prismCaskJSON)},
+				"brew info --cask --json=v2 manager": {
+					Output: []byte(`{"casks":[{"token":"manager","version":"1.4.0","artifacts":[{"uninstall":[{"quit":"dev.prism.manager"}]},{"app":["Prism Manager.app"],"target":"/Applications/Prism Manager.app"}]}]}`),
+				},
+			},
+		}
+
+		result, err := EnrichApps(context.Background(), apps, cfg, runner)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if result[0].CaskName != "manager" {
+			t.Errorf("CaskName = %q, want %q", result[0].CaskName, "manager")
+		}
+	})
 }
 
 // --- FilterIgnored ---
