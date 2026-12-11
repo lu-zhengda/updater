@@ -259,6 +259,9 @@ func autoUpdateSkipReason(r *checker.UpdateResult, cfg *config.Config) string {
 	if policy == config.PolicyManual || policy == config.PolicyNotifyOnly {
 		return policy + " policy"
 	}
+	if shouldSkipBackgroundAdminPkg(r, backgroundAdminPkgCache) {
+		return "package requires administrator authorization"
+	}
 	return ""
 }
 
@@ -275,6 +278,8 @@ func backupManagerForConfig(cfg *config.Config, runner checker.CmdRunner) *backu
 	}
 	return backup.NewManager(backup.DefaultBaseDir(), limit, runner)
 }
+
+var executeUpdateFn = executeUpdate
 
 // executeUpdate performs the actual update for a single app.
 // It backs up the current version before updating when a manager is provided.
@@ -493,9 +498,15 @@ func performUpdate(cmd *cobra.Command, ctx context.Context, r *checker.UpdateRes
 	fmt.Fprintf(cmd.OutOrStdout(), "Updating %s (%s -> %s) via %s...\n",
 		r.App.Name, r.CurrentVersion, r.LatestVersion, canonicalSourceLabel(r.Source, r.SourceOverrideActive))
 
-	updateErr, rolledBack := executeUpdate(ctx, r, runner, bm, inst)
+	updateErr, rolledBack := executeUpdateFn(ctx, r, runner, bm, inst)
 	if errors.Is(updateErr, checker.ErrUpdateScheduled) {
 		fmt.Fprintln(cmd.OutOrStdout(), checker.ErrUpdateScheduled)
+		return nil
+	}
+	if inst != nil && !inst.AllowAuthorizationPrompt && errors.Is(updateErr, installer.ErrPackageAuthorization) {
+		if backgroundAdminPkgCache.record(r.App.BundleID, r.LatestVersion) {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Skipping %s: requires administrator authorization\n", r.App.Name)
+		}
 		return nil
 	}
 

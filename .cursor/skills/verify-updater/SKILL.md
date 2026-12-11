@@ -40,13 +40,15 @@ Run doctor before a full proof, and again after a failed run whose process or mo
 
 ## Drive
 
-The feature map in `features/` is the source for the user journeys. The script runs them in this order:
+The feature map in `features/` is the source for the user journeys. The script runs the published-release journeys in this order:
 
 1. `release-published`, `release-assets`, `release-checksums`
 2. `dmg-trust`, `app-trust`, `launch`
 3. `self-update` on a temp copy of the previous published tarball
 4. `menu-update`: `update --bundle-id com.updater.app` from the older bundle in `~/Applications`
 5. `cask-metadata`, `brew-upgrade`, `brew-install`
+
+For local-build verification of `.pkg` updates inside a DMG, the macOS administrator authorization boundary, and background auto-update quiet-skip behavior, follow [PKG-in-DMG and admin authorization boundary](features/pkg-in-dmg-admin-boundary.md). Unattended runs stop at the macOS admin password prompt and report explicitly that the prompt itself was not clicked.
 
 `brew upgrade` runs before `brew install` so an older Homebrew receipt is still in place for the upgrade. The install and upgrade commands are only:
 

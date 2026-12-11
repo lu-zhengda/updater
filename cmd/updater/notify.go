@@ -143,9 +143,18 @@ func autoUpdateAfterNotify(ctx context.Context, cfg *config.Config, updatable []
 		if strings.HasPrefix(action, "open ") || action == "unsupported source" {
 			continue
 		}
-		updateErr, rolledBack := executeUpdate(ctx, r, runner, bm, inst)
+		if !inst.AllowAuthorizationPrompt && shouldSkipBackgroundAdminPkg(r, backgroundAdminPkgCache) {
+			continue
+		}
+		updateErr, rolledBack := executeUpdateFn(ctx, r, runner, bm, inst)
 		if errors.Is(updateErr, checker.ErrUpdateScheduled) {
 			continue // The helper records and announces the actual result.
+		}
+		if !inst.AllowAuthorizationPrompt && errors.Is(updateErr, installer.ErrPackageAuthorization) {
+			if backgroundAdminPkgCache.record(r.App.BundleID, r.LatestVersion) {
+				_, _ = fmt.Fprintf(os.Stderr, "auto-update %s skipped: requires administrator authorization\n", r.App.Name)
+			}
+			continue
 		}
 		_ = history.Append(history.DefaultPath(), history.Entry{
 			AppName:     r.App.Name,
