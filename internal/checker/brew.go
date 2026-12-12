@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/lu-zhengda/updater/internal/app"
 	"github.com/lu-zhengda/updater/internal/version"
@@ -30,7 +31,10 @@ type brewOutdatedWrapper struct {
 
 // BrewChecker checks for Homebrew Cask updates.
 type BrewChecker struct {
-	runner CmdRunner
+	runner   CmdRunner
+	once     sync.Once
+	outdated []brewOutdatedItem
+	parseErr error
 }
 
 // NewBrewChecker creates a new BrewChecker with the given command runner.
@@ -52,20 +56,15 @@ func (b *BrewChecker) CanCheck(a *app.App) bool {
 	return a.CaskName != "" && a.InstalledViaBrew
 }
 
-// Check runs `brew outdated --cask --greedy --json` and looks for the app's cask.
+// Check runs `brew outdated --cask --greedy --json` once per checker and looks for the app's cask.
 func (b *BrewChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, error) {
 	if a.CaskName == "" {
 		return nil, fmt.Errorf("failed to check brew update: no cask name for %s", a.Name)
 	}
 
-	output, err := b.runner.Run(ctx, "brew", "outdated", "--cask", "--greedy", "--json")
+	items, err := b.loadOutdated(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to run brew outdated: %w", err)
-	}
-
-	items, err := parseBrewOutdated(output)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse brew outdated output: %w", err)
+		return nil, err
 	}
 
 	for _, item := range items {
@@ -92,6 +91,21 @@ func (b *BrewChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, err
 		LatestVersion:  a.Version,
 		HasUpdate:      false,
 	}, nil
+}
+
+func (b *BrewChecker) loadOutdated(ctx context.Context) ([]brewOutdatedItem, error) {
+	b.once.Do(func() {
+		output, err := b.runner.Run(ctx, "brew", "outdated", "--cask", "--greedy", "--json")
+		if err != nil {
+			b.parseErr = fmt.Errorf("failed to run brew outdated: %w", err)
+			return
+		}
+		b.outdated, b.parseErr = parseBrewOutdated(output)
+		if b.parseErr != nil {
+			b.parseErr = fmt.Errorf("failed to parse brew outdated output: %w", b.parseErr)
+		}
+	})
+	return b.outdated, b.parseErr
 }
 
 // parseBrewOutdated parses the JSON output of `brew outdated --json`.
