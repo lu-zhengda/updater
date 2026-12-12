@@ -11,10 +11,14 @@
 # fails the run.
 #
 # GitHub's contents API advertises a 60s shared cache, and release assets
-# redirect through a CDN. This retries at most 7 times, sleeping 10s
-# between tries (60s of waiting), then fails. VERIFY_PUBLISHED_ATTEMPTS
-# (1-7) and VERIFY_PUBLISHED_SLEEP (0, 5, or 10) exist so the self-test
-# can shrink that bound. The release job does not set them.
+# redirect through a CDN. This retries at most 7 times. A 403 or 429 from
+# the contents API is read again, in that try, from raw.githubusercontent.com.
+# Version, url, and sha256 checks are the same whichever body came back.
+# Between tries the wait is Retry-After when that header is a positive
+# integer, else X-RateLimit-Reset when it is a future epoch, else 5s
+# doubling. One gap is at most 60s and the gaps together are at most 180s.
+# VERIFY_PUBLISHED_ATTEMPTS (1-7) shrinks the try count.
+# VERIFY_PUBLISHED_SLEEP=0 skips the wait. The release job sets neither.
 #
 # When the live cask is newer than the requested version, the cask file is
 # read from the tap commit that set that version. A live cask that is still
@@ -33,7 +37,6 @@ if [ "$#" -ne 1 ]; then
 fi
 
 attempts=${VERIFY_PUBLISHED_ATTEMPTS:-7}
-sleep_seconds=${VERIFY_PUBLISHED_SLEEP:-10}
 case $attempts in
 1 | 2 | 3 | 4 | 5 | 6 | 7) ;;
 *)
@@ -41,16 +44,16 @@ case $attempts in
 	exit 2
 	;;
 esac
-case $sleep_seconds in
-0 | 5 | 10) ;;
-*)
-	echo "VERIFY_PUBLISHED_SLEEP must be 0, 5, or 10" >&2
+if [ -n "${VERIFY_PUBLISHED_SLEEP+x}" ] && [ "$VERIFY_PUBLISHED_SLEEP" != 0 ]; then
+	echo "VERIFY_PUBLISHED_SLEEP must be 0" >&2
 	exit 2
-	;;
-esac
+fi
 
 min_bytes=1048576
+max_wait_seconds=180
+one_wait_seconds=60
 cask_url=https://api.github.com/repos/lu-zhengda/homebrew-tap/contents/Casks/updater.rb
+cask_raw_base=https://raw.githubusercontent.com/lu-zhengda/homebrew-tap/main/Casks/updater.rb
 tap_remote=${VERIFY_PUBLISHED_TAP_REMOTE:-https://github.com/lu-zhengda/homebrew-tap.git}
 
 is_component() {
@@ -110,6 +113,120 @@ anonymous_curl() {
 		curl -q "$@"
 }
 
+# A header value is logged and honored only when it is 1-10 digits.
+numeric_header() {
+	case $1 in
+	"" | *[!0-9]* | ???????????*)
+		return 1
+		;;
+	esac
+	return 0
+}
+
+header_value() {
+	_file=$1
+	_key=$2
+	[ -f "$_file" ] || return 0
+	awk -v key="$_key" '
+		BEGIN { found = "" }
+		{
+			sub(/\r$/, "")
+			if ($0 ~ /^HTTP\//) {
+				found = ""
+				next
+			}
+			colon = index($0, ":")
+			if (colon == 0) {
+				next
+			}
+			name = tolower(substr($0, 1, colon - 1))
+			if (name == tolower(key)) {
+				val = substr($0, colon + 1)
+				sub(/^[[:space:]]+/, "", val)
+				sub(/[[:space:]]+$/, "", val)
+				found = val
+			}
+		}
+		END {
+			if (found != "") {
+				print found
+			}
+		}
+	' "$_file"
+}
+
+apply_secret() {
+	_sec=$1
+	if [ "${#_sec}" -lt 8 ]; then
+		cat
+		return 0
+	fi
+	case $_sec in
+	*[!A-Za-z0-9_-]*)
+		cat
+		return 0
+		;;
+	esac
+	awk -v s="$_sec" '{ gsub(s, "[redacted]"); print }'
+}
+
+body_snippet() {
+	_file=$1
+	[ -f "$_file" ] || return 0
+	_raw=$(LC_ALL=C dd if="$_file" bs=1024 count=1 2>/dev/null | LC_ALL=C tr -cd '\12\15\40-\176' | LC_ALL=C tr '\n\r' ' ' || true)
+	[ -n "$_raw" ] || return 0
+	_raw=$(printf '%s\n' "$_raw" |
+		apply_secret "${GITHUB_TOKEN:-}" |
+		apply_secret "${GH_TOKEN:-}" |
+		apply_secret "${HOMEBREW_TAP_TOKEN:-}" |
+		apply_secret "${GITHUB_ENTERPRISE_TOKEN:-}" |
+		awk '{
+			gsub(/ghp_[A-Za-z0-9]+/, "[redacted]")
+			gsub(/gho_[A-Za-z0-9]+/, "[redacted]")
+			gsub(/ghu_[A-Za-z0-9]+/, "[redacted]")
+			gsub(/ghs_[A-Za-z0-9]+/, "[redacted]")
+			gsub(/ghr_[A-Za-z0-9]+/, "[redacted]")
+			gsub(/github_pat_[A-Za-z0-9_]+/, "[redacted]")
+			gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+			printf "%s", $0
+		}')
+	printf '%.200s' "$_raw"
+}
+
+log_http_failure() {
+	_label=$1
+	_dest=$2
+	_code=$3
+	_msg="attempt $attempt/$attempts: $_label HTTP ${_code:-none}"
+	_rem=$(header_value "$work/headers" "x-ratelimit-remaining")
+	_reset=$(header_value "$work/headers" "x-ratelimit-reset")
+	_retry=$(header_value "$work/headers" "retry-after")
+	if numeric_header "$_rem"; then
+		_msg="$_msg x-ratelimit-remaining=$_rem"
+	fi
+	if numeric_header "$_reset"; then
+		_msg="$_msg x-ratelimit-reset=$_reset"
+	fi
+	if numeric_header "$_retry"; then
+		_msg="$_msg retry-after=$_retry"
+	fi
+	_snip=$(body_snippet "$_dest")
+	if [ -n "$_snip" ]; then
+		_msg="$_msg body=$_snip"
+	fi
+	echo "$_msg" >&2
+	case $_code in
+	403 | 429)
+		if numeric_header "$_retry"; then
+			hint_retry_after=$_retry
+		fi
+		if numeric_header "$_reset"; then
+			hint_reset=$_reset
+		fi
+		;;
+	esac
+}
+
 # fetch <label> <dest> <max-seconds> <url> [curl args...]
 # Prints one failure line and returns 1 unless the final HTTP status is 200.
 fetch() {
@@ -119,9 +236,11 @@ fetch() {
 	_url=$4
 	shift 4
 	: >"$_dest"
+	: >"$work/headers"
+	last_http_code=
 	_code=$(
 		anonymous_curl -sS -L --proto '=https' --tlsv1.2 --retry 0 \
-			--max-time "$_max_time" -o "$_dest" -w '%{http_code}' \
+			--max-time "$_max_time" -D "$work/headers" -o "$_dest" -w '%{http_code}' \
 			"$@" -- "$_url"
 	) && _status=0 || _status=$?
 	if [ "$_status" -ne 0 ]; then
@@ -129,11 +248,73 @@ fetch() {
 		return 1
 	fi
 	_code=$(printf '%s' "$_code" | tr -d '[:space:]')
+	last_http_code=$_code
 	if [ "$_code" != "200" ]; then
-		echo "attempt $attempt/$attempts: $_label HTTP ${_code:-none}" >&2
+		log_http_failure "$_label" "$_dest" "$_code"
 		return 1
 	fi
 	return 0
+}
+
+fetch_cask() {
+	if fetch cask "$work/cask.rb" 20 "$cask_url" \
+		-H "Accept: application/vnd.github.raw" \
+		-H "Cache-Control: no-cache"; then
+		return 0
+	fi
+	case $last_http_code in
+	403 | 429) ;;
+	*)
+		return 1
+		;;
+	esac
+	_api_code=$last_http_code
+	if fetch cask-raw "$work/cask.rb" 20 \
+		"${cask_raw_base}?nocache=${attempt}-$(date +%s)"; then
+		echo "attempt $attempt/$attempts: cask contents API HTTP $_api_code; raw fallback accepted" >&2
+		return 0
+	fi
+	return 1
+}
+
+pick_delay() {
+	if [ "${VERIFY_PUBLISHED_SLEEP:-}" = 0 ]; then
+		printf '%s' 0
+		return 0
+	fi
+	_chosen=
+	if numeric_header "${hint_retry_after:-}" && [ "$hint_retry_after" -gt 0 ]; then
+		_chosen=$hint_retry_after
+	elif numeric_header "${hint_reset:-}"; then
+		_now=$(date +%s)
+		_delta=$((hint_reset - _now))
+		if [ "$_delta" -gt 0 ]; then
+			_chosen=$_delta
+		fi
+	fi
+	if [ -z "$_chosen" ]; then
+		_chosen=5
+		_n=1
+		while [ "$_n" -lt "$attempt" ]; do
+			_chosen=$((_chosen * 2))
+			_n=$((_n + 1))
+			if [ "$_chosen" -ge "$one_wait_seconds" ]; then
+				_chosen=$one_wait_seconds
+				break
+			fi
+		done
+	fi
+	if [ "$_chosen" -gt "$one_wait_seconds" ]; then
+		_chosen=$one_wait_seconds
+	fi
+	_remain=$((max_wait_seconds - waited_seconds))
+	if [ "$_remain" -lt 0 ]; then
+		_remain=0
+	fi
+	if [ "$_chosen" -gt "$_remain" ]; then
+		_chosen=$_remain
+	fi
+	printf '%s' "$_chosen"
 }
 
 sha256_of() {
@@ -248,9 +429,9 @@ check_asset() {
 }
 
 verify_once() {
-	if ! fetch cask "$work/cask.rb" 20 "$cask_url" \
-		-H "Accept: application/vnd.github.raw" \
-		-H "Cache-Control: no-cache"; then
+	hint_retry_after=
+	hint_reset=
+	if ! fetch_cask; then
 		return 1
 	fi
 	found=$(cask_version_of "$work/cask.rb")
@@ -311,6 +492,10 @@ verify_once() {
 
 history_missing=0
 attempt=1
+waited_seconds=0
+hint_retry_after=
+hint_reset=
+last_http_code=
 while :; do
 	if verify_once; then
 		exit 0
@@ -323,9 +508,15 @@ while :; do
 		echo "FAIL verify-published-release after $attempts attempts" >&2
 		exit 1
 	fi
-	echo "attempt $attempt/$attempts failed; retrying in ${sleep_seconds}s" >&2
-	if [ "$sleep_seconds" -gt 0 ]; then
-		sleep "$sleep_seconds"
+	_delay=$(pick_delay)
+	if [ "$_delay" -eq 0 ] && [ "${VERIFY_PUBLISHED_SLEEP:-}" != 0 ]; then
+		echo "FAIL verify-published-release after $attempt attempts, wait budget ${max_wait_seconds}s exhausted" >&2
+		exit 1
+	fi
+	echo "attempt $attempt/$attempts failed; retrying in ${_delay}s" >&2
+	if [ "$_delay" -gt 0 ]; then
+		sleep "$_delay"
+		waited_seconds=$((waited_seconds + _delay))
 	fi
 	attempt=$((attempt + 1))
 done

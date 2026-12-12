@@ -2,6 +2,9 @@
 # Proves verify-published-release.sh fails closed on a stale cask, a bad
 # tarball URL, a non-200 download, a body that is not larger than 1 MiB, a cask
 # sha256 that is not the tarball's, and a DMG missing from or wrong in checksums.txt.
+# A contents API 403 or 429 must succeed only through the raw fallback when
+# that body passes the same checks, and the refusal line must show rate-limit
+# headers without tokens.
 # Curl is a fixture. No network and no credentials.
 # shellcheck shell=sh
 set -eu
@@ -18,6 +21,7 @@ fail() {
 
 log=$tmp/curl.log
 count=$tmp/curl.count
+sleeplog=$tmp/sleep.log
 bin=$tmp/bin
 mkdir -p "$bin"
 
@@ -72,10 +76,14 @@ if [ -n "${GITHUB_TOKEN:-}" ] || [ -n "${GH_TOKEN:-}" ] || [ -n "${HOMEBREW_TAP_
 	exit 9
 fi
 out=
+hdr=
 prev=
 for arg in "$@"; do
 	if [ "$prev" = "-o" ]; then
 		out=$arg
+	fi
+	if [ "$prev" = "-D" ]; then
+		hdr=$arg
 	fi
 	prev=$arg
 done
@@ -88,9 +96,101 @@ write_big() {
 	dd if=/dev/zero of="$out" bs=1048577 count=1 >/dev/null 2>&1
 	printf '%s' 200
 }
+poison_body() {
+	pad=
+	i=0
+	while [ "$i" -lt 300 ]; do
+		pad="${pad}A"
+		i=$((i + 1))
+	done
+	printf '%s' "{\"message\":\"API rate limit exceeded\",\"tok\":\"super-secret\",\"pat\":\"github_pat_11AAAAzzzz\"}${pad}" >"$out"
+}
+write_rate_headers() {
+	status=$1
+	style=$2
+	[ -n "${hdr:-}" ] || return 0
+	{
+		printf '%s\n' 'HTTP/1.1 302 Found'
+		printf '%s\n' 'retry-after: 7'
+		printf '%s\n' 'x-ratelimit-remaining: 50'
+		printf '%s\n' 'x-ratelimit-reset: 111'
+		printf '%s\n' ''
+		printf 'HTTP/2 %s\n' "$status"
+		printf '%s\n' 'authorization: Bearer super-secret'
+		printf '%s\n' 'x-ratelimit-remaining: 0'
+		printf '%s\n' 'set-cookie: session=super-secret'
+		case $style in
+		retry)
+			printf '%s\n' 'x-ratelimit-reset: 4000000000'
+			printf '%s\n' 'retry-after: 12'
+			;;
+		reset)
+			printf '%s\n' 'x-ratelimit-reset: 4000000000'
+			;;
+		budget)
+			printf '%s\n' 'x-ratelimit-reset: 4000000000'
+			printf '%s\n' 'retry-after: 100'
+			;;
+		zero)
+			printf '%s\n' 'retry-after: 0'
+			;;
+		esac
+	} >"$hdr"
+}
+api_refused() {
+	status=403
+	style=retry
+	case $FIX_MODE in
+	cask-429-raw-ok)
+		status=429
+		;;
+	cask-403-reset)
+		style=reset
+		;;
+	cask-403-budget)
+		style=budget
+		;;
+	cask-403-zero)
+		style=zero
+		;;
+	esac
+	poison_body
+	write_rate_headers "$status" "$style"
+	printf '%s' "$status"
+}
 case $url in
+*raw.githubusercontent.com/lu-zhengda/homebrew-tap/main/Casks/updater.rb*)
+	case $FIX_MODE in
+	cask-403-raw-ok | cask-429-raw-ok)
+		cp "$FIX_GOOD" "$out"
+		printf '%s' 200
+		;;
+	cask-403-raw-stale)
+		cp "$FIX_OLD" "$out"
+		printf '%s' 200
+		;;
+	cask-403-raw-badsha)
+		cp "$FIX_BAD_SHA" "$out"
+		printf '%s' 200
+		;;
+	cask-403-raw-badurl)
+		cp "$FIX_BAD_URL" "$out"
+		printf '%s' 200
+		;;
+	cask-403-both | cask-403-reset | cask-403-budget | cask-403-zero)
+		api_refused
+		;;
+	*)
+		echo "fixture curl unexpected raw url" >&2
+		exit 9
+		;;
+	esac
+	;;
 *Casks/updater.rb)
 	case $FIX_MODE in
+	cask-403-raw-ok | cask-403-raw-stale | cask-403-raw-badsha | cask-403-raw-badurl | cask-403-both | cask-403-reset | cask-403-budget | cask-403-zero | cask-429-raw-ok)
+		api_refused
+		;;
 	cask-404)
 		printf '%s' nope >"$out"
 		printf '%s' 404
@@ -190,8 +290,14 @@ case $url in
 esac
 EOF
 chmod 755 "$bin/curl"
+cat >"$bin/sleep" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$1" >>"$FIX_SLEEP_LOG"
+EOF
+chmod 755 "$bin/sleep"
 
 export PATH="$bin:$PATH"
+export FIX_SLEEP_LOG="$sleeplog"
 export FIX_LOG=$log
 export FIX_COUNT=$count
 export FIX_GOOD=$tmp/good.rb
@@ -208,10 +314,17 @@ run() {
 	want=$4
 	needle=$5
 	attempts=${6:-}
+	pace=${7:-fast}
 	rm -f "$log" "$count"
+	: >"$sleeplog"
 	export FIX_MODE=$mode
 	set +e
-	if [ -n "$attempts" ]; then
+	if [ "$pace" = real ]; then
+		env -u VERIFY_PUBLISHED_SLEEP VERIFY_PUBLISHED_ATTEMPTS="$attempts" \
+			GITHUB_TOKEN=super-secret GH_TOKEN=super-secret \
+			HOMEBREW_TAP_TOKEN=tap-secret GITHUB_ENTERPRISE_TOKEN=super-secret \
+			sh "$script" "$tag" >"$tmp/$name.out" 2>"$tmp/$name.err"
+	elif [ -n "$attempts" ]; then
 		VERIFY_PUBLISHED_ATTEMPTS=$attempts VERIFY_PUBLISHED_SLEEP=0 \
 			GITHUB_TOKEN=super-secret GH_TOKEN=super-secret \
 			HOMEBREW_TAP_TOKEN=tap-secret GITHUB_ENTERPRISE_TOKEN=super-secret \
@@ -246,11 +359,15 @@ run() {
 	if [ -f "$log" ] && grep -F 'super-secret' "$log" >/dev/null; then
 		fail "$name put a token on the curl command line"
 	fi
+	if [ "$pace" != real ] && [ -s "$sleeplog" ]; then
+		fail "$name slept unexpectedly: $(cat "$sleeplog")"
+	fi
 	echo "ok: $name"
 }
 
 grep -F 'VERIFY_PUBLISHED_ATTEMPTS:-7' "$script" >/dev/null || fail "attempt bound drifted"
-grep -F 'VERIFY_PUBLISHED_SLEEP:-10' "$script" >/dev/null || fail "sleep bound drifted"
+grep -F 'max_wait_seconds=180' "$script" >/dev/null || fail "wait budget drifted"
+grep -F 'one_wait_seconds=60' "$script" >/dev/null || fail "per-gap cap drifted"
 
 run success pass v0.25.0 0 "PASS verify-published-release version=0.25.0"
 grep -F -- '-q -sS -L --proto =https' "$log" >/dev/null || fail "success curl was not anonymous https"
@@ -290,7 +407,66 @@ cask_calls=$(grep -c 'Casks/updater.rb' "$log" || true)
 grep -F 'retrying in 0s' "$tmp/retry.err" >/dev/null || fail "retry did not record the bounded wait"
 
 run cask-404 cask-404 v0.25.0 1 "cask HTTP 404" 1
+grep -F 'raw.githubusercontent.com' "$log" >/dev/null && fail "cask 404 used the raw fallback"
 run curl-fail curl-fail v0.25.0 1 "tarball curl exit 28" 1
+
+run fallback-ok cask-403-raw-ok v0.25.0 0 "PASS verify-published-release version=0.25.0"
+grep -F 'https://raw.githubusercontent.com/lu-zhengda/homebrew-tap/main/Casks/updater.rb?nocache=' "$log" >/dev/null || fail "raw fallback url drifted"
+grep -F 'cask contents API HTTP 403; raw fallback accepted' "$tmp/fallback-ok.err" >/dev/null || fail "raw fallback was not accepted"
+grep -F 'x-ratelimit-remaining=0' "$tmp/fallback-ok.err" >/dev/null || fail "remaining header was not logged"
+grep -F 'x-ratelimit-reset=4000000000' "$tmp/fallback-ok.err" >/dev/null || fail "reset header was not logged"
+grep -F 'retry-after=12' "$tmp/fallback-ok.err" >/dev/null || fail "retry-after was not logged"
+grep -F 'body={"message":"API rate limit exceeded"' "$tmp/fallback-ok.err" >/dev/null || fail "body snippet missing"
+grep -F 'github_pat_' "$tmp/fallback-ok.err" >/dev/null && fail "fallback logged a token prefix"
+grep -F 'authorization:' "$tmp/fallback-ok.err" >/dev/null && fail "fallback logged an authorization header"
+grep -F 'set-cookie' "$tmp/fallback-ok.err" >/dev/null && fail "fallback logged a cookie"
+grep -F 'retry-after=7' "$tmp/fallback-ok.err" >/dev/null && fail "fallback logged the redirect hop"
+grep -F 'x-ratelimit-remaining=50' "$tmp/fallback-ok.err" >/dev/null && fail "fallback logged the redirect remaining"
+grep -F 'x-ratelimit-reset=111' "$tmp/fallback-ok.err" >/dev/null && fail "fallback logged the redirect reset"
+grep -F 'could not read tap history' "$tmp/fallback-ok.err" >/dev/null && fail "403 cloned the tap"
+body=$(sed -n 's/.* body=//p' "$tmp/fallback-ok.err" | head -n 1)
+[ "${#body}" -le 200 ] || fail "body snippet is ${#body} bytes"
+api_calls=$(grep -c 'api.github.com/repos/lu-zhengda/homebrew-tap/contents/Casks/updater.rb' "$log" || true)
+raw_calls=$(grep -c 'raw.githubusercontent.com/lu-zhengda/homebrew-tap/main/Casks/updater.rb' "$log" || true)
+[ "$api_calls" -eq 1 ] || fail "fallback success called the contents API $api_calls times"
+[ "$raw_calls" -eq 1 ] || fail "fallback success called raw $raw_calls times"
+grep 'raw.githubusercontent.com' "$log" | grep -F -- '-q ' >/dev/null || fail "raw fallback was not anonymous curl"
+
+run fallback-stale cask-403-raw-stale v0.25.0 1 "cask version [0.24.9] != 0.25.0" 1
+grep -F 'updater_0.25.0_darwin.tar.gz' "$log" >/dev/null && fail "stale raw fallback downloaded a tarball"
+
+run fallback-sha cask-403-raw-badsha v0.25.0 1 "cask sha256 [0000000000000000000000000000000000000000000000000000000000000000] != tarball sha256" 1
+grep -F 'Updater-0.25.0.dmg' "$log" >/dev/null && fail "bad raw sha256 still downloaded the dmg"
+
+run fallback-url cask-403-raw-badurl v0.25.0 1 "not-the-asset.tar.gz" 1
+grep -F 'updater_0.25.0_darwin.tar.gz' "$log" >/dev/null && fail "bad raw url still downloaded the tarball"
+
+run fallback-429 cask-429-raw-ok v0.25.0 0 "PASS verify-published-release version=0.25.0"
+grep -F 'cask HTTP 429' "$tmp/fallback-429.err" >/dev/null || fail "429 was not logged"
+grep -F 'raw fallback accepted' "$tmp/fallback-429.err" >/dev/null || fail "429 did not accept the raw fallback"
+
+run rate-retry cask-403-both v0.25.0 1 "cask-raw HTTP 403" 2 real
+printf '%s\n' 12 >"$tmp/want-sleep"
+cmp -s "$sleeplog" "$tmp/want-sleep" || fail "retry-after sleep was [$(cat "$sleeplog")]"
+grep -F 'raw fallback accepted' "$tmp/rate-retry.err" >/dev/null && fail "refused raw was accepted"
+
+run rate-reset cask-403-reset v0.25.0 1 "x-ratelimit-reset=4000000000" 2 real
+printf '%s\n' 60 >"$tmp/want-sleep"
+cmp -s "$sleeplog" "$tmp/want-sleep" || fail "reset sleep was [$(cat "$sleeplog")]"
+grep -F 'retry-after=' "$tmp/rate-reset.err" >/dev/null && fail "reset-only response logged retry-after"
+
+run rate-budget cask-403-budget v0.25.0 1 "wait budget 180s exhausted" 7 real
+printf '%s\n' 60 60 60 >"$tmp/want-sleep"
+cmp -s "$sleeplog" "$tmp/want-sleep" || fail "budget sleeps were [$(cat "$sleeplog")]"
+
+run rate-zero cask-403-zero v0.25.0 1 "retry-after=0" 2 real
+printf '%s\n' 5 >"$tmp/want-sleep"
+cmp -s "$sleeplog" "$tmp/want-sleep" || fail "zero retry-after sleep was [$(cat "$sleeplog")]"
+
+run cask-404-wait cask-404 v0.25.0 1 "cask HTTP 404" 3 real
+printf '%s\n' 5 10 >"$tmp/want-sleep"
+cmp -s "$sleeplog" "$tmp/want-sleep" || fail "404 backoff was [$(cat "$sleeplog")]"
+grep -F 'raw.githubusercontent.com' "$log" >/dev/null && fail "404 backoff used the raw fallback"
 
 init_tap() {
 	repo=$1
@@ -339,7 +515,7 @@ run bare-tag pass 0.25.0 2 "tag must look like vX.Y.Z"
 VERIFY_PUBLISHED_SLEEP=11 \
 	GITHUB_TOKEN=super-secret \
 	sh "$script" v0.25.0 >"$tmp/sleep.out" 2>"$tmp/sleep.err" && fail "sleep 11 was accepted"
-grep -F 'VERIFY_PUBLISHED_SLEEP must be 0, 5, or 10' "$tmp/sleep.err" >/dev/null || fail "sleep bound message missing"
+grep -F 'VERIFY_PUBLISHED_SLEEP must be 0' "$tmp/sleep.err" >/dev/null || fail "sleep bound message missing"
 grep -F 'super-secret' "$tmp/sleep.out" "$tmp/sleep.err" >/dev/null && fail "sleep rejection printed a token"
 
 echo "verify-published-release tests ok"
