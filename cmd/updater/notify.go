@@ -74,19 +74,29 @@ func runNotify(cmd *cobra.Command, _ []string) error {
 		return nil // silent exit
 	}
 
-	body := buildNotificationBody(updatable)
-	subtitle := buildNotificationSubtitle(updatable)
-
+	autoUpdateEnabled := cfg.YOLOMode || (flagAutoUpdate && cfg.ScheduledAutoUpdate)
+	available := len(updatable)
+	if autoUpdateEnabled {
+		ready := updatable[:0]
+		for _, r := range updatable {
+			if !backgroundEligible(cfg, r) || runningUpdate(r.App) == 0 {
+				ready = append(ready, r)
+			}
+		}
+		updatable = ready
+	}
 	interactive := (flagInteractive || cfg.InteractiveNotifications) && !cfg.YOLOMode
 	var notifyErr error
-	if interactive {
-		notifyErr = sendInteractiveNotification(ctx, runner, len(updatable), body)
-	} else {
-		notifyErr = sendNotification(ctx, len(updatable), body, subtitle)
+	if len(updatable) != 0 {
+		body := buildNotificationBody(updatable)
+		if interactive {
+			notifyErr = sendInteractiveNotification(ctx, runner, len(updatable), body)
+		} else {
+			notifyErr = sendNotification(ctx, len(updatable), body, buildNotificationSubtitle(updatable))
+		}
 	}
 
 	updated, failed := []string{}, []string{}
-	autoUpdateEnabled := cfg.YOLOMode || (flagAutoUpdate && cfg.ScheduledAutoUpdate)
 	if autoUpdateEnabled {
 		updated, failed = autoUpdateAfterNotify(ctx, cfg, updatable)
 	}
@@ -96,12 +106,12 @@ func runNotify(cmd *cobra.Command, _ []string) error {
 
 	if useJSON {
 		return writeJSON(cmd, map[string]any{
-			"updates_available": len(updatable),
+			"updates_available": available,
 			"interactive":       interactive,
 			"auto_update":       autoUpdateEnabled,
 			"updated":           updated,
 			"failed":            failed,
-			"notified":          true,
+			"notified":          len(updatable) > 0,
 		})
 	}
 	return nil
@@ -111,6 +121,25 @@ func runNotify(cmd *cobra.Command, _ []string) error {
 // and scheduled checks. YOLO Mode also includes major versions. Successful
 // installs clear HasUpdate so callers display and cache the remaining updates.
 func autoUpdateAfterNotify(ctx context.Context, cfg *config.Config, updatable []*checker.UpdateResult) ([]string, []string) {
+	return backgroundBatch{}.apply(ctx, cfg, updatable)
+}
+
+func backgroundEligible(cfg *config.Config, r *checker.UpdateResult) bool {
+	if !r.HasUpdate || r.Error != nil || cfg.IsIgnored(r.App.BundleID) || cfg.IsPinned(r.App.BundleID) ||
+		(r.IsMajorUpdate && !cfg.YOLOMode) || r.NativeUpgrade {
+		return false
+	}
+	policy := cfg.Policy(r.App.BundleID)
+	if policy == config.PolicyManual || policy == config.PolicyNotifyOnly {
+		return false
+	}
+	// Only attempt actions that can install an update without user input.
+	action := describeAction(r)
+	return !strings.HasPrefix(action, "open ") && action != "unsupported source" &&
+		!shouldSkipBackgroundAdminPkg(r, backgroundAdminPkgCache)
+}
+
+func (batch backgroundBatch) apply(ctx context.Context, cfg *config.Config, updatable []*checker.UpdateResult) ([]string, []string) {
 	activity, err := updateActivityLock(ctx, false)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cannot start automatic updates: %v\n", err)
@@ -120,33 +149,27 @@ func autoUpdateAfterNotify(ctx context.Context, cfg *config.Config, updatable []
 	runner := newRunner()
 	bm := backupManagerForConfig(cfg, runner)
 	inst := installer.New(runner, nil)
-
-	autoSkipSources := map[string]bool{
-		"system": true, "setapp": true, "toolbox": true, "adobe": true,
-	}
+	inst.RetryAfterQuit = batch.retryAfterQuit
 
 	var updated, failed []string
 	for _, r := range updatable {
 		if ctx.Err() != nil {
 			break
 		}
-		if !r.HasUpdate || r.Error != nil || cfg.IsIgnored(r.App.BundleID) || cfg.IsPinned(r.App.BundleID) ||
-			(r.IsMajorUpdate && !cfg.YOLOMode) || r.NativeUpgrade || autoSkipSources[r.Source] {
+		if !backgroundEligible(cfg, r) {
 			continue
 		}
-		policy := cfg.Policy(r.App.BundleID)
-		if policy == config.PolicyManual || policy == config.PolicyNotifyOnly {
+		if batch.checkedWith != nil && !sameUpdateSource(batch.checkedWith, cfg, r.App.BundleID) {
 			continue
 		}
-		// Only attempt actions that can install an update without user input.
-		action := describeAction(r)
-		if strings.HasPrefix(action, "open ") || action == "unsupported source" {
+		target := automaticInstaller(inst, r.App, cfg, false)
+		updateErr, rolledBack := executeUpdateFn(ctx, r, runner, bm, target)
+		if d, ok := errors.AsType[*deferredUpdate](updateErr); ok {
+			if batch.waiting != nil {
+				batch.waiting[r] = d
+			}
 			continue
 		}
-		if !inst.AllowAuthorizationPrompt && shouldSkipBackgroundAdminPkg(r, backgroundAdminPkgCache) {
-			continue
-		}
-		updateErr, rolledBack := executeUpdateFn(ctx, r, runner, bm, inst)
 		if errors.Is(updateErr, checker.ErrUpdateScheduled) {
 			continue // The helper records and announces the actual result.
 		}
@@ -154,6 +177,9 @@ func autoUpdateAfterNotify(ctx context.Context, cfg *config.Config, updatable []
 			if backgroundAdminPkgCache.record(r.App.BundleID, r.LatestVersion) {
 				_, _ = fmt.Fprintf(os.Stderr, "auto-update %s skipped: requires administrator authorization\n", r.App.Name)
 			}
+			continue
+		}
+		if batch.retryAfterQuit && updateErr != nil {
 			continue
 		}
 		_ = history.Append(history.DefaultPath(), history.Entry{

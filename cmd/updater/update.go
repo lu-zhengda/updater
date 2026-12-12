@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -113,6 +114,7 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 
 	// Auto mode: filter to safe, unattended updates only.
 	var targetSkipReason string
+	var deferred bool
 	if flagAuto {
 		var autoUpdatable []*checker.UpdateResult
 		for _, r := range updatable {
@@ -122,12 +124,22 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 				}
 				continue
 			}
+			if runningUpdate(r.App) != 0 {
+				deferred = true
+				continue
+			}
 			autoUpdatable = append(autoUpdatable, r)
 		}
 		updatable = autoUpdatable
 	}
 
 	if len(updatable) == 0 {
+		if deferred {
+			if flagDryRun && jsonOutputEnabled(flagDryRunJSON) {
+				return printDryRunJSON(cmd, nil)
+			}
+			return nil
+		}
 		if targetSkipReason != "" {
 			out := cmd.OutOrStdout()
 			if flagDryRun && jsonOutputEnabled(flagDryRunJSON) {
@@ -168,8 +180,15 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	defer activity.Close()
+	install := func(r *checker.UpdateResult) error {
+		target := inst
+		if flagAuto {
+			target = automaticInstaller(inst, r.App, cfg, true)
+		}
+		return performUpdate(cmd, ctx, r, runner, bm, target)
+	}
 	if isExplicit {
-		return performUpdate(cmd, ctx, updatable[0], runner, bm, inst)
+		return install(updatable[0])
 	}
 
 	// Split updates into sequential and parallel groups.
@@ -203,7 +222,7 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 	}
 
 	update := func(r *checker.UpdateResult) {
-		if err := performUpdate(cmd, ctx, r, runner, bm, inst); err != nil {
+		if err := install(r); err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "  error: %v\n", err)
 		}
 	}
@@ -297,6 +316,19 @@ func executeUpdate(ctx context.Context, r *checker.UpdateResult, runner checker.
 		return err, false
 	}
 	defer activity.Close()
+	if inst != nil && inst.BeforeInstall != nil {
+		bundle, err := os.Open(r.App.Path)
+		if err != nil {
+			return &deferredUpdate{}, false
+		}
+		defer func() { _ = bundle.Close() }()
+		if err := syscall.Flock(int(bundle.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			return &deferredUpdate{}, false
+		}
+		if err := inst.BeforeInstall(); err != nil {
+			return err, false
+		}
+	}
 	// Backup before update (non-fatal on failure).
 	if bm != nil && r.App.Path != "" {
 		if err := bm.Backup(ctx, r.App.Name, r.App.BundleID, r.CurrentVersion, r.App.Path); err != nil {
@@ -315,11 +347,11 @@ func executeUpdate(ctx context.Context, r *checker.UpdateResult, runner checker.
 			openForSelfUpdate(ctx, r.App, runner)
 			return checker.ErrOpenedExternally, false
 		}
-		return brewUpgrade(ctx, r.App, runner, r.NativeUpgrade), false
+		return brewUpgrade(ctx, r.App, runner, r.NativeUpgrade, inst), false
 
 	case "brew-info":
 		if r.App.InstalledViaBrew && r.App.CaskName != "" {
-			return brewUpgrade(ctx, r.App, runner, r.NativeUpgrade), false
+			return brewUpgrade(ctx, r.App, runner, r.NativeUpgrade, inst), false
 		}
 		// Not brew-managed: install the cask's artifact directly instead of
 		// relying on the app's own updater.
@@ -343,15 +375,24 @@ func executeUpdate(ctx context.Context, r *checker.UpdateResult, runner checker.
 		}
 		if r.App.MASID != "" {
 			before, beforeErr := r.App.InstalledVersion()
+			if inst != nil && inst.BeforeInstall != nil {
+				if err := inst.BeforeInstall(); err != nil {
+					return err, false
+				}
+			}
 			output, err := runner.Run(ctx, "mas", "upgrade", r.App.MASID)
 			if err != nil {
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || (inst != nil && inst.RetryAfterQuit) {
 					return err, false
 				}
 				return openAppStoreUpdates(ctx, runner), false
 			}
 			if beforeErr == nil {
-				if after, afterErr := r.App.InstalledVersion(); afterErr == nil && !versionpkg.IsNewer(before, after) {
+				after, afterErr := r.App.InstalledVersion()
+				if inst != nil && inst.RetryAfterQuit && (afterErr != nil || !versionpkg.IsNewer(before, after)) {
+					return &deferredUpdate{}, false
+				}
+				if afterErr == nil && !versionpkg.IsNewer(before, after) {
 					return openAppStoreUpdates(ctx, runner), false
 				}
 			}
@@ -499,6 +540,9 @@ func performUpdate(cmd *cobra.Command, ctx context.Context, r *checker.UpdateRes
 		r.App.Name, r.CurrentVersion, r.LatestVersion, canonicalSourceLabel(r.Source, r.SourceOverrideActive))
 
 	updateErr, rolledBack := executeUpdateFn(ctx, r, runner, bm, inst)
+	if _, ok := errors.AsType[*deferredUpdate](updateErr); ok {
+		return nil
+	}
 	if errors.Is(updateErr, checker.ErrUpdateScheduled) {
 		fmt.Fprintln(cmd.OutOrStdout(), checker.ErrUpdateScheduled)
 		return nil
@@ -527,7 +571,7 @@ func performUpdate(cmd *cobra.Command, ctx context.Context, r *checker.UpdateRes
 }
 
 // tryDirectInstall downloads r.DownloadURL and installs it over r.App.Path,
-// quitting and reopening it for direct bundle replacements. If installation fails,
+// quitting and reopening it only for manual replacements. If installation fails,
 // hand off to the app or download page while preserving the failure so callers
 // do not record the manual handoff as a completed installation.
 func tryDirectInstall(ctx context.Context, r *checker.UpdateResult, runner checker.CmdRunner, bm *backup.Manager, inst *installer.Installer) (err error, rolledBack bool) {
@@ -542,6 +586,9 @@ func tryDirectInstall(ctx context.Context, r *checker.UpdateResult, runner check
 		}
 		return nil, false
 	}
+	if _, ok := errors.AsType[*deferredUpdate](err); ok {
+		return err, false
+	}
 	mayRequireRollback := installer.MayRequireRollback(err)
 	if mayRequireRollback {
 		rolledBack = rollbackAfterFailedInstall(ctx, bm, r.App.Name)
@@ -549,7 +596,12 @@ func tryDirectInstall(ctx context.Context, r *checker.UpdateResult, runner check
 	if mayRequireRollback && !rolledBack {
 		return err, false // do not launch a possibly damaged app
 	}
-	if ctx.Err() != nil || errors.Is(err, installer.ErrPackageAuthorization) {
+	if !mayRequireRollback && inst.BeforeInstall != nil {
+		if blocked := inst.BeforeInstall(); blocked != nil {
+			return blocked, false
+		}
+	}
+	if inst.RetryAfterQuit || ctx.Err() != nil || errors.Is(err, installer.ErrPackageAuthorization) {
 		return err, rolledBack // cancellation is not a request for manual handoff
 	}
 	if errors.Is(err, installer.ErrAppManagement) {
@@ -589,15 +641,23 @@ func rollbackAfterFailedInstall(ctx context.Context, bm *backup.Manager, appName
 	return true
 }
 
-// brewUpgrade quits the app, upgrades (or reinstalls for ARM migration), and reopens it.
-func brewUpgrade(ctx context.Context, a *app.App, runner checker.CmdRunner, reinstall bool) error {
-	wasRunning := quitAppIfRunning(ctx, a, runner)
-
+// brewUpgrade only quits and reopens an app for a manual upgrade or ARM migration.
+func brewUpgrade(ctx context.Context, a *app.App, runner checker.CmdRunner, reinstall bool, inst *installer.Installer) error {
 	action := "upgrade"
 	if reinstall {
 		action = "reinstall"
 	}
-	output, err := runner.Run(ctx, "brew", action, "--cask", a.CaskName)
+	args := []string{action, "--cask"}
+	var wasRunning bool
+	if inst != nil && inst.BeforeInstall != nil {
+		if err := inst.BeforeInstall(); err != nil {
+			return err
+		}
+		args = append(args, "--no-quit")
+	} else {
+		wasRunning = quitAppIfRunning(ctx, a, runner)
+	}
+	output, err := runner.Run(ctx, "brew", append(args, a.CaskName)...)
 	if err != nil {
 		// Reopen if we quit it but upgrade failed.
 		if wasRunning {
@@ -678,6 +738,9 @@ func describeAction(r *checker.UpdateResult) string {
 	switch r.Source {
 	case "brew", "brew-info":
 		if r.App.InstalledViaBrew && r.App.CaskName != "" {
+			if flagAuto && desktopUpdate(r.App) {
+				return fmt.Sprintf("brew upgrade --cask --no-quit %s", r.App.CaskName)
+			}
 			return fmt.Sprintf("brew upgrade --cask %s", r.App.CaskName)
 		}
 		if caskDirectInstall(r) {

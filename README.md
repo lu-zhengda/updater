@@ -158,6 +158,11 @@ migrations, manual/notify-only policies, and sources requiring an external
 updater; a selected app reports why it was skipped. Add `--dry-run` to preview
 the action. Without a selector, `--auto` considers all eligible apps.
 
+Automatic updates leave running desktop apps open and quietly pending. With
+Update Automatically enabled, the menu bar app rechecks each deferred app
+when it quits. One-shot `--auto` and scheduled runs leave it for the next
+run. A manual **Update** can still quit and reopen the app.
+
 Scripting/JSON:
 
 ```sh

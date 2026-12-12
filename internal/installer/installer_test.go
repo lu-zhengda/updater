@@ -1465,3 +1465,54 @@ func TestInstallDMG_DetachRetryAndForceFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestBeforeInstallDefersAfterVerification(t *testing.T) {
+	for _, pkg := range []bool{false, true} {
+		t.Run(fmt.Sprintf("package=%t", pkg), func(t *testing.T) {
+			dir := t.TempDir()
+			dst := filepath.Join(dir, "Target.app")
+			if err := os.Mkdir(dst, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			original, err := os.Stat(dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			verified := false
+			verify := func(context.Context, string, string) error {
+				verified = true
+				return nil
+			}
+			deferred := errors.New("deferred")
+			inst := New(&checker.MockCmdRunner{}, nil)
+			inst.BeforeInstall = func() error {
+				if !verified {
+					t.Fatal("final guard ran before verification")
+				}
+				return deferred
+			}
+			if pkg {
+				inst.verifier = pkgVerifierFunc(verify)
+				err = inst.installPKG(t.Context(), "fixture.pkg", dst)
+			} else {
+				inst.verifier = appVerifierFunc(verify)
+				inst.runner = &checker.RealCmdRunner{}
+				src := filepath.Join(t.TempDir(), "Target.app")
+				if err := os.Mkdir(src, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				err = inst.replaceApp(t.Context(), src, dst, func() { t.Fatal("asked a running app to quit") })
+			}
+			if !errors.Is(err, deferred) || MayRequireRollback(err) {
+				t.Fatalf("unexpected install result: %v", err)
+			}
+			after, err := os.Stat(dst)
+			if err != nil || !os.SameFile(original, after) {
+				t.Fatal("replaced the installed bundle")
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+				t.Fatalf("unexpected staging leftovers: %v %v", entries, err)
+			}
+		})
+	}
+}

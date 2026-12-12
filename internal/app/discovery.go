@@ -115,6 +115,15 @@ func parseApp(appPath string) (*App, error) {
 	return a, nil
 }
 
+// MatchesInstallation checks the original bundle identity and both version fields on disk.
+func (a *App) MatchesInstallation() bool {
+	if a.Path == "" || a.BundleID == "" || (a.Version == "" && a.Build == "") {
+		return false
+	}
+	info, err := readInfoPlist(filepath.Join(a.Path, "Contents", "Info.plist"))
+	return err == nil && info.BundleID == a.BundleID && info.ShortVersionString == a.Version && info.BundleVersion == a.Build
+}
+
 // InstalledVersion reads the current version of the same app at its discovered path.
 func (a *App) InstalledVersion() (string, error) {
 	if a.Path == "" || a.BundleID == "" {

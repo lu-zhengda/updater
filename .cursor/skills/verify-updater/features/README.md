@@ -34,3 +34,4 @@ Each feature file has an H1, one paragraph, then four H2 sections: `Sub-features
 - [Update Updater](./self-update.md) covers `updater upgrade` and the menu-bar `update --bundle-id` command moving an older signed bundle to the published version.
 - [PKG-in-DMG and admin authorization boundary](./pkg-in-dmg-admin-boundary.md) covers local-build verification of DMG-packaged `.pkg` selection, `VerifyInstallerPackage`, the `osascript` / `sudo -n` authorization boundary, and background auto-update quiet-skip behavior.
 - [Cask name-match confirmation](./cask-name-match.md) covers local-build verification that name-guessed Homebrew casks are confirmed against app artifacts or uninstall bundle IDs, dropping unrelated matches quietly while preserving legitimate cask matches.
+- [Defer an update until quit](./defer-until-quit.md) covers local-build verification of running-app deferral, exit retry, relaunch and pin races with a disposable kitty bundle.

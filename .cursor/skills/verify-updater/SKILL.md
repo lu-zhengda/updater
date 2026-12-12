@@ -50,6 +50,8 @@ The feature map in `features/` is the source for the user journeys. The script r
 
 For local-build verification of `.pkg` updates inside a DMG, the macOS administrator authorization boundary, and background auto-update quiet-skip behavior, follow [PKG-in-DMG and admin authorization boundary](features/pkg-in-dmg-admin-boundary.md). Unattended runs stop at the macOS admin password prompt and report explicitly that the prompt itself was not clicked. For local-build verification that name-guessed Homebrew casks are confirmed against the installed app's filename or bundle ID before reporting updates, follow [Cask name-match confirmation](features/cask-name-match.md).
 
+For a local build, follow [Defer an update until quit](features/defer-until-quit.md) to exercise the unattended CLI, schedule and menu bar paths with a disposable signed app.
+
 `brew upgrade` runs before `brew install` so an older Homebrew receipt is still in place for the upgrade. The install and upgrade commands are only:
 
 ```sh

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,7 +42,10 @@ func runMenubarApp() error {
 			return
 		}
 		requestNotificationPermission()
-		menu := &menubarApp{notified: map[string]string{}}
+		menu := &menubarApp{notified: map[string]string{}, quitWake: make(chan struct{}, 1)}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go menu.watchDeferred(ctx, 2*time.Second)
 		go menu.handleActions()
 		go menu.refresh()
 		go func() {
@@ -118,6 +122,10 @@ type menubarApp struct {
 	results     []*checker.UpdateResult
 	visuals     map[string]panelVisual
 	notified    map[string]string
+	deferred    deferredUpdates
+	quitWake    chan struct{}
+	retryID     string
+	retryDone   chan struct{}
 }
 
 func menubarCheckInterval() time.Duration {
@@ -159,6 +167,7 @@ func (m *menubarApp) refresh() {
 		_, _ = fmt.Fprintf(os.Stderr, "check: %v\n", err)
 		m.mu.Lock()
 		m.results = nil
+		m.deferred = nil
 		m.mu.Unlock()
 		m.publish("upToDate", 0)
 		return
@@ -204,12 +213,14 @@ func (m *menubarApp) runCheck(ctx context.Context) ([]*checker.UpdateResult, err
 		}
 	})
 
+	checkedWith := cfg
 	cfg, err = config.Load(config.DefaultPath())
 	if err != nil {
 		return nil, fmt.Errorf("failed to load config: %w", err)
 	}
+	waiting := make(deferredUpdates)
 	if cfg.YOLOMode {
-		autoUpdateAfterNotify(ctx, cfg, results)
+		backgroundBatch{waiting: waiting, checkedWith: checkedWith}.apply(ctx, cfg, results)
 	}
 	writeCheckCache(cacheEntriesFromResults(results, cfg.IsPinned))
 
@@ -223,6 +234,13 @@ func (m *menubarApp) runCheck(ctx context.Context) ([]*checker.UpdateResult, err
 	m.mu.Lock()
 	m.cfg = cfg
 	m.results = results
+	m.deferred = waiting
+	if len(waiting) > 0 {
+		select {
+		case m.quitWake <- struct{}{}:
+		default:
+		}
+	}
 	m.mu.Unlock()
 	return updatable, nil
 }
@@ -231,6 +249,9 @@ func (m *menubarApp) notifyNewUpdates(updatable []*checker.UpdateResult) {
 	m.mu.Lock()
 	var fresh []string
 	for _, result := range updatable {
+		if m.deferred[result] != nil {
+			continue
+		}
 		if m.notified[result.App.BundleID] != result.LatestVersion {
 			m.notified[result.App.BundleID] = result.LatestVersion
 			fresh = append(fresh, result.App.Name)
@@ -335,6 +356,11 @@ func (m *menubarApp) mutate(fn func(*config.Config)) {
 	}
 	m.mu.Lock()
 	m.cfg = cfg
+	for r := range m.deferred {
+		if !cfg.YOLOMode || !backgroundEligible(cfg, r) {
+			delete(m.deferred, r)
+		}
+	}
 	m.mu.Unlock()
 	m.publish("", 0)
 }
@@ -361,7 +387,7 @@ func (m *menubarApp) setLogin(enabled bool) {
 }
 
 func (m *menubarApp) runUpdates(ids []string) {
-	if len(ids) == 0 || !m.beginUpdate() {
+	if len(ids) == 0 || !m.beginUpdate(ids) {
 		return
 	}
 	finished := false
@@ -415,13 +441,18 @@ func (m *menubarApp) runUpdates(ids []string) {
 	m.refresh()
 }
 
-func (m *menubarApp) beginUpdate() bool {
+func (m *menubarApp) beginUpdate(ids []string) bool {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.updating {
+		m.mu.Unlock()
 		return false
 	}
 	m.updating = true
+	id, done := m.retryID, m.retryDone
+	m.mu.Unlock()
+	if done != nil && slices.Contains(ids, id) {
+		<-done
+	}
 	return true
 }
 
