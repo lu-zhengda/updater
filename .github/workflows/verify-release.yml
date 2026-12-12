@@ -1,0 +1,66 @@
+name: Verify published release
+
+# Manual re-verification of a published release. Releases are created by
+# release-publish.yml with GITHUB_TOKEN, which does not trigger
+# `release: published`; that workflow runs the same script in its
+# verify-cask-install job.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Published version (leave blank for latest)"
+        type: string
+        required: false
+        default: ""
+      previous:
+        description: "Version to upgrade from (leave blank for the prior release)"
+        type: string
+        required: false
+        default: ""
+      install_cask:
+        description: "Install the previous cask, upgrade, and install this cask"
+        type: boolean
+        default: true
+
+concurrency:
+  group: verify-published-updater
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the published release, then install and upgrade the cask
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          PREVIOUS: ${{ inputs.previous }}
+          INSTALL_CASK: ${{ inputs.install_cask }}
+        run: |
+          set -euo pipefail
+          version=${VERSION#v}
+          if [ -z "$version" ]; then
+            version=$(gh release view --repo lu-zhengda/updater --json tagName --jq .tagName)
+            version=${version#v}
+          fi
+          case "$version" in
+            ""|*[!0-9.]*)
+              echo "refusing unexpected version"
+              exit 1
+              ;;
+          esac
+          sh scripts/verify-published-release.sh "v${version}"
+          if [ "$INSTALL_CASK" = true ]; then
+            if [ -n "$PREVIOUS" ]; then
+              sh scripts/verify-release.sh --install-cask --previous "${PREVIOUS#v}" "$version"
+            else
+              sh scripts/verify-release.sh --install-cask "$version"
+            fi
+          fi
