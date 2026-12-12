@@ -249,3 +249,36 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag }}
         run: sh scripts/verify-published-release.sh "$RELEASE_TAG"
+
+  # Installs the previous cask, upgrades to this tag, then installs this
+  # cask on its own. macos-latest is macOS 26, which the cask requires.
+  # A release created with GITHUB_TOKEN does not trigger `release: published`,
+  # so this job is the automatic install check. verify-release.yml runs the
+  # same script for a manual re-check.
+  verify-cask-install:
+    name: verify-cask-install
+    needs: [release, verify-published-release]
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Install, upgrade, and launch the published cask
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          case "$RELEASE_TAG" in
+            v*) ;;
+            *)
+              echo "refusing unexpected tag"
+              exit 1
+              ;;
+          esac
+          sh scripts/verify-release.sh --install-cask "${RELEASE_TAG#v}"

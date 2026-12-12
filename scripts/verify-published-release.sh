@@ -16,6 +16,12 @@
 # (1-7) and VERIFY_PUBLISHED_SLEEP (0, 5, or 10) exist so the self-test
 # can shrink that bound. The release job does not set them.
 #
+# When the live cask is newer than the requested version, the cask file is
+# read from the tap commit that set that version. A live cask that is still
+# older is retried, so a release that just shipped still waits for the tap.
+# VERIFY_PUBLISHED_TAP_REMOTE overrides the tap URL for the self-test.
+# The release job does not set it.
+#
 # curl is invoked with an empty token environment, -q, and https only.
 # Signing secrets and HOMEBREW_TAP_TOKEN are not read.
 # shellcheck shell=sh
@@ -45,6 +51,7 @@ esac
 
 min_bytes=1048576
 cask_url=https://api.github.com/repos/lu-zhengda/homebrew-tap/contents/Casks/updater.rb
+tap_remote=${VERIFY_PUBLISHED_TAP_REMOTE:-https://github.com/lu-zhengda/homebrew-tap.git}
 
 is_component() {
 	case $1 in
@@ -137,6 +144,87 @@ sha256_of() {
 	fi
 }
 
+is_version() {
+	case $1 in
+	*.*.*) ;;
+	*)
+		return 1
+		;;
+	esac
+	case $1 in
+	*.*.*.*)
+		return 1
+		;;
+	esac
+	_major=${1%%.*}
+	_rest=${1#*.}
+	_minor=${_rest%%.*}
+	_patch=${_rest#*.}
+	is_component "$_major" && is_component "$_minor" && is_component "$_patch"
+}
+
+version_less() {
+	_a=$1
+	_b=$2
+	while [ -n "$_a" ] || [ -n "$_b" ]; do
+		_aa=${_a%%.*}
+		_bb=${_b%%.*}
+		if [ "$_a" = "$_aa" ]; then
+			_a=
+		else
+			_a=${_a#*.}
+		fi
+		if [ "$_b" = "$_bb" ]; then
+			_b=
+		else
+			_b=${_b#*.}
+		fi
+		if [ -z "$_aa" ]; then
+			_aa=0
+		fi
+		if [ -z "$_bb" ]; then
+			_bb=0
+		fi
+		if [ "$_aa" -lt "$_bb" ]; then
+			return 0
+		fi
+		if [ "$_aa" -gt "$_bb" ]; then
+			return 1
+		fi
+	done
+	return 1
+}
+
+cask_version_of() {
+	awk -F '"' '$1 ~ /^[[:space:]]*version / { print $2; exit }' "$1" | tr -d '\r'
+}
+
+# Replaces work/cask.rb with the newest tap commit whose version matches.
+# Returns 1 when the clone cannot be read (the caller retries) and 2 when
+# the history is complete and does not contain the version.
+load_historical_cask() {
+	if [ ! -d "$work/tap/.git" ]; then
+		rm -rf "$work/tap"
+		if ! env -u GITHUB_TOKEN -u GH_TOKEN -u GITHUB_ENTERPRISE_TOKEN -u HOMEBREW_TAP_TOKEN \
+			git -c credential.helper= clone --quiet "$tap_remote" "$work/tap"; then
+			rm -rf "$work/tap"
+			echo "attempt $attempt/$attempts: could not read tap history" >&2
+			return 1
+		fi
+	fi
+	for _commit in $(git -C "$work/tap" log --format=%H -- Casks/updater.rb); do
+		if ! git -C "$work/tap" show "$_commit:Casks/updater.rb" >"$work/candidate.rb" 2>/dev/null; then
+			continue
+		fi
+		_got=$(cask_version_of "$work/candidate.rb")
+		if [ "$_got" = "$version" ]; then
+			cp "$work/candidate.rb" "$work/cask.rb"
+			return 0
+		fi
+	done
+	return 2
+}
+
 last_size=
 check_asset() {
 	_label=$1
@@ -165,10 +253,28 @@ verify_once() {
 		-H "Cache-Control: no-cache"; then
 		return 1
 	fi
-	found=$(awk -F '"' '$1 ~ /^[[:space:]]*version / { print $2; exit }' "$work/cask.rb" | tr -d '\r')
+	found=$(cask_version_of "$work/cask.rb")
 	if [ "$found" != "$version" ]; then
-		echo "attempt $attempt/$attempts: cask version [${found:-missing}] != $version" >&2
-		return 1
+		if is_version "$found" && version_less "$version" "$found"; then
+			_loaded=0
+			load_historical_cask || _loaded=$?
+			if [ "$_loaded" -eq 2 ]; then
+				history_missing=1
+				echo "tap history has no updater cask at $version" >&2
+				return 1
+			fi
+			if [ "$_loaded" -ne 0 ]; then
+				return 1
+			fi
+			found=$(cask_version_of "$work/cask.rb")
+			if [ "$found" != "$version" ]; then
+				echo "attempt $attempt/$attempts: cask version [${found:-missing}] != $version" >&2
+				return 1
+			fi
+		else
+			echo "attempt $attempt/$attempts: cask version [${found:-missing}] != $version" >&2
+			return 1
+		fi
 	fi
 	got_url=$(awk -F '"' '$1 ~ /^[[:space:]]*url / { print $2; exit }' "$work/cask.rb" | tr -d '\r')
 	got_url=$(printf '%s' "$got_url" | sed "s/#{version}/${version}/g")
@@ -203,10 +309,15 @@ verify_once() {
 	return 0
 }
 
+history_missing=0
 attempt=1
 while :; do
 	if verify_once; then
 		exit 0
+	fi
+	if [ "$history_missing" -eq 1 ]; then
+		echo "FAIL verify-published-release after $attempt attempts" >&2
+		exit 1
 	fi
 	if [ "$attempt" -ge "$attempts" ]; then
 		echo "FAIL verify-published-release after $attempts attempts" >&2
