@@ -225,7 +225,9 @@ sys.stdout.write(tags[index + 1] + "\n")
 ' "$version") || fail "could not choose the previous release"
 	if [ -z "$version" ]; then
 		version=$(printf '%s\n' "$_resolved" | awk 'NR==1 { print; exit }')
-		previous=$(printf '%s\n' "$_resolved" | awk 'NR==2 { print; exit }')
+		if [ -z "$previous" ]; then
+			previous=$(printf '%s\n' "$_resolved" | awk 'NR==2 { print; exit }')
+		fi
 	else
 		previous=$(printf '%s\n' "$_resolved" | awk 'NR==1 { print; exit }')
 	fi
@@ -269,6 +271,9 @@ wait_for_published_cask() {
 		_found=$(cask_version "$cask_file")
 		if [ "$_found" = "$version" ]; then
 			return 0
+		fi
+		if [ -n "$_found" ] && version_less "$version" "$_found"; then
+			fail "tap cask is $_found; this check installs the live cask, not $version"
 		fi
 		echo "attempt $_attempt/$attempts: cask version [${_found:-missing}] != $version" >&2
 		if [ "$_attempt" -ge "$attempts" ]; then

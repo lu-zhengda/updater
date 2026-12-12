@@ -61,6 +61,10 @@ if printf '%s' "$*" | grep -F 'super-secret' >/dev/null; then
 	echo leak >>"$VERIFY_GH_LOG"
 	exit 9
 fi
+if [ -n "${VERIFY_GH_JSON:-}" ]; then
+	printf '%s\n' "$VERIFY_GH_JSON"
+	exit 0
+fi
 cat <<'JSON'
 [{"tagName":"v0.27.0","isDraft":false,"isPrerelease":false},{"tagName":"v0.26.7","isDraft":false,"isPrerelease":false},{"tagName":"v0.9.0-rc.1","isDraft":false,"isPrerelease":true}]
 JSON
@@ -260,6 +264,18 @@ grep -F 'install --cask' "$log" >/dev/null && fail "dirty runner still installed
 new_case
 run_case missing-history --install-cask --previous 0.1.0 0.27.0
 expect missing-history 1 "tap history has no updater cask at 0.1.0"
+
+new_case
+export VERIFY_GH_JSON='[{"tagName":"v0.27.0","isDraft":false,"isPrerelease":false},{"tagName":"v0.26.7","isDraft":false,"isPrerelease":false},{"tagName":"v0.26.0","isDraft":false,"isPrerelease":false}]'
+run_case keep-previous --install-cask --previous 0.26.0
+unset VERIFY_GH_JSON
+expect keep-previous 1 "tap history has no updater cask at 0.26.0"
+grep -F '0.26.7 ->' "$tmp/keep-previous.out" "$tmp/keep-previous.err" >/dev/null && fail "keep-previous replaced 0.26.0" || true
+
+new_case
+run_case old-target --install-cask --previous 0.26.0 0.26.7
+expect old-target 1 "tap cask is 0.27.0; this check installs the live cask, not 0.26.7"
+grep -F 'install --cask' "$log" >/dev/null && fail "old-target still installed" || true
 
 new_case
 run_case auto --install-cask
