@@ -66,6 +66,8 @@ type Installer struct {
 
 	// AllowAuthorizationPrompt is for user-initiated updates in a macOS session.
 	AllowAuthorizationPrompt bool
+	BeforeInstall            func() error
+	RetryAfterQuit           bool
 }
 
 // New creates a new Installer.
@@ -366,7 +368,11 @@ func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string
 	if err := inst.verifier.VerifyReplacementApp(ctx, appPath, staging); err != nil {
 		return fmt.Errorf("downloaded app failed security verification: %w", err)
 	}
-	if beforeReplace != nil {
+	if inst.BeforeInstall != nil {
+		if err := inst.BeforeInstall(); err != nil {
+			return err
+		}
+	} else if beforeReplace != nil {
 		beforeReplace()
 	}
 	if err := ctx.Err(); err != nil {
@@ -626,6 +632,11 @@ func (inst *Installer) installPKG(ctx context.Context, pkgPath, appPath string) 
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if inst.BeforeInstall != nil {
+		if err := inst.BeforeInstall(); err != nil {
+			return err
+		}
 	}
 	if inst.AllowAuthorizationPrompt {
 		out, err := inst.runner.Run(ctx, "/usr/bin/osascript", "-e", authorizePackageScript, pkgPath)
