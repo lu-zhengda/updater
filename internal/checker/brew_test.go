@@ -198,6 +198,31 @@ func TestBrewChecker_CheckEmptyCaskName(t *testing.T) {
 	}
 }
 
+type callCounter struct {
+	calls int
+	err   error
+}
+
+func (c *callCounter) Run(context.Context, string, ...string) ([]byte, error) {
+	c.calls++
+	return nil, c.err
+}
+
+func TestBrewChecker_OutdatedErrorIsNotRetried(t *testing.T) {
+	counter := &callCounter{err: fmt.Errorf("brew down")}
+	c := NewBrewChecker(counter)
+	a := &app.App{Name: "Firefox", Version: "1.0.0", CaskName: "firefox", InstalledViaBrew: true}
+	if _, err := c.Check(context.Background(), a); err == nil {
+		t.Fatal("expected error")
+	}
+	if _, err := c.Check(context.Background(), a); err == nil {
+		t.Fatal("expected cached error")
+	}
+	if counter.calls != 1 {
+		t.Fatalf("calls = %d, want 1", counter.calls)
+	}
+}
+
 func TestBrewChecker_CheckRunnerError(t *testing.T) {
 	runner := &MockCmdRunner{Err: fmt.Errorf("brew not found")}
 	c := NewBrewChecker(runner)

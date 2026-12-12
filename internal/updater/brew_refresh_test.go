@@ -47,6 +47,41 @@ func (r *staleBrewRunner) Run(_ context.Context, name string, args ...string) ([
 	}
 }
 
+type caskOutdatedCounter struct {
+	calls atomic.Int32
+}
+
+func (c *caskOutdatedCounter) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	if name == "brew" && strings.Join(args, " ") == "outdated --cask --greedy --json" {
+		c.calls.Add(1)
+		return []byte(`[{"name":"firefox","current_version":"2.0.0"},{"name":"zoom","current_version":"3.0.0"}]`), nil
+	}
+	return nil, errors.New("unexpected " + name)
+}
+
+func TestBrewCaskScanQueriesOutdatedOnce(t *testing.T) {
+	t.Setenv("HOMEBREW_NO_AUTO_UPDATE", "1")
+	runner := &caskOutdatedCounter{}
+	apps := []*app.App{
+		{Name: "Firefox", Source: app.SourceBrew, CaskName: "firefox", InstalledViaBrew: true, Version: "1.0.0"},
+		{Name: "Zoom", Source: app.SourceBrew, CaskName: "zoom", InstalledViaBrew: true, Version: "1.0.0"},
+	}
+	results := CheckAll(t.Context(), apps, BuildCheckers(runner, ""), len(apps))
+	if runner.calls.Load() != 1 {
+		t.Fatalf("brew outdated calls = %d, want 1", runner.calls.Load())
+	}
+	got := map[string]string{}
+	for _, result := range results {
+		if result.Error != nil || !result.HasUpdate || result.App == nil {
+			t.Fatalf("result: %+v", result)
+		}
+		got[result.App.CaskName] = result.LatestVersion
+	}
+	if got["firefox"] != "2.0.0" || got["zoom"] != "3.0.0" || len(results) != 2 {
+		t.Fatalf("versions = %#v from %d results", got, len(results))
+	}
+}
+
 func TestHomebrewMetadataRefresh(t *testing.T) {
 	const token = "owner/tap/tool"
 	apps := []*app.App{
