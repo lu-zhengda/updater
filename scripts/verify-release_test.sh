@@ -61,10 +61,6 @@ if printf '%s' "$*" | grep -F 'super-secret' >/dev/null; then
 	echo leak >>"$VERIFY_GH_LOG"
 	exit 9
 fi
-if [ -n "${VERIFY_GH_JSON:-}" ]; then
-	printf '%s\n' "$VERIFY_GH_JSON"
-	exit 0
-fi
 cat <<'JSON'
 [{"tagName":"v0.27.0","isDraft":false,"isPrerelease":false},{"tagName":"v0.26.7","isDraft":false,"isPrerelease":false},{"tagName":"v0.9.0-rc.1","isDraft":false,"isPrerelease":true}]
 JSON
@@ -151,6 +147,9 @@ EOF
 	git -C "$tap" config user.email test@example.com
 	git -C "$tap" config user.name test
 	git -C "$tap" config commit.gpgsign false
+	write_cask 0.26.0
+	git -C "$tap" add Casks/updater.rb
+	git -C "$tap" commit -m "older" >/dev/null
 	write_cask 0.26.7
 	git -C "$tap" add Casks/updater.rb
 	git -C "$tap" commit -m "old" >/dev/null
@@ -266,22 +265,53 @@ run_case missing-history --install-cask --previous 0.1.0 0.27.0
 expect missing-history 1 "tap history has no updater cask at 0.1.0"
 
 new_case
-export VERIFY_GH_JSON='[{"tagName":"v0.27.0","isDraft":false,"isPrerelease":false},{"tagName":"v0.26.7","isDraft":false,"isPrerelease":false},{"tagName":"v0.26.0","isDraft":false,"isPrerelease":false}]'
-run_case keep-previous --install-cask --previous 0.26.0
-unset VERIFY_GH_JSON
-expect keep-previous 1 "tap history has no updater cask at 0.26.0"
-grep -F '0.26.7 ->' "$tmp/keep-previous.out" "$tmp/keep-previous.err" >/dev/null && fail "keep-previous replaced 0.26.0" || true
-
-new_case
-run_case old-target --install-cask --previous 0.26.0 0.26.7
-expect old-target 1 "tap cask is 0.27.0; this check installs the live cask, not 0.26.7"
-grep -F 'install --cask' "$log" >/dev/null && fail "old-target still installed" || true
-
-new_case
 run_case auto --install-cask
 expect auto 0 "PASS brew upgrade updater 0.26.7 -> 0.27.0"
 grep -F 'release list --repo lu-zhengda/updater' "$ghlog" >/dev/null || fail "auto did not list releases"
 grep -F leak "$ghlog" >/dev/null && fail "gh saw a token" || true
+
+new_case
+run_case keep-previous --install-cask --previous 0.26.0
+expect keep-previous 0 "PASS brew upgrade updater 0.26.0 -> 0.27.0"
+grep -F 'PASS brew install updater 0.26.0' "$tmp/keep-previous.out" >/dev/null || fail "keep-previous did not install 0.26.0"
+grep -F 'PASS brew upgrade updater 0.26.7 -> 0.27.0' "$tmp/keep-previous.out" >/dev/null && fail "keep-previous replaced --previous" || true
+grep -F 'release list --repo lu-zhengda/updater' "$ghlog" >/dev/null || fail "keep-previous did not resolve the target"
+grep -F leak "$ghlog" >/dev/null && fail "gh saw a token" || true
+
+new_case
+write_cask 0.28.0
+git -C "$tap" add Casks/updater.rb
+git -C "$tap" commit -m "newer" >/dev/null
+run_case older-than-tap --install-cask --previous 0.26.7 0.27.0
+expect older-than-tap 0 "PASS brew upgrade updater 0.26.7 -> 0.27.0"
+grep -F 'PASS brew install updater 0.27.0' "$tmp/older-than-tap.out" >/dev/null || fail "older-than-tap skipped the requested install"
+grep -F 'PASS brew install updater 0.28.0' "$tmp/older-than-tap.out" >/dev/null && fail "older-than-tap installed the live cask" || true
+grep -F 'tap cask is not' "$tmp/older-than-tap.err" >/dev/null && fail "older-than-tap waited for the live cask" || true
+[ "$(git -C "$tap" rev-parse --abbrev-ref HEAD)" = main ] || fail "older-than-tap left the tap detached"
+got=$(awk -F '"' '$1 ~ /^[[:space:]]*version / { print $2; exit }' "$tap/Casks/updater.rb")
+[ "$got" = "0.28.0" ] || fail "older-than-tap left the tap at ${got:-missing}"
+
+new_case
+write_cask 0.28.0
+git -C "$tap" add Casks/updater.rb
+git -C "$tap" commit -m "newer" >/dev/null
+older_shallow=$tmp/older-shallow
+git clone --quiet --depth 1 "file://$tap" "$older_shallow"
+git -C "$older_shallow" config user.email test@example.com
+git -C "$older_shallow" config user.name test
+tap=$older_shallow
+run_case older-shallow --install-cask --previous 0.26.7 0.27.0
+expect older-shallow 0 "PASS brew upgrade updater 0.26.7 -> 0.27.0"
+[ "$(git -C "$older_shallow" rev-parse --is-shallow-repository)" = false ] || fail "older-shallow stayed shallow"
+[ "$(git -C "$older_shallow" rev-parse --abbrev-ref HEAD)" = main ] || fail "older-shallow left the tap detached"
+got=$(awk -F '"' '$1 ~ /^[[:space:]]*version / { print $2; exit }' "$older_shallow/Casks/updater.rb")
+[ "$got" = "0.28.0" ] || fail "older-shallow left the tap at ${got:-missing}"
+
+new_case
+run_case missing-target --install-cask --previous 0.1.0 0.25.0
+expect missing-target 1 "tap history has no updater cask at 0.25.0"
+grep -F 'tap cask is not' "$tmp/missing-target.err" >/dev/null && fail "missing-target waited for the live cask" || true
+grep -F 'install --cask' "$log" >/dev/null && fail "missing-target still installed" || true
 
 new_case
 run_case same --install-cask --previous 0.27.0 0.27.0

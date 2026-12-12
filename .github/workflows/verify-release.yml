@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Live published version (leave blank for latest). Older releases are refused."
+        description: "Published version (blank for latest). An older version is read from the tap commit that set it."
         type: string
         required: false
         default: ""
@@ -61,20 +61,17 @@ jobs:
             previous=
             install=true
           fi
-          latest=$(gh release view --repo lu-zhengda/updater --json tagName --jq .tagName)
-          latest=${latest#v}
-          case "$latest" in
+          if [ -z "$version" ]; then
+            version=$(gh release view --repo lu-zhengda/updater --json tagName --jq .tagName)
+            version=${version#v}
+          fi
+          case "$version" in
             ""|*[!0-9.]*)
-              echo "refusing unexpected latest release"
+              echo "refusing unexpected version"
               exit 1
               ;;
           esac
-          if [ -z "$version" ]; then
-            version=$latest
-          elif [ "$version" != "$latest" ]; then
-            echo "this check installs the live published cask ($latest); refusing $version"
-            exit 1
-          fi
+          # An older version is read from the tap commit that set it.
           sh scripts/verify-published-release.sh "v${version}"
           if [ "$install" = true ]; then
             if [ -n "$previous" ]; then

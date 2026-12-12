@@ -49,6 +49,13 @@ cask "updater" do
   url "https://github.com/lu-zhengda/updater/releases/download/v#{version}/updater_#{version}_darwin.tar.gz"
 end
 EOF
+cat >"$tmp/newer.rb" <<'EOF'
+cask "updater" do
+  version "0.27.0"
+  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  url "https://github.com/lu-zhengda/updater/releases/download/v#{version}/updater_#{version}_darwin.tar.gz"
+end
+EOF
 cat >"$tmp/bad-url.rb" <<'EOF'
 cask "updater" do
   version "0.25.0"
@@ -112,6 +119,10 @@ case $url in
 		;;
 	bad-sha)
 		cp "$FIX_BAD_SHA" "$out"
+		printf '%s' 200
+		;;
+	moved-on)
+		cp "$FIX_NEWER" "$out"
 		printf '%s' 200
 		;;
 	*)
@@ -187,6 +198,8 @@ export FIX_GOOD=$tmp/good.rb
 export FIX_OLD=$tmp/old.rb
 export FIX_BAD_URL=$tmp/bad-url.rb
 export FIX_BAD_SHA=$tmp/bad-sha.rb
+export FIX_NEWER=$tmp/newer.rb
+export VERIFY_PUBLISHED_TAP_REMOTE=$tmp/no-such-tap
 
 run() {
 	name=$1
@@ -278,6 +291,41 @@ grep -F 'retrying in 0s' "$tmp/retry.err" >/dev/null || fail "retry did not reco
 
 run cask-404 cask-404 v0.25.0 1 "cask HTTP 404" 1
 run curl-fail curl-fail v0.25.0 1 "tarball curl exit 28" 1
+
+init_tap() {
+	repo=$1
+	rm -rf "$repo"
+	mkdir -p "$repo/Casks"
+	git -C "$repo" init -b main >/dev/null
+	git -C "$repo" config user.email test@example.com
+	git -C "$repo" config user.name test
+	git -C "$repo" config commit.gpgsign false
+}
+
+init_tap "$tmp/tap-history"
+cp "$tmp/good.rb" "$tmp/tap-history/Casks/updater.rb"
+git -C "$tmp/tap-history" add Casks/updater.rb
+git -C "$tmp/tap-history" commit -m "0.25.0" >/dev/null
+cp "$tmp/newer.rb" "$tmp/tap-history/Casks/updater.rb"
+git -C "$tmp/tap-history" add Casks/updater.rb
+git -C "$tmp/tap-history" commit -m "0.27.0" >/dev/null
+
+init_tap "$tmp/tap-missing"
+cp "$tmp/newer.rb" "$tmp/tap-missing/Casks/updater.rb"
+git -C "$tmp/tap-missing" add Casks/updater.rb
+git -C "$tmp/tap-missing" commit -m "0.27.0" >/dev/null
+
+VERIFY_PUBLISHED_TAP_REMOTE=$tmp/tap-history \
+	run moved-on moved-on v0.25.0 0 "PASS verify-published-release version=0.25.0" 1
+cask_calls=$(grep -c 'Casks/updater.rb' "$log" || true)
+[ "$cask_calls" -eq 1 ] || fail "moved-on fetched the live cask $cask_calls times, want 1"
+grep -F 'updater_0.25.0_darwin.tar.gz' "$log" >/dev/null || fail "moved-on skipped the historical tarball"
+
+VERIFY_PUBLISHED_TAP_REMOTE=$tmp/tap-missing \
+	run history-missing moved-on v0.25.0 1 "tap history has no updater cask at 0.25.0" 2
+cask_calls=$(grep -c 'Casks/updater.rb' "$log" || true)
+[ "$cask_calls" -eq 1 ] || fail "history-missing retried the live cask $cask_calls times"
+grep -F 'updater_0.25.0_darwin.tar.gz' "$log" >/dev/null && fail "history-missing downloaded a tarball" || true
 
 run bad-attempts pass v0.25.0 2 "VERIFY_PUBLISHED_ATTEMPTS must be 1-7" 8
 [ ! -f "$log" ] || fail "rejected attempt bound still ran curl"

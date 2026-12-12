@@ -9,6 +9,11 @@
 # `updater --version` must match. The published app must verify, be stapled,
 # assess as Notarized Developer ID, and stay up under `updater menubar run`.
 #
+# When the requested version is older than the live tap, that cask is checked
+# out from the commit that set it, the same way the previous cask is. A live
+# cask that is still older is retried, so a release that just shipped still
+# waits for the tap. An explicit --previous is kept when the target is omitted.
+#
 # Signing secrets and HOMEBREW_TAP_TOKEN are not read.
 # VERIFY_RELEASE_ATTEMPTS (1-7) and VERIFY_RELEASE_SLEEP (0, 5, or 10) shrink
 # the tap retry for the self-test. The release job does not set them.
@@ -225,6 +230,7 @@ sys.stdout.write(tags[index + 1] + "\n")
 ' "$version") || fail "could not choose the previous release"
 	if [ -z "$version" ]; then
 		version=$(printf '%s\n' "$_resolved" | awk 'NR==1 { print; exit }')
+		# An explicit previous is the upgrade start. Fill it in only when omitted.
 		if [ -z "$previous" ]; then
 			previous=$(printf '%s\n' "$_resolved" | awk 'NR==2 { print; exit }')
 		fi
@@ -265,17 +271,50 @@ require_clean() {
 	fi
 }
 
-wait_for_published_cask() {
-	_attempt=1
-	while :; do
-		_found=$(cask_version "$cask_file")
-		if [ "$_found" = "$version" ]; then
+ensure_tap_history() {
+	if [ "$(git -C "$tap_repo" rev-parse --is-shallow-repository)" = true ]; then
+		git -C "$tap_repo" fetch --unshallow origin
+	fi
+}
+
+find_cask_commit() {
+	_want=$1
+	found_commit=
+	for _commit in $(git -C "$tap_repo" log --format=%H -- Casks/updater.rb); do
+		if ! git -C "$tap_repo" show "$_commit:Casks/updater.rb" >"$work/candidate.rb" 2>/dev/null; then
+			continue
+		fi
+		_got=$(cask_version "$work/candidate.rb")
+		if [ "$_got" = "$_want" ]; then
+			found_commit=$_commit
 			return 0
 		fi
-		if [ -n "$_found" ] && version_less "$version" "$_found"; then
-			fail "tap cask is $_found; this check installs the live cask, not $version"
+	done
+	return 1
+}
+
+resolve_published_commit() {
+	_attempt=1
+	while :; do
+		_head=$(cask_version "$cask_file")
+		if [ "$_head" = "$version" ]; then
+			published_commit=$(git -C "$tap_repo" rev-parse HEAD)
+			return 0
 		fi
-		echo "attempt $_attempt/$attempts: cask version [${_found:-missing}] != $version" >&2
+		if is_version "$_head" && version_less "$version" "$_head"; then
+			ensure_tap_history
+			_head=$(cask_version "$cask_file")
+			if [ "$_head" = "$version" ]; then
+				published_commit=$(git -C "$tap_repo" rev-parse HEAD)
+				return 0
+			fi
+			if find_cask_commit "$version"; then
+				published_commit=$found_commit
+				return 0
+			fi
+			fail "tap history has no updater cask at $version"
+		fi
+		echo "attempt $_attempt/$attempts: cask version [${_head:-missing}] != $version" >&2
 		if [ "$_attempt" -ge "$attempts" ]; then
 			fail "tap cask is not $version"
 		fi
@@ -288,19 +327,10 @@ wait_for_published_cask() {
 }
 
 find_previous_commit() {
-	_found=
-	for _commit in $(git -C "$tap_repo" log --format=%H -- Casks/updater.rb); do
-		git -C "$tap_repo" show "$_commit:Casks/updater.rb" >"$work/candidate.rb"
-		_got=$(cask_version "$work/candidate.rb")
-		if [ "$_got" = "$previous" ]; then
-			_found=$_commit
-			break
-		fi
-	done
-	if [ -z "$_found" ]; then
+	if ! find_cask_commit "$previous"; then
 		fail "tap history has no updater cask at $previous"
 	fi
-	previous_commit=$_found
+	previous_commit=$found_commit
 }
 
 assert_versions() {
@@ -389,6 +419,8 @@ child=
 tap_repo=
 branch=
 work=
+published_commit=
+found_commit=
 
 cleanup() {
 	_status=$?
@@ -399,6 +431,9 @@ cleanup() {
 	fi
 	if [ "$installed" = true ]; then
 		brew uninstall --cask "$cask_name" >/dev/null 2>&1 || true
+	fi
+	if [ -n "$tap_repo" ] && [ -n "$branch" ]; then
+		git -C "$tap_repo" checkout "$branch" >/dev/null 2>&1 || true
 	fi
 	if [ -n "$work" ]; then
 		rm -rf "$work"
@@ -433,12 +468,17 @@ if [ ! -f "$cask_file" ]; then
 	fail "tap is missing Casks/updater.rb"
 fi
 
-wait_for_published_cask
-if [ "$(git -C "$tap_repo" rev-parse --is-shallow-repository)" = true ]; then
-	git -C "$tap_repo" fetch --unshallow origin
+resolve_published_commit
+_tip_was_published=false
+if [ "$(git -C "$tap_repo" rev-parse HEAD)" = "$published_commit" ]; then
+	_tip_was_published=true
+fi
+ensure_tap_history
+if [ "$_tip_was_published" = true ]; then
 	if [ "$(cask_version "$cask_file")" != "$version" ]; then
 		fail "unshallow changed the published cask"
 	fi
+	published_commit=$(git -C "$tap_repo" rev-parse HEAD)
 fi
 if [ -n "$(git -C "$tap_repo" status --porcelain)" ]; then
 	fail "tap checkout is dirty"
@@ -448,23 +488,30 @@ find_previous_commit
 
 git -C "$tap_repo" checkout --detach "$previous_commit"
 if [ "$(cask_version "$cask_file")" != "$previous" ]; then
-	fail "checked out cask is not $previous"
+fail "checked out cask is not $previous"
 fi
 if [ "$(brew_info_version)" != "$previous" ]; then
-	fail "brew info did not read cask $previous"
+fail "brew info did not read cask $previous"
 fi
 brew install --cask --appdir="$appdir" "$cask_token"
 installed=true
 if [ "$(git -C "$tap_repo" rev-parse HEAD)" != "$previous_commit" ]; then
-	fail "brew install moved the tap checkout"
+fail "brew install moved the tap checkout"
 fi
 if [ -n "$(git -C "$tap_repo" status --porcelain)" ]; then
-	fail "brew install dirtied the tap"
+fail "brew install dirtied the tap"
 fi
 assert_versions "$previous"
 echo "PASS brew install updater $previous"
 
-git -C "$tap_repo" checkout "$branch"
+if [ "$(git -C "$tap_repo" rev-parse "$branch")" = "$published_commit" ]; then
+	git -C "$tap_repo" checkout "$branch"
+else
+	git -C "$tap_repo" checkout --detach "$published_commit"
+fi
+if [ "$(git -C "$tap_repo" rev-parse HEAD)" != "$published_commit" ]; then
+	fail "could not check out cask $version"
+fi
 if [ "$(cask_version "$cask_file")" != "$version" ]; then
 	fail "tap did not return to cask $version"
 fi
