@@ -3,8 +3,15 @@ name: Verify published release
 # Manual re-verification of a published release. Releases are created by
 # release-publish.yml with GITHUB_TOKEN, which does not trigger
 # `release: published`; that workflow runs the same script in its
-# verify-cask-install job.
+# verify-cask-install job. workflow_dispatch is registered from the default
+# branch, so a pull request that changes this check also runs it.
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - scripts/verify-release.sh
+      - scripts/verify-release_test.sh
+      - .github/workflows/verify-release.yml
   workflow_dispatch:
     inputs:
       version:
@@ -40,12 +47,20 @@ jobs:
       - name: Verify the published release, then install and upgrade the cask
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
           VERSION: ${{ inputs.version }}
           PREVIOUS: ${{ inputs.previous }}
           INSTALL_CASK: ${{ inputs.install_cask }}
         run: |
           set -euo pipefail
           version=${VERSION#v}
+          previous=${PREVIOUS#v}
+          install=$INSTALL_CASK
+          if [ "$EVENT" = pull_request ]; then
+            version=
+            previous=
+            install=true
+          fi
           if [ -z "$version" ]; then
             version=$(gh release view --repo lu-zhengda/updater --json tagName --jq .tagName)
             version=${version#v}
@@ -57,9 +72,9 @@ jobs:
               ;;
           esac
           sh scripts/verify-published-release.sh "v${version}"
-          if [ "$INSTALL_CASK" = true ]; then
-            if [ -n "$PREVIOUS" ]; then
-              sh scripts/verify-release.sh --install-cask --previous "${PREVIOUS#v}" "$version"
+          if [ "$install" = true ]; then
+            if [ -n "$previous" ]; then
+              sh scripts/verify-release.sh --install-cask --previous "$previous" "$version"
             else
               sh scripts/verify-release.sh --install-cask "$version"
             fi
