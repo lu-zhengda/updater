@@ -4,11 +4,13 @@ name: Verify published release
 # release-publish.yml with GITHUB_TOKEN, which does not trigger
 # `release: published`; that workflow runs the same script in its
 # verify-cask-install job. workflow_dispatch is registered from the default
-# branch, so a pull request that changes this check also runs it.
+# branch. A pull request that changes this workflow, the install check, or
+# verify-published-release.sh runs this hosted job.
 on:
   pull_request:
     branches: [main]
     paths:
+      - scripts/verify-published-release.sh
       - scripts/verify-release.sh
       - scripts/verify-release_test.sh
       - .github/workflows/verify-release.yml
