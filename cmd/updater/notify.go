@@ -179,7 +179,7 @@ func (batch backgroundBatch) apply(ctx context.Context, cfg *config.Config, upda
 			}
 			continue
 		}
-		if batch.retryAfterQuit && updateErr != nil {
+		if updateErr != nil && (ctx.Err() != nil || errors.Is(updateErr, context.Canceled) || errors.Is(updateErr, context.DeadlineExceeded)) {
 			continue
 		}
 		_ = history.Append(history.DefaultPath(), history.Entry{

@@ -290,7 +290,7 @@ func TestManualUpdateWaitsOnlyForMatchingRetry(t *testing.T) {
 	})
 }
 
-func TestDeferredFailureDoesNotReopenOrNotify(t *testing.T) {
+func TestDeferredFailureDoesNotReopenAndRecordsGenuineError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
@@ -320,7 +320,14 @@ func TestDeferredFailureDoesNotReopenOrNotify(t *testing.T) {
 					t.Fatalf("unexpected command %q", call)
 				}
 			}
-			assertNoInstall(t, n)
+			if source == "mas" {
+				assertNoInstall(t, n)
+				return
+			}
+			entries, err := history.List(history.DefaultPath())
+			if err != nil || len(entries) != 1 || entries[0].Success || len(n.notices) != 1 {
+				t.Fatalf("expected 1 durable failure entry and 1 notice, got entries=%+v notices=%+v err=%v", entries, n.notices, err)
+			}
 		})
 	}
 }
