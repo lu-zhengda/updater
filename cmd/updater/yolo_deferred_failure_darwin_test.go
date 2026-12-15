@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -294,6 +295,77 @@ func TestYOLONegativesDoNotRecordFailureOrSuccess(t *testing.T) {
 			}
 			if ver, _ := targetApp.InstalledVersion(); ver != "1.0.0" {
 				t.Fatalf("%s mutated installed version to %s", tc.name, ver)
+			}
+		})
+	}
+}
+
+func TestYOLOWrappedChildDeadlineRecordedWhileParentLive(t *testing.T) {
+	for _, mode := range []string{"ordinary_scan", "post_quit_retry"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("UPDATER_AGENT_MODE", "0")
+			resetBackgroundAdminPkgCache(t)
+
+			cfg := &config.Config{YOLOMode: true, ScheduledAutoUpdate: false}
+			if err := cfg.Save(config.DefaultPath()); err != nil {
+				t.Fatal(err)
+			}
+
+			appsDir := filepath.Join(t.TempDir(), "Applications")
+			targetPath := filepath.Join(appsDir, "RunningApp.app")
+			writeFakeAppPlist(t, targetPath, "com.example.running", "1.0.0")
+			targetApp := &app.App{Name: "RunningApp", BundleID: "com.example.running", Version: "1.0.0", Path: targetPath, Source: app.SourceGitHub, GitHubRepo: "example/running"}
+
+			withStubbedPipeline(t, []*app.App{targetApp})
+			newRunner = func() checker.CmdRunner { return &checker.MockCmdRunner{} }
+			oldBuild := menubarBuildCheckers
+			menubarBuildCheckers = func(checker.CmdRunner, string) []checker.Checker {
+				return []checker.Checker{&yoloFixtureCatalog{latest: "2.0.0"}}
+			}
+			t.Cleanup(func() { menubarBuildCheckers = oldBuild })
+
+			n := &recordingNotifier{}
+			useNotifier(t, n)
+
+			useExecuteUpdateFn(t, func(ctx context.Context, _ *checker.UpdateResult, _ checker.CmdRunner, _ *backup.Manager, inst *installer.Installer) (error, bool) {
+				if inst != nil && inst.BeforeInstall != nil {
+					if err := inst.BeforeInstall(); err != nil {
+						return err, false
+					}
+				}
+				if ctx.Err() != nil {
+					t.Fatalf("parent ctx unexpectedly done: %v", ctx.Err())
+				}
+				return fmt.Errorf("failed to download: %w", context.DeadlineExceeded), false
+			})
+
+			m := &menubarApp{notified: map[string]string{}, quitWake: make(chan struct{}, 1)}
+			if mode == "ordinary_scan" {
+				if _, err := m.runCheck(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				_, stopRunning := startBundleProcess(t, targetPath)
+				if _, err := m.runCheck(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				stopRunning()
+				m.retryExited(t.Context())
+			}
+
+			entries, err := history.List(history.DefaultPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 1 || entries[0].Success || entries[0].BundleID != "com.example.running" || entries[0].FromVersion != "1.0.0" || entries[0].ToVersion != "2.0.0" {
+				t.Fatalf("%s: expected 1 durable failed history entry for wrapped child deadline, got %+v", mode, entries)
+			}
+			if len(n.notices) != 1 {
+				t.Fatalf("%s: expected 1 failure notice for wrapped child deadline, got %+v", mode, n.notices)
+			}
+			if ver, _ := targetApp.InstalledVersion(); ver != "1.0.0" {
+				t.Fatalf("%s: expected installed version 1.0.0, got %s", mode, ver)
 			}
 		})
 	}
