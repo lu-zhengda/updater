@@ -131,42 +131,52 @@ struct PanelView: View {
     }
 
     private func updateRow(_ row: PanelRow) -> some View {
-        HStack(spacing: 10) {
-            AppIcon(path: row.iconPath, size: 30, dimmed: row.outcome == .queued)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(singleLine(row.name))
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(primaryInk(scheme))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["name-\(row.id)": $0] }
-                Text(singleLine(versionLine(row)))
-                    .font(.system(size: 11))
-                    .foregroundStyle(secondaryInk(scheme))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(1)
-                    .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["version-\(row.id)": $0] }
+        HStack(spacing: 8) {
+            Button {
+                store.activate(row)
+            } label: {
+                HStack(spacing: 10) {
+                    AppIcon(path: row.iconPath, size: 30, dimmed: row.outcome == .queued)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(singleLine(row.name))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(primaryInk(scheme))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["name-\(row.id)": $0] }
+                        Text(singleLine(versionLine(row)))
+                            .font(.system(size: 11))
+                            .foregroundStyle(secondaryInk(scheme))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(1)
+                            .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["version-\(row.id)": $0] }
+                    }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    .layoutPriority(-1)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(PanelPlainStyle())
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .layoutPriority(-1)
-            Spacer(minLength: 8)
             HStack(spacing: 8) {
                 revealedActions(row)
                 rowSymbol(row)
             }
-            .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["trail-\(row.id)": $0] }
+            .transformAnchorPreference(key: PanelFrameKey.self, value: .bounds) { slots, anchor in
+                slots["trail-\(row.id)"] = anchor
+            }
         }
         .padding(.horizontal, 8)
         .frame(height: 46)
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.pressTarget, row.id)
         .contentShape(Rectangle())
-        .simultaneousGesture(pressGesture(row.id))
         .background { if let pressed = store.pointer.plate(row.id) { HoverPlate(pressed: pressed) } }
-        .onTapGesture { store.activate(row) }
         .onContinuousHover { phase in hover(phase, id: row.id) }
         .contextMenu { rowMenu(row) }
         .accessibilityElement(children: .contain)
@@ -205,6 +215,7 @@ struct PanelView: View {
         }
         .buttonStyle(PanelPlainStyle())
         .accessibilityLabel(label)
+        .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["action-\(row)-\(label)": $0] }
         .preference(key: ActionPresenceKey.self, value: ["\(row)|\(label)"])
     }
 
@@ -231,10 +242,18 @@ struct PanelView: View {
     private func rowSymbol(_ row: PanelRow) -> some View {
         switch row.outcome {
         case .pending:
-            Image(systemName: "arrow.down.circle")
-                .font(.system(size: 17))
-                .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
-                .frame(width: 26, height: 26)
+            Button {
+                store.activate(row)
+            } label: {
+                Image(systemName: "arrow.down.circle")
+                    .font(.system(size: 17))
+                    .foregroundStyle(Color.primary.opacity(valueOpacity(scheme)))
+                    .frame(width: 26, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PanelPlainStyle())
+            .accessibilityLabel("Update \(row.name)")
+            .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["update-\(row.id)": $0] }
         case .active:
             ProgressRing(progress: row.progress)
         case .queued:
