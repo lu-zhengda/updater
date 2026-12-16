@@ -168,9 +168,25 @@ func (m *menubarApp) refresh() {
 	updatable, err := m.runCheck(ctx)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "check: %v\n", err)
+		prev := m.snapshotDeferred()
+		kept := pruneDeferredOnCheckError(prev)
 		m.mu.Lock()
 		m.results = nil
-		m.deferred = nil
+		nextDeferred := make(deferredUpdates, len(kept))
+		for oldRes, oldWait := range kept {
+			if m.deferred[oldRes] == oldWait {
+				nextDeferred[oldRes] = oldWait
+			}
+		}
+		if len(nextDeferred) == 0 {
+			m.deferred = nil
+		} else {
+			m.deferred = nextDeferred
+			select {
+			case m.quitWake <- struct{}{}:
+			default:
+			}
+		}
 		m.mu.Unlock()
 		m.publish("upToDate", 0)
 		return
@@ -234,9 +250,16 @@ func (m *menubarApp) runCheck(ctx context.Context) ([]*checker.UpdateResult, err
 			updatable = append(updatable, result)
 		}
 	}
+	prev := m.snapshotDeferred()
+	preserved := preservedDeferredAfterRefresh(prev, waiting, results, cfg)
 	m.mu.Lock()
 	m.cfg = cfg
 	m.results = results
+	for oldRes, oldWait := range preserved {
+		if m.deferred[oldRes] == oldWait && !hasDeferredMatch(waiting, oldRes.App) {
+			waiting[oldRes] = oldWait
+		}
+	}
 	m.deferred = waiting
 	if len(waiting) > 0 {
 		select {

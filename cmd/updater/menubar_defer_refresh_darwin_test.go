@@ -1,0 +1,524 @@
+//go:build darwin
+
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/lu-zhengda/updater/internal/app"
+	"github.com/lu-zhengda/updater/internal/backup"
+	"github.com/lu-zhengda/updater/internal/checker"
+	"github.com/lu-zhengda/updater/internal/config"
+	"github.com/lu-zhengda/updater/internal/history"
+	"github.com/lu-zhengda/updater/internal/installer"
+)
+
+type refreshDeferredChecker struct {
+	mu      sync.Mutex
+	failErr error
+	latest  string
+	source  string
+}
+
+func (c *refreshDeferredChecker) Name() string             { return "github" }
+func (c *refreshDeferredChecker) CanCheck(_ *app.App) bool { return true }
+func (c *refreshDeferredChecker) Check(_ context.Context, a *app.App) (*checker.UpdateResult, error) {
+	c.mu.Lock()
+	failErr := c.failErr
+	latest := c.latest
+	src := c.source
+	c.mu.Unlock()
+	if failErr != nil {
+		return nil, failErr
+	}
+	if src == "" {
+		src = "github"
+	}
+	cur, err := a.InstalledVersion()
+	if err != nil {
+		cur = a.Version
+	}
+	return &checker.UpdateResult{
+		App:            a,
+		Source:         src,
+		CurrentVersion: cur,
+		LatestVersion:  latest,
+		HasUpdate:      cur != latest,
+		DownloadURL:    "https://example.invalid/" + a.Name + "-" + latest + ".zip",
+	}, nil
+}
+
+type refreshDeferredHarness struct {
+	runningPath  string
+	m            *menubarApp
+	cat          *refreshDeferredChecker
+	notifier     *recordingNotifier
+	installs     *atomic.Int32
+	discoverMu   *sync.Mutex
+	discoverMode *string
+	stopRunning  func()
+	pid          int
+	watchCtx     context.Context
+}
+
+func newRefreshDeferredHarness(t *testing.T, failInstallErr error) *refreshDeferredHarness {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("UPDATER_AGENT_MODE", "0")
+	resetBackgroundAdminPkgCache(t)
+
+	cfg := &config.Config{YOLOMode: true, ScheduledAutoUpdate: false}
+	if err := cfg.Save(config.DefaultPath()); err != nil {
+		t.Fatal(err)
+	}
+
+	appsDir := filepath.Join(t.TempDir(), "Applications")
+	runningPath := filepath.Join(appsDir, "RunningApp.app")
+	writeFakeAppPlist(t, runningPath, "com.example.running", "1.0.0")
+
+	var discoverMu sync.Mutex
+	discoverMode := "normal"
+	withStubbedPipeline(t, nil)
+	discoverAll = func(_ context.Context, _ *config.Config, _ checker.CmdRunner) ([]*app.App, error) {
+		discoverMu.Lock()
+		mode := discoverMode
+		discoverMu.Unlock()
+		switch mode {
+		case "absent":
+			return nil, nil
+		case "error":
+			return nil, errors.New("transient discovery error")
+		}
+		found, err := app.Discover(appsDir)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range found {
+			item.Source = app.SourceGitHub
+			item.GitHubRepo = "example/" + item.Name
+		}
+		return found, nil
+	}
+	newRunner = func() checker.CmdRunner { return &yoloRunner{} }
+
+	cat := &refreshDeferredChecker{latest: "2.0.0", source: "github"}
+	oldBuild := menubarBuildCheckers
+	menubarBuildCheckers = func(checker.CmdRunner, string) []checker.Checker {
+		return []checker.Checker{cat}
+	}
+	t.Cleanup(func() { menubarBuildCheckers = oldBuild })
+
+	n := &recordingNotifier{}
+	useNotifier(t, n)
+
+	var installs atomic.Int32
+	useExecuteUpdateFn(t, func(_ context.Context, r *checker.UpdateResult, _ checker.CmdRunner, _ *backup.Manager, inst *installer.Installer) (error, bool) {
+		if inst != nil && inst.BeforeInstall != nil {
+			if err := inst.BeforeInstall(); err != nil {
+				return err, false
+			}
+		}
+		installs.Add(1)
+		if failInstallErr != nil {
+			return failInstallErr, false
+		}
+		writeFakeAppPlist(t, r.App.Path, r.App.BundleID, r.LatestVersion)
+		return nil, false
+	})
+
+	pid, stopRunning := startBundleProcess(t, runningPath)
+	m := &menubarApp{notified: map[string]string{}, quitWake: make(chan struct{}, 1)}
+
+	watchCtx, watchCancel := context.WithCancel(t.Context())
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		m.watchDeferred(watchCtx, 10*time.Millisecond)
+	}()
+	t.Cleanup(func() {
+		watchCancel()
+		<-watchDone
+	})
+
+	m.refresh()
+	m.mu.Lock()
+	seeded := len(m.deferred)
+	m.mu.Unlock()
+	if seeded != 1 || installs.Load() != 0 || runningBundlePID(runningPath, pid) != pid {
+		t.Fatalf("seed failed: deferred=%d installs=%d runningPID=%d want 1, 0, %d",
+			seeded, installs.Load(), runningBundlePID(runningPath, pid), pid)
+	}
+
+	return &refreshDeferredHarness{
+		runningPath:  runningPath,
+		m:            m,
+		cat:          cat,
+		notifier:     n,
+		installs:     &installs,
+		discoverMu:   &discoverMu,
+		discoverMode: &discoverMode,
+		stopRunning:  stopRunning,
+		pid:          pid,
+		watchCtx:     watchCtx,
+	}
+}
+
+func (h *refreshDeferredHarness) waitAfterQuit(t *testing.T, expectInstall bool) {
+	t.Helper()
+	h.stopRunning()
+	if got := runningBundlePID(h.runningPath, 0); got > 0 {
+		t.Fatalf("fixture process still running after stop: pid=%d", got)
+	}
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if expectInstall && h.installs.Load() > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	h.m.retryExited(h.watchCtx)
+	h.m.retryExited(h.watchCtx)
+}
+
+func TestMenubarDeferredPreservedAcrossInconclusiveRefresh(t *testing.T) {
+	cases := []struct {
+		name      string
+		intervene func(h *refreshDeferredHarness)
+	}{
+		{
+			name: "control_successful_later_refresh",
+			intervene: func(h *refreshDeferredHarness) {
+				h.m.refresh()
+			},
+		},
+		{
+			name: "later_refresh_checker_error",
+			intervene: func(h *refreshDeferredHarness) {
+				h.cat.mu.Lock()
+				h.cat.failErr = errors.New("transient checker error")
+				h.cat.mu.Unlock()
+				h.m.refresh()
+				h.cat.mu.Lock()
+				h.cat.failErr = nil
+				h.cat.mu.Unlock()
+			},
+		},
+		{
+			name: "later_refresh_momentarily_absent",
+			intervene: func(h *refreshDeferredHarness) {
+				h.discoverMu.Lock()
+				*h.discoverMode = "absent"
+				h.discoverMu.Unlock()
+				h.m.refresh()
+				h.discoverMu.Lock()
+				*h.discoverMode = "normal"
+				h.discoverMu.Unlock()
+			},
+		},
+		{
+			name: "later_refresh_discover_error",
+			intervene: func(h *refreshDeferredHarness) {
+				h.discoverMu.Lock()
+				*h.discoverMode = "error"
+				h.discoverMu.Unlock()
+				h.m.refresh()
+				h.discoverMu.Lock()
+				*h.discoverMode = "normal"
+				h.discoverMu.Unlock()
+			},
+		},
+		{
+			name: "no_duplicate_queue_across_inconclusive_then_healthy_refresh",
+			intervene: func(h *refreshDeferredHarness) {
+				h.cat.mu.Lock()
+				h.cat.failErr = errors.New("transient checker error")
+				h.cat.mu.Unlock()
+				h.m.refresh()
+				h.cat.mu.Lock()
+				h.cat.failErr = nil
+				h.cat.mu.Unlock()
+				h.m.refresh()
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRefreshDeferredHarness(t, nil)
+			tc.intervene(h)
+
+			h.m.mu.Lock()
+			afterDeferred := len(h.m.deferred)
+			h.m.mu.Unlock()
+			if afterDeferred != 1 || h.installs.Load() != 0 {
+				t.Fatalf("after intervening refresh: deferred=%d installs=%d, want 1 and 0", afterDeferred, h.installs.Load())
+			}
+
+			h.waitAfterQuit(t, true)
+
+			runningApp := &app.App{Name: "RunningApp", BundleID: "com.example.running", Path: h.runningPath}
+			ver, err := runningApp.InstalledVersion()
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries, err := history.List(history.DefaultPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if h.installs.Load() != 1 || ver != "2.0.0" || len(entries) != 1 || !entries[0].Success {
+				t.Fatalf("after quit: installs=%d ver=%s history=%+v, want 1, 2.0.0, 1 success entry",
+					h.installs.Load(), ver, entries)
+			}
+			h.m.mu.Lock()
+			remainingDeferred := len(h.m.deferred)
+			h.m.mu.Unlock()
+			if remainingDeferred != 0 {
+				t.Fatalf("deferred len after completed quit retry = %d, want 0", remainingDeferred)
+			}
+		})
+	}
+}
+
+func TestMenubarDeferredNotPreservedWhenConclusiveOrInvalidated(t *testing.T) {
+	cases := []struct {
+		name               string
+		expectDeferredZero bool
+		mutateAndRefresh   func(t *testing.T, h *refreshDeferredHarness)
+	}{
+		{
+			name:               "explicit_successful_no_update",
+			expectDeferredZero: true,
+			mutateAndRefresh: func(_ *testing.T, h *refreshDeferredHarness) {
+				h.cat.mu.Lock()
+				h.cat.latest = "1.0.0"
+				h.cat.mu.Unlock()
+				h.m.refresh()
+				h.cat.mu.Lock()
+				h.cat.latest = "2.0.0"
+				h.cat.mu.Unlock()
+			},
+		},
+		{
+			name:               "manual_upgrade_before_inconclusive_refresh",
+			expectDeferredZero: true,
+			mutateAndRefresh: func(t *testing.T, h *refreshDeferredHarness) {
+				writeFakeAppPlist(t, h.runningPath, "com.example.running", "2.0.0")
+				h.cat.mu.Lock()
+				h.cat.failErr = errors.New("transient checker error")
+				h.cat.mu.Unlock()
+				h.m.refresh()
+				h.cat.mu.Lock()
+				h.cat.failErr = nil
+				h.cat.mu.Unlock()
+			},
+		},
+		{
+			name:               "true_uninstall_before_inconclusive_refresh",
+			expectDeferredZero: true,
+			mutateAndRefresh: func(t *testing.T, h *refreshDeferredHarness) {
+				if err := os.RemoveAll(h.runningPath); err != nil {
+					t.Fatal(err)
+				}
+				h.discoverMu.Lock()
+				*h.discoverMode = "absent"
+				h.discoverMu.Unlock()
+				h.m.refresh()
+				h.discoverMu.Lock()
+				*h.discoverMode = "normal"
+				h.discoverMu.Unlock()
+			},
+		},
+		{
+			name:               "replaced_with_different_bundle_id_before_inconclusive_refresh",
+			expectDeferredZero: true,
+			mutateAndRefresh: func(t *testing.T, h *refreshDeferredHarness) {
+				writeFakeAppPlist(t, h.runningPath, "com.example.otherapp", "1.0.0")
+				h.cat.mu.Lock()
+				h.cat.failErr = errors.New("transient checker error")
+				h.cat.mu.Unlock()
+				h.m.refresh()
+				h.cat.mu.Lock()
+				h.cat.failErr = nil
+				h.cat.mu.Unlock()
+			},
+		},
+		{
+			name:               "true_uninstall_after_inconclusive_refresh_before_quit",
+			expectDeferredZero: false,
+			mutateAndRefresh: func(t *testing.T, h *refreshDeferredHarness) {
+				h.cat.mu.Lock()
+				h.cat.failErr = errors.New("transient checker error")
+				h.cat.mu.Unlock()
+				h.m.refresh()
+				h.cat.mu.Lock()
+				h.cat.failErr = nil
+				h.cat.mu.Unlock()
+				if err := os.RemoveAll(h.runningPath); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:               "yolo_disabled_before_inconclusive_refresh",
+			expectDeferredZero: true,
+			mutateAndRefresh: func(t *testing.T, h *refreshDeferredHarness) {
+				cfg := &config.Config{YOLOMode: false, ScheduledAutoUpdate: false}
+				if err := cfg.Save(config.DefaultPath()); err != nil {
+					t.Fatal(err)
+				}
+				h.cat.mu.Lock()
+				h.cat.failErr = errors.New("transient checker error")
+				h.cat.mu.Unlock()
+				h.m.refresh()
+				h.cat.mu.Lock()
+				h.cat.failErr = nil
+				h.cat.mu.Unlock()
+			},
+		},
+		{
+			name:               "yolo_disabled_after_inconclusive_refresh_before_quit",
+			expectDeferredZero: false,
+			mutateAndRefresh: func(t *testing.T, h *refreshDeferredHarness) {
+				h.discoverMu.Lock()
+				*h.discoverMode = "error"
+				h.discoverMu.Unlock()
+				h.m.refresh()
+				h.discoverMu.Lock()
+				*h.discoverMode = "normal"
+				h.discoverMu.Unlock()
+				cfg := &config.Config{YOLOMode: false, ScheduledAutoUpdate: false}
+				if err := cfg.Save(config.DefaultPath()); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:               "pinned_before_inconclusive_refresh",
+			expectDeferredZero: true,
+			mutateAndRefresh: func(t *testing.T, h *refreshDeferredHarness) {
+				cfg := &config.Config{YOLOMode: true, ScheduledAutoUpdate: false}
+				cfg.Pin("com.example.running")
+				if err := cfg.Save(config.DefaultPath()); err != nil {
+					t.Fatal(err)
+				}
+				h.cat.mu.Lock()
+				h.cat.failErr = errors.New("transient checker error")
+				h.cat.mu.Unlock()
+				h.m.refresh()
+				h.cat.mu.Lock()
+				h.cat.failErr = nil
+				h.cat.mu.Unlock()
+			},
+		},
+		{
+			name:               "ignored_before_inconclusive_refresh",
+			expectDeferredZero: true,
+			mutateAndRefresh: func(t *testing.T, h *refreshDeferredHarness) {
+				cfg := &config.Config{YOLOMode: true, ScheduledAutoUpdate: false}
+				cfg.Ignore("com.example.running")
+				if err := cfg.Save(config.DefaultPath()); err != nil {
+					t.Fatal(err)
+				}
+				h.m.refresh()
+			},
+		},
+		{
+			name:               "incompatible_source_config_change",
+			expectDeferredZero: true,
+			mutateAndRefresh: func(t *testing.T, h *refreshDeferredHarness) {
+				cfg := &config.Config{
+					YOLOMode:       true,
+					GitHubMappings: map[string]string{"com.example.running": "other/repo"},
+				}
+				if err := cfg.Save(config.DefaultPath()); err != nil {
+					t.Fatal(err)
+				}
+				h.cat.mu.Lock()
+				h.cat.failErr = errors.New("transient checker error")
+				h.cat.mu.Unlock()
+				h.m.refresh()
+				h.cat.mu.Lock()
+				h.cat.failErr = nil
+				h.cat.mu.Unlock()
+			},
+		},
+		{
+			name:               "incompatible_source_config_change_after_inconclusive_refresh",
+			expectDeferredZero: false,
+			mutateAndRefresh: func(t *testing.T, h *refreshDeferredHarness) {
+				h.cat.mu.Lock()
+				h.cat.failErr = errors.New("transient checker error")
+				h.cat.mu.Unlock()
+				h.m.refresh()
+				h.cat.mu.Lock()
+				h.cat.failErr = nil
+				h.cat.mu.Unlock()
+				cfg := &config.Config{
+					YOLOMode:       true,
+					GitHubMappings: map[string]string{"com.example.running": "other/repo"},
+				}
+				if err := cfg.Save(config.DefaultPath()); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRefreshDeferredHarness(t, nil)
+			tc.mutateAndRefresh(t, h)
+
+			if tc.expectDeferredZero {
+				h.m.mu.Lock()
+				got := len(h.m.deferred)
+				h.m.mu.Unlock()
+				if got != 0 {
+					t.Fatalf("expected deferred to be cleared immediately, got len=%d", got)
+				}
+			}
+
+			h.waitAfterQuit(t, false)
+
+			entries, err := history.List(history.DefaultPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if h.installs.Load() != 0 || len(entries) != 0 {
+				t.Fatalf("stale deferred attempt ran unexpectedly: installs=%d history=%+v", h.installs.Load(), entries)
+			}
+		})
+	}
+}
+
+func TestMenubarPreservedDeferredFailureStillRecordsOnce(t *testing.T) {
+	h := newRefreshDeferredHarness(t, errors.New("genuine installer failure"))
+	h.cat.mu.Lock()
+	h.cat.failErr = errors.New("transient checker error")
+	h.cat.mu.Unlock()
+	h.m.refresh()
+	h.cat.mu.Lock()
+	h.cat.failErr = nil
+	h.cat.mu.Unlock()
+
+	noticesBefore := len(h.notifier.notices)
+	h.waitAfterQuit(t, true)
+
+	entries, err := history.List(history.DefaultPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.installs.Load() != 1 || len(entries) != 1 || entries[0].Success {
+		t.Fatalf("preserved post-quit failure mismatch: installs=%d history=%+v", h.installs.Load(), entries)
+	}
+	if len(h.notifier.notices) != noticesBefore+1 {
+		t.Fatalf("expected 1 failure notice, got delta=%d", len(h.notifier.notices)-noticesBefore)
+	}
+}
