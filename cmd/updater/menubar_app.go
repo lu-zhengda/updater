@@ -109,7 +109,10 @@ func ensurePath() {
 	}
 }
 
-var menubarBuildCheckers = updater.BuildCheckers
+var (
+	menubarBuildCheckers = updater.BuildCheckers
+	menubarExecUpdate    = (*menubarApp).execUpdate
+)
 
 type menubarApp struct {
 	mu          sync.Mutex
@@ -138,7 +141,7 @@ func menubarCheckInterval() time.Duration {
 
 func (m *menubarApp) refresh() {
 	m.mu.Lock()
-	if m.refreshing {
+	if m.refreshing || m.updating {
 		m.mu.Unlock()
 		return
 	}
@@ -297,7 +300,9 @@ func (m *menubarApp) handleActions() {
 		case "check":
 			go m.refresh()
 		case "update":
-			go m.runUpdates([]string{action.arg})
+			if action.arg != "" {
+				go m.runUpdates([]string{action.arg})
+			}
 		case "updateAll":
 			go m.runUpdates(m.pendingIDs())
 		case "pin":
@@ -427,7 +432,7 @@ func (m *menubarApp) runUpdates(ids []string) {
 		}
 		m.mu.Unlock()
 		m.publish("updating", 0)
-		if err := m.execUpdate(ctx, id); err != nil {
+		if err := menubarExecUpdate(m, ctx, id); err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "update %s failed: %v\n", id, err)
 			m.mu.Lock()
 			m.visuals[id] = panelVisual{outcome: "pending"}
