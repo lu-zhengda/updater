@@ -208,9 +208,15 @@ func TestMenubarRowClickExactOnceAndUpdateAllAndManualAdminPkg(t *testing.T) {
 
 	enqueuePanelAction("update", "com.example.alpha")
 	<-alphaStarted
-	enqueuePanelAction("update", "com.example.alpha")
-	enqueuePanelAction("updateAll", "")
+	m.runUpdates([]string{"com.example.alpha"})
+	m.runUpdates(m.pendingIDs())
 	m.refresh()
+	mu.Lock()
+	gotWhileBlocked := slices.Clone(installedIDs)
+	mu.Unlock()
+	if len(gotWhileBlocked) != 0 {
+		t.Fatalf("concurrent requests ran while Alpha was blocked: %v", gotWhileBlocked)
+	}
 	close(releaseAlpha)
 
 	waitCondition(t, 5*time.Second, func() bool {
