@@ -61,11 +61,79 @@ type refreshDeferredHarness struct {
 	cat          *refreshDeferredChecker
 	notifier     *recordingNotifier
 	installs     *atomic.Int32
+	installDelay *atomic.Int64
 	discoverMu   *sync.Mutex
 	discoverMode *string
 	stopRunning  func()
+	stopWatch    func(t *testing.T, timeout time.Duration)
 	pid          int
-	watchCtx     context.Context
+}
+
+func waitDeferredWatcherIdle(t *testing.T, m *menubarApp, stopWatch func(*testing.T, time.Duration), timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		m.mu.Lock()
+		done := m.retryDone
+		idle := !m.refreshing && len(m.deferred) == 0
+		m.mu.Unlock()
+		if done != nil {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				t.Fatalf("timed out waiting for in-flight retryDone")
+			}
+			timer := time.NewTimer(remaining)
+			select {
+			case <-done:
+				timer.Stop()
+			case <-timer.C:
+				t.Fatalf("timed out waiting for retryDone to close")
+			}
+			continue
+		}
+		if idle {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			m.mu.Lock()
+			remRefreshing, remDeferred := m.refreshing, len(m.deferred)
+			m.mu.Unlock()
+			t.Fatalf("timed out waiting for deferred watcher idle: refreshing=%v deferred=%d", remRefreshing, remDeferred)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	stopWatch(t, timeout)
+}
+
+func startTestDeferredWatcher(t *testing.T, m *menubarApp) func(*testing.T, time.Duration) {
+	t.Helper()
+	watchCtx, watchCancel := context.WithCancel(t.Context())
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		m.watchDeferred(watchCtx, 10*time.Millisecond)
+	}()
+	var stopOnce sync.Once
+	stopWatch := func(t *testing.T, timeout time.Duration) {
+		t.Helper()
+		stopOnce.Do(func() {
+			watchCancel()
+			timer := time.NewTimer(timeout)
+			defer timer.Stop()
+			select {
+			case <-watchDone:
+			case <-timer.C:
+				t.Fatalf("timed out waiting for watchDeferred goroutine exit")
+			}
+		})
+	}
+	t.Cleanup(func() {
+		stopOnce.Do(func() {
+			watchCancel()
+			<-watchDone
+		})
+	})
+	return stopWatch
 }
 
 func newRefreshDeferredHarness(t *testing.T, failInstallErr error) *refreshDeferredHarness {
@@ -119,6 +187,7 @@ func newRefreshDeferredHarness(t *testing.T, failInstallErr error) *refreshDefer
 	useNotifier(t, n)
 
 	var installs atomic.Int32
+	var installDelay atomic.Int64
 	useExecuteUpdateFn(t, func(_ context.Context, r *checker.UpdateResult, _ checker.CmdRunner, _ *backup.Manager, inst *installer.Installer) (error, bool) {
 		if inst != nil && inst.BeforeInstall != nil {
 			if err := inst.BeforeInstall(); err != nil {
@@ -126,6 +195,9 @@ func newRefreshDeferredHarness(t *testing.T, failInstallErr error) *refreshDefer
 			}
 		}
 		installs.Add(1)
+		if delay := time.Duration(installDelay.Load()); delay > 0 {
+			time.Sleep(delay)
+		}
 		if failInstallErr != nil {
 			return failInstallErr, false
 		}
@@ -135,17 +207,7 @@ func newRefreshDeferredHarness(t *testing.T, failInstallErr error) *refreshDefer
 
 	pid, stopRunning := startBundleProcess(t, runningPath)
 	m := &menubarApp{notified: map[string]string{}, quitWake: make(chan struct{}, 1)}
-
-	watchCtx, watchCancel := context.WithCancel(t.Context())
-	watchDone := make(chan struct{})
-	go func() {
-		defer close(watchDone)
-		m.watchDeferred(watchCtx, 10*time.Millisecond)
-	}()
-	t.Cleanup(func() {
-		watchCancel()
-		<-watchDone
-	})
+	stopWatch := startTestDeferredWatcher(t, m)
 
 	m.refresh()
 	m.mu.Lock()
@@ -162,29 +224,23 @@ func newRefreshDeferredHarness(t *testing.T, failInstallErr error) *refreshDefer
 		cat:          cat,
 		notifier:     n,
 		installs:     &installs,
+		installDelay: &installDelay,
 		discoverMu:   &discoverMu,
 		discoverMode: &discoverMode,
 		stopRunning:  stopRunning,
+		stopWatch:    stopWatch,
 		pid:          pid,
-		watchCtx:     watchCtx,
 	}
 }
 
-func (h *refreshDeferredHarness) waitAfterQuit(t *testing.T, expectInstall bool) {
+func (h *refreshDeferredHarness) waitAfterQuit(t *testing.T, _ bool) {
 	t.Helper()
 	h.stopRunning()
 	if got := runningBundlePID(h.runningPath, 0); got > 0 {
 		t.Fatalf("fixture process still running after stop: pid=%d", got)
 	}
-	deadline := time.Now().Add(300 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if expectInstall && h.installs.Load() > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	h.m.retryExited(h.watchCtx)
-	h.m.retryExited(h.watchCtx)
+	waitDeferredWatcherIdle(t, h.m, h.stopWatch, 2*time.Second)
+	h.m.retryExited(t.Context())
 }
 
 func TestMenubarDeferredPreservedAcrossInconclusiveRefresh(t *testing.T) {
@@ -245,6 +301,19 @@ func TestMenubarDeferredPreservedAcrossInconclusiveRefresh(t *testing.T) {
 				h.cat.failErr = nil
 				h.cat.mu.Unlock()
 				h.m.refresh()
+			},
+		},
+		{
+			name: "delayed_installer_waits_for_full_retry_completion",
+			intervene: func(h *refreshDeferredHarness) {
+				h.installDelay.Store(int64(80 * time.Millisecond))
+				h.cat.mu.Lock()
+				h.cat.failErr = errors.New("transient checker error")
+				h.cat.mu.Unlock()
+				h.m.refresh()
+				h.cat.mu.Lock()
+				h.cat.failErr = nil
+				h.cat.mu.Unlock()
 			},
 		},
 	}
@@ -500,6 +569,7 @@ func TestMenubarDeferredNotPreservedWhenConclusiveOrInvalidated(t *testing.T) {
 
 func TestMenubarPreservedDeferredFailureStillRecordsOnce(t *testing.T) {
 	h := newRefreshDeferredHarness(t, errors.New("genuine installer failure"))
+	h.installDelay.Store(int64(80 * time.Millisecond))
 	h.cat.mu.Lock()
 	h.cat.failErr = errors.New("transient checker error")
 	h.cat.mu.Unlock()
@@ -629,17 +699,7 @@ func TestMenubarPreservedDeferredReplacedWithV3BeforeQuit(t *testing.T) {
 
 			pid, stopRunning := startBundleProcess(t, runningPath)
 			m := &menubarApp{notified: map[string]string{}, quitWake: make(chan struct{}, 1)}
-
-			watchCtx, watchCancel := context.WithCancel(t.Context())
-			watchDone := make(chan struct{})
-			go func() {
-				defer close(watchDone)
-				m.watchDeferred(watchCtx, 10*time.Millisecond)
-			}()
-			t.Cleanup(func() {
-				watchCancel()
-				<-watchDone
-			})
+			stopWatch := startTestDeferredWatcher(t, m)
 
 			m.refresh()
 			m.mu.Lock()
@@ -674,18 +734,8 @@ func TestMenubarPreservedDeferredReplacedWithV3BeforeQuit(t *testing.T) {
 				t.Fatalf("fixture process still running after stop: pid=%d", got)
 			}
 
-			deadline := time.Now().Add(300 * time.Millisecond)
-			for time.Now().Before(deadline) {
-				m.mu.Lock()
-				done := len(m.deferred) == 0
-				m.mu.Unlock()
-				if done {
-					break
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			m.retryExited(watchCtx)
-			m.retryExited(watchCtx)
+			waitDeferredWatcherIdle(t, m, stopWatch, 2*time.Second)
+			m.retryExited(t.Context())
 
 			m.mu.Lock()
 			remainingDeferred := len(m.deferred)
@@ -789,17 +839,7 @@ func TestMenubarPreviouslyAttemptedOrScheduledNotResurrected(t *testing.T) {
 
 			pid, stopRunning := startBundleProcess(t, runningPath)
 			m := &menubarApp{notified: map[string]string{}, quitWake: make(chan struct{}, 1)}
-
-			watchCtx, watchCancel := context.WithCancel(t.Context())
-			watchDone := make(chan struct{})
-			go func() {
-				defer close(watchDone)
-				m.watchDeferred(watchCtx, 10*time.Millisecond)
-			}()
-			t.Cleanup(func() {
-				watchCancel()
-				<-watchDone
-			})
+			stopWatch := startTestDeferredWatcher(t, m)
 
 			m.refresh()
 			m.mu.Lock()
@@ -835,8 +875,11 @@ func TestMenubarPreviouslyAttemptedOrScheduledNotResurrected(t *testing.T) {
 			}
 
 			stopRunning()
-			time.Sleep(100 * time.Millisecond)
-			m.retryExited(watchCtx)
+			if got := runningBundlePID(runningPath, 0); got > 0 {
+				t.Fatalf("fixture process still running after stop: pid=%d", got)
+			}
+			waitDeferredWatcherIdle(t, m, stopWatch, 2*time.Second)
+			m.retryExited(t.Context())
 
 			if execCalls.Load() != 1 {
 				t.Fatalf("unexpected post-quit execution after prior attempt/schedule: execCalls=%d, want 1", execCalls.Load())
