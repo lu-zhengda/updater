@@ -76,7 +76,14 @@ func (m *menubarApp) retryExited(ctx context.Context) {
 	if next != nil && next.pid > 0 {
 		m.deferred[target] = next
 	}
-	if fresh == nil || fresh.Error != nil || fresh.HasUpdate {
+	if fresh != nil && fresh.Error != nil {
+		m.mu.Unlock()
+		if ctx.Err() == nil {
+			notifyUser(ctx, "Couldn’t recheck update", "", "To retry the update for "+target.App.Name+", select Check Now in Updater.")
+		}
+		return
+	}
+	if fresh == nil || fresh.HasUpdate {
 		m.mu.Unlock()
 		return
 	}
@@ -111,13 +118,18 @@ func retryDeferred(ctx context.Context, target *checker.UpdateResult, wait *defe
 	}
 	checkers := menubarBuildCheckers(newRunner(), cfg.ResolveGitHubToken())
 	results := updater.CheckAll(ctx, []*app.App{&a}, checkers, 1)
-	if len(results) != 1 || results[0].Error != nil || results[0].Source != target.Source || ctx.Err() != nil {
+	if len(results) != 1 || results[0].Source != target.Source || ctx.Err() != nil {
 		return nil, nil
 	}
 	fresh := results[0]
 	cfg = wait.currentConfig(&a, false)
 	if cfg == nil || ctx.Err() != nil {
 		return nil, nil
+	}
+	// Report a failed recheck only while the original update is still eligible.
+	// No installation was attempted, so it has no install history entry.
+	if fresh.Error != nil {
+		return fresh, nil
 	}
 	waiting := make(deferredUpdates)
 	backgroundBatch{waiting: waiting, checkedWith: cfg, retryAfterQuit: true}.apply(ctx, cfg, results)
