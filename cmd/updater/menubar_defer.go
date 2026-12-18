@@ -132,8 +132,6 @@ func retryDeferred(ctx context.Context, target *checker.UpdateResult, wait *defe
 	}
 	fresh := results[0]
 	if fresh.Source != target.Source {
-		// A failed cask lookup reports the last checker. Allow that error
-		// through revalidation for feedback only, never a fallback install.
 		if fresh.Error == nil || target.Source != "brew" || fresh.Source != "brew-info" ||
 			!target.App.InstalledViaBrew || !sameDeferredApp(target.App, fresh.App) ||
 			fresh.App.Version != target.App.Version || fresh.App.Build != target.App.Build {
@@ -144,8 +142,6 @@ func retryDeferred(ctx context.Context, target *checker.UpdateResult, wait *defe
 	if cfg == nil || ctx.Err() != nil {
 		return nil, nil
 	}
-	// Report a failed recheck only while the original update is still eligible.
-	// No installation was attempted, so it has no install history entry.
 	if fresh.Error != nil {
 		return fresh, nil
 	}
