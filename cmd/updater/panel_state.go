@@ -63,21 +63,23 @@ type panelSnapshot struct {
 }
 
 type panelRow struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Current  string   `json:"current,omitempty"`
-	Latest   string   `json:"latest,omitempty"`
-	Native   bool     `json:"native,omitempty"`
-	Pinned   bool     `json:"pinned,omitempty"`
-	Ignored  bool     `json:"ignored,omitempty"`
-	IconPath string   `json:"iconPath,omitempty"`
-	Outcome  string   `json:"outcome"`
-	Progress *float64 `json:"progress,omitempty"`
+	RecheckFailed bool     `json:"recheckFailed,omitempty"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Current       string   `json:"current,omitempty"`
+	Latest        string   `json:"latest,omitempty"`
+	Native        bool     `json:"native,omitempty"`
+	Pinned        bool     `json:"pinned,omitempty"`
+	Ignored       bool     `json:"ignored,omitempty"`
+	IconPath      string   `json:"iconPath,omitempty"`
+	Outcome       string   `json:"outcome"`
+	Progress      *float64 `json:"progress,omitempty"`
 }
 
 type panelVisual struct {
-	outcome  string
-	progress *float64
+	recheckFailed bool
+	outcome       string
+	progress      *float64
 }
 
 type panelBuild struct {
@@ -172,6 +174,7 @@ func classifyPanelRow(item *app.App, result *checker.UpdateResult, cfg *config.C
 		}
 		if result.Error == nil && result.HasUpdate && !row.Pinned && !row.Ignored {
 			row.Outcome = "pending"
+			row.RecheckFailed = visual != nil && visual.recheckFailed
 			row.Latest = result.LatestVersion
 			row.Native = result.NativeUpgrade
 		}

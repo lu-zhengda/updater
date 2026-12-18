@@ -15,6 +15,16 @@ import (
 
 func TestDeferredQuitRecheckError(t *testing.T) {
 	h := newRefreshDeferredHarness(t, nil)
+	assertRow := func(outcome string, failed bool) {
+		t.Helper()
+		h.m.mu.Lock()
+		defer h.m.mu.Unlock()
+		rows := buildPanelSnapshot(h.m.panelBuild("", 0)).Rows
+		if len(rows) != 1 || rows[0].Outcome != outcome || rows[0].RecheckFailed != failed {
+			t.Fatalf("want %s recheckFailed=%t, got %+v", outcome, failed, rows)
+		}
+	}
+	assertRow("pending", false)
 	if len(h.notifier.notices) != 0 {
 		t.Fatal("unexpected notice before quit")
 	}
@@ -22,6 +32,7 @@ func TestDeferredQuitRecheckError(t *testing.T) {
 	h.cat.failErr = errors.New("fixture catalog unavailable")
 	h.cat.mu.Unlock()
 	h.waitAfterQuit(t, false)
+	assertRow("pending", true)
 	entries, err := history.List(history.DefaultPath())
 	if err != nil {
 		t.Fatal(err)
@@ -38,6 +49,11 @@ func TestDeferredQuitRecheckError(t *testing.T) {
 	}
 	h.cat.failErr = nil
 	h.m.refresh()
+	assertRow("current", false)
+	entries, err = history.List(history.DefaultPath())
+	if err != nil || len(entries) != 1 || !entries[0].Success || entries[0].FromVersion != "1.0.0" || entries[0].ToVersion != "2.0.0" {
+		t.Fatalf("unexpected recovery history: %+v, %v", entries, err)
+	}
 	if h.installs.Load() != 1 || h.m.results[0].HasUpdate {
 		t.Fatal("ordinary refresh did not recover")
 	}

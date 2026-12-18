@@ -77,7 +77,16 @@ func (m *menubarApp) retryExited(ctx context.Context) {
 		m.deferred[target] = next
 	}
 	if fresh != nil && fresh.Error != nil {
+		if ctx.Err() != nil {
+			m.mu.Unlock()
+			return
+		}
+		if m.visuals == nil {
+			m.visuals = make(map[string]panelVisual)
+		}
+		m.visuals[panelRowID(target.App)] = panelVisual{recheckFailed: true}
 		m.mu.Unlock()
+		m.publish("", 0)
 		if ctx.Err() == nil {
 			notifyUser(ctx, "Couldn’t recheck update", "", "To retry the update for "+target.App.Name+", select Check Now in Updater.")
 		}

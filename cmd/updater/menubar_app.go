@@ -255,6 +255,11 @@ func (m *menubarApp) runCheck(ctx context.Context) ([]*checker.UpdateResult, err
 	m.mu.Lock()
 	m.cfg = cfg
 	m.results = results
+	for id, visual := range m.visuals {
+		if visual.recheckFailed {
+			delete(m.visuals, id)
+		}
+	}
 	for oldRes, oldWait := range preserved {
 		if m.deferred[oldRes] == oldWait && !hasDeferredMatch(waiting, oldRes.App) {
 			waiting[oldRes] = oldWait
