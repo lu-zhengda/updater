@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -109,6 +111,85 @@ func TestDeferredQuitRecheckInterrupted(t *testing.T) {
 				t.Fatal("expected interruption during check before install")
 			}
 			assertNoInstall(t, h.notifier)
+		})
+	}
+}
+
+func TestDeferredBrewFallbackRecheck(t *testing.T) {
+	const outdated = "brew outdated --cask --greedy --json"
+	const info = "brew info --cask --json=v2 sample"
+	for _, mode := range []string{"failed", "fallback-success", "pinned", "manual", "replaced", "upgraded"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("HOMEBREW_NO_AUTO_UPDATE", "1")
+			a := &app.App{
+				Name: "Sample", BundleID: "org.example.sample", Version: "1.0",
+				Path:   filepath.Join(t.TempDir(), "Sample.app"),
+				Source: app.SourceBrew, InstalledViaBrew: true, CaskName: "sample",
+			}
+			writeFakeAppPlist(t, a.Path, a.BundleID, a.Version)
+			cfg := &config.Config{YOLOMode: true}
+			if err := cfg.Save(config.DefaultPath()); err != nil {
+				t.Fatal(err)
+			}
+			withStubbedPipeline(t, []*app.App{a})
+			run := &yoloRunner{}
+			run.Responses = map[string]checker.MockResponse{
+				outdated: {Output: []byte(`[{"name":"sample","current_version":"2.0"}]`)},
+			}
+			newRunner = func() checker.CmdRunner { return run }
+			n := &recordingNotifier{}
+			useNotifier(t, n)
+			pid, stop := startBundleProcess(t, a.Path)
+			m := &menubarApp{notified: map[string]string{}}
+			m.refresh()
+			if len(m.results) != 1 || m.results[0].Source != "brew" || m.deferred[m.results[0]] == nil || m.deferred[m.results[0]].pid != pid {
+				t.Fatalf("expected queued brew update, calls=%v", run.calls)
+			}
+			assertNoInstall(t, n)
+			stop()
+			run.calls = nil
+			run.Responses[outdated] = checker.MockResponse{Err: errors.New("outdated unavailable")}
+			run.Responses[info] = checker.MockResponse{Err: errors.New("info unavailable")}
+			wantCalls := []string{outdated, info, info}
+			switch mode {
+			case "fallback-success":
+				run.Responses[info] = checker.MockResponse{Output: []byte(`{"casks":[{"version":"2.0"}]}`)}
+				wantCalls = []string{outdated, info}
+			case "pinned", "manual":
+				if mode == "pinned" {
+					cfg.Pin(a.BundleID)
+				} else {
+					cfg.SetPolicy(a.BundleID, config.PolicyManual)
+				}
+				if err := cfg.Save(config.DefaultPath()); err != nil {
+					t.Fatal(err)
+				}
+				wantCalls = nil
+			case "replaced":
+				writeFakeAppPlist(t, a.Path, "org.example.other", a.Version)
+				wantCalls = nil
+			case "upgraded":
+				writeFakeAppPlist(t, a.Path, a.BundleID, "3.0")
+				wantCalls = nil
+			}
+			m.retryExited(t.Context())
+			rows := buildPanelSnapshot(m.panelBuild("", 0)).Rows
+			entries, err := history.List(history.DefaultPath())
+			if err != nil || len(entries) != 0 || len(m.deferred) != 0 || !slices.Equal(run.calls, wantCalls) {
+				t.Fatalf("calls=%q history=%v err=%v deferred=%d", run.calls, entries, err, len(m.deferred))
+			}
+			want := mode == "failed"
+			if want {
+				if len(n.notices) != 1 || !strings.Contains(n.notices[0].body, "Sample") || !strings.Contains(n.notices[0].body, "Check Now") {
+					t.Fatalf("expected one actionable notice, got %+v", n.notices)
+				}
+			} else {
+				assertNoInstall(t, n)
+			}
+			if len(rows) != 1 || rows[0].Outcome != "pending" || rows[0].RecheckFailed != want {
+				t.Fatalf("want warning=%t, rows=%+v notices=%+v calls=%q", want, rows, n.notices, run.calls)
+			}
 		})
 	}
 }

@@ -127,10 +127,19 @@ func retryDeferred(ctx context.Context, target *checker.UpdateResult, wait *defe
 	}
 	checkers := menubarBuildCheckers(newRunner(), cfg.ResolveGitHubToken())
 	results := updater.CheckAll(ctx, []*app.App{&a}, checkers, 1)
-	if len(results) != 1 || results[0].Source != target.Source || ctx.Err() != nil {
+	if len(results) != 1 || ctx.Err() != nil {
 		return nil, nil
 	}
 	fresh := results[0]
+	if fresh.Source != target.Source {
+		// A failed cask lookup reports the last checker. Allow that error
+		// through revalidation for feedback only, never a fallback install.
+		if fresh.Error == nil || target.Source != "brew" || fresh.Source != "brew-info" ||
+			!target.App.InstalledViaBrew || !sameDeferredApp(target.App, fresh.App) ||
+			fresh.App.Version != target.App.Version || fresh.App.Build != target.App.Build {
+			return nil, nil
+		}
+	}
 	cfg = wait.currentConfig(&a, false)
 	if cfg == nil || ctx.Err() != nil {
 		return nil, nil
