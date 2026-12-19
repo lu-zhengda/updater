@@ -36,6 +36,7 @@ struct PanelRow: Equatable, Identifiable, Codable {
     var iconPath: String
     var outcome: RowOutcome
     var progress: Double?
+    var recheckFailed = false
 
     init(
         id: String,
@@ -73,6 +74,7 @@ struct PanelRow: Equatable, Identifiable, Codable {
         iconPath = try c.decodeIfPresent(String.self, forKey: .iconPath) ?? ""
         outcome = try c.decodeIfPresent(RowOutcome.self, forKey: .outcome) ?? .current
         progress = try c.decodeIfPresent(Double.self, forKey: .progress)
+        recheckFailed = try c.decodeIfPresent(Bool.self, forKey: .recheckFailed) ?? false
     }
 }
 

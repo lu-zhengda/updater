@@ -42,6 +42,15 @@ struct PanelView: View {
                 FlatCard(anchorID: "card-updates") {
                     ForEach(store.snapshot.updateRows) { row in
                         updateRow(row)
+                        if row.outcome == .pending && row.recheckFailed {
+                            Text("Couldn’t recheck \(singleLine(row.name)). Select Check Now to retry.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(primaryInk(scheme))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 8)
+                                .padding(.bottom, 8)
+                        }
                     }
                 }
             }
