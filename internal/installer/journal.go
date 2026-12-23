@@ -193,7 +193,7 @@ func beginInstall(ctx context.Context, runner checker.CmdRunner, target AppBundl
 	checkpoint("recorded")
 	removeStaleStages(filepath.Dir(app))
 	if err := os.MkdirAll(filepath.Join(in.Stage, "new"), 0o700); err != nil {
-		in.finish()
+		in.cleanUp()
 		in.unlock()
 		if errors.Is(err, os.ErrPermission) {
 			return nil, fmt.Errorf("%w: %w", ErrAppManagement, err)
@@ -334,7 +334,7 @@ func (in *install) settle(ctx context.Context, runner checker.CmdRunner) (restor
 	}
 	removed := now == healthMissing && (!in.Tool || (in.Cask != "" && checker.CaskDroppedApp(ctx, runner, in.Cask, in.App)))
 	if removed || now >= max(in.Health, healthPresent) {
-		in.finish()
+		_ = in.finish()
 		return false, nil
 	}
 	saved, err := bundleHealth(ctx, in.ready())
@@ -342,7 +342,7 @@ func (in *install) settle(ctx context.Context, runner checker.CmdRunner) (restor
 		return false, err
 	}
 	if saved < max(in.Health, healthPresent) {
-		in.finish()
+		_ = in.finish()
 		return false, ErrAppDamaged
 	}
 	if now == healthMissing {
@@ -355,24 +355,29 @@ func (in *install) settle(ctx context.Context, runner checker.CmdRunner) (restor
 		return false, fmt.Errorf("%w: %w; a copy is in %s", ErrAppDamaged, err, in.Stage)
 	}
 	checkpoint("restored")
-	in.finish()
+	_ = in.finish()
 	return true, nil
 }
 
-func (in *install) finish() {
+func (in *install) finish() error {
 	err := os.Rename(filepath.Join(in.Stage, "ready"), filepath.Join(in.Stage, "old"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		_, _ = fmt.Fprintf(os.Stderr, "  could not clean up %s: %v\n", in.Stage, err)
-		return
+		return err
 	}
 	checkpoint("discarding")
 	if err := removeStage(in.Stage); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "  could not remove app staging directory %s: %v\n", in.Stage, err)
-		return
+		return err
 	}
 	checkpoint("discarded")
 	if err := os.Remove(in.record); err != nil && !errors.Is(err, os.ErrNotExist) {
-		_, _ = fmt.Fprintf(os.Stderr, "  could not clear the update record: %v\n", err)
+		return err
+	}
+	return nil
+}
+
+func (in *install) cleanUp() {
+	if err := in.finish(); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "  could not remove app staging directory %s: %v\n", in.Stage, err)
 	}
 }
 
@@ -438,7 +443,8 @@ func (inst *Installer) KeepCopy(ctx context.Context, target AppBundle, run func(
 	if inst == nil || target.Path == "" {
 		return run()
 	}
-	if _, err := os.Stat(target.Path); err != nil {
+	// platform: a cask that links its app out of the Caskroom replaces the folder the link points to.
+	if app, err := filepath.EvalSymlinks(target.Path); err != nil || strings.Contains(app, "/Caskroom/") {
 		return run()
 	}
 	in, err := beginInstall(ctx, inst.runner, target, "", true)
@@ -449,7 +455,7 @@ func (inst *Installer) KeepCopy(ctx context.Context, target AppBundle, run func(
 	if err == nil {
 		defer in.unlock()
 		if tool, err = in.copyInstalled(ctx); err != nil {
-			in.finish()
+			in.cleanUp()
 		}
 	}
 	if err != nil {
@@ -579,7 +585,7 @@ func RestoreCopy(ctx context.Context, runner checker.CmdRunner, backup, path str
 	keep := false
 	defer func() {
 		if !keep {
-			in.finish()
+			in.cleanUp()
 		}
 	}()
 	if _, err := runner.Run(ctx, "cp", "-a", backup, in.incoming()); err != nil {

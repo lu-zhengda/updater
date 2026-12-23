@@ -6,7 +6,7 @@
 # by an outside platform or protocol), a Go toolchain directive, or a line
 # that links a GitHub issue or pull URL or a Linear issue URL.
 # Executable lines inside the comment block before import "C" are not comments.
-# total: 1092
+# total: 1091
 cmd/updater/agent_mode.go 6
 cmd/updater/app_selector.go 9
 cmd/updater/check.go 10
@@ -85,7 +85,6 @@ internal/installer/desktop_live_test.go 1
 internal/installer/installer.go 30
 internal/installer/installer_test.go 7
 internal/installer/mas.go 1
-internal/procs/procs_stub.go 1
 internal/signing/verify.go 7
 internal/signing/verify_test.go 2
 internal/tui/html.go 6

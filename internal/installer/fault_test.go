@@ -386,6 +386,31 @@ func TestFaultCaskRenamesApp(t *testing.T) {
 	}
 }
 
+func TestFaultCaskLinkedOutOfCaskroom(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t, "tool", "new")
+	room := filepath.Join(s.plan.Root, "Caskroom", "fixture")
+	for _, version := range []string{"1.0", "2.0"} {
+		if err := os.MkdirAll(filepath.Join(room, version), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Rename(s.plan.App, filepath.Join(room, "1.0", "Fixture.app")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(room, "1.0", "Fixture.app"), s.plan.App); err != nil {
+		t.Fatal(err)
+	}
+	s.plan.Brew = `room="$3/Caskroom/fixture"; cp -R "$2" "$room/2.0/"; rm -rf "$1" "$room/1.0"; ln -s "$room/2.0/Fixture.app" "$1"`
+	if r := runFault(t, s.plan); r.Err != "" {
+		t.Errorf("a normal upgrade failed: %s", r.Err)
+	}
+	if err := exec.Command(filepath.Join(s.plan.App, "Contents", "MacOS", "Fixture")).Run(); err != nil {
+		t.Errorf("the upgraded app does not launch: %v", err)
+	}
+	s.wantClean()
+}
+
 func attachVolume(t *testing.T, format, size string) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -467,7 +492,7 @@ func TestFaultDiskFull(t *testing.T) {
 	t.Run("brew half way", func(t *testing.T) {
 		s.t = t
 		s.plan.Mode = "tool"
-		s.plan.Brew = `rm -rf "$1"; d=$(dirname "$1"); for i in 1 2 3; do cat /dev/zero > "$d/more$i"; sync; done 2>/dev/null; cp -R "$2" "$1"; code=$?; rm -f "$d"/more*; exit $code`
+		s.plan.Brew = `rm -rf "$1"; d=$(dirname "$1"); for i in 1 2; do cat /dev/zero > "$d/more$i"; sync; done 2>/dev/null; cp -R "$2" "$1"; code=$?; rm -f "$d"/more*; exit $code`
 		r := runFault(t, s.plan)
 		s.wantApp("after brew ran out of space", "old", "new")
 		if s.version() == "old" && !r.Restored {

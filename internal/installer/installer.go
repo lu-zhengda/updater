@@ -347,7 +347,7 @@ func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string
 	keep := false
 	defer func() {
 		if !keep {
-			in.finish()
+			in.cleanUp()
 		}
 	}()
 	original, statErr := os.Stat(in.App)

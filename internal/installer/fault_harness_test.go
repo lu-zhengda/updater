@@ -534,8 +534,8 @@ func (s *sandbox) wantClean() {
 	s.t.Helper()
 	stages, _ := filepath.Glob(filepath.Join(filepath.Dir(s.plan.App), ".updater-*"))
 	state, _ := filepath.Glob(filepath.Join(s.plan.Root, "state", "installs", "*"))
-	if left := append(stages, state...); len(left) != 0 {
-		s.t.Errorf("leftovers: %v", left)
+	if len(stages)+len(state) != 0 {
+		s.t.Errorf("leftovers: %v %v", stages, state)
 	}
 	if s.userData() != s.user {
 		s.t.Error("user data changed")
