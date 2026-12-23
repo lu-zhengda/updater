@@ -606,6 +606,13 @@ func TestFaultDiskFull(t *testing.T) {
 			s.wantApp(mode, "old")
 			s.wantClean()
 		}
+		s.plan.Mode = "tool"
+		real := filepath.Join(volume, "Caskroom", "fixture", "Fixture.app")
+		must(errors.Join(os.MkdirAll(filepath.Dir(real), 0o755), os.Rename(s.plan.App, real), os.Symlink(real, s.plan.App)))
+		if r := runFault(t, s.plan); !r.Full || exists(ran) {
+			t.Errorf("unattended linked cask: got %+v, want a refused update", r)
+		}
+		must(errors.Join(os.Remove(s.plan.App), os.Rename(real, s.plan.App)))
 	})
 	run("full while staging", 64<<10, func(t *testing.T) {
 		s.plan.Mode, s.plan.Attend = "direct", true

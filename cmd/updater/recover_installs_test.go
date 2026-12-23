@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -120,14 +121,14 @@ func TestNextStartReportsRestoredApp(t *testing.T) {
 	}
 }
 
-func crashedUpdate(t *testing.T) (*checker.UpdateResult, *recordingNotifier) {
+func crashedUpdate(t *testing.T, source string) (*checker.UpdateResult, *recordingNotifier) {
 	t.Helper()
-	r, n := brokenUpdate(t, "mas")
+	r, n := brokenUpdate(t, source)
 	runner := &breakingRunner{}
 	useRunner(t, runner)
 	func() {
 		defer func() { _ = recover() }()
-		target := installer.AppBundle{Path: r.App.Path, Name: r.App.Name}
+		target := installer.AppBundle{Path: r.App.Path, Name: r.App.Name, Cask: r.App.CaskName}
 		_ = installer.New(runner, nil).KeepCopy(t.Context(), target, func(context.Context) error {
 			if err := os.RemoveAll(r.App.Path); err != nil {
 				t.Fatal(err)
@@ -152,7 +153,7 @@ func useRunner(t *testing.T, runner checker.CmdRunner) {
 }
 
 func TestOnlyUpdateCommandsRecover(t *testing.T) {
-	r, _ := crashedUpdate(t)
+	r, _ := crashedUpdate(t, "mas")
 	previous := discoverAll
 	discoverAll = func(context.Context, *config.Config, checker.CmdRunner) ([]*app.App, error) { return nil, nil }
 	t.Cleanup(func() {
@@ -175,7 +176,7 @@ func TestOnlyUpdateCommandsRecover(t *testing.T) {
 }
 
 func TestMenubarRecoversSoonAfterBusyInstaller(t *testing.T) {
-	r, n := crashedUpdate(t)
+	r, n := crashedUpdate(t, "mas")
 	records, err := filepath.Glob(filepath.Join(installer.InstallsDir(), "*.json"))
 	if err != nil || len(records) != 1 {
 		t.Fatalf("records = %v, %v", records, err)
@@ -197,6 +198,36 @@ func TestMenubarRecoversSoonAfterBusyInstaller(t *testing.T) {
 	}
 	_ = lock.Close()
 	for deadline := time.Now().Add(10 * time.Second); recoverWaits.Load(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("still waiting")
+		}
+	}
+	if !r.App.MatchesInstallation() || len(n.notices) != 1 {
+		t.Fatalf("the app did not come back once: %+v", n.notices)
+	}
+}
+
+type slowRunner struct {
+	breakingRunner
+	asked atomic.Bool
+}
+
+func (r *slowRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if r.asked.CompareAndSwap(false, true) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return r.breakingRunner.Run(ctx, name, args...)
+}
+
+func TestMenubarRecoversSoonAfterTimeout(t *testing.T) {
+	r, n := crashedUpdate(t, "brew")
+	useRunner(t, &slowRunner{})
+	limit, retry := recoverLimit, recoverRetry
+	recoverLimit, recoverRetry = 3*time.Second, 20*time.Millisecond
+	t.Cleanup(func() { recoverLimit, recoverRetry = limit, retry })
+	recoverUntilIdle()
+	for deadline := time.Now().Add(30 * time.Second); recoverWaits.Load(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("still waiting")
 		}

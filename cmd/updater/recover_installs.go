@@ -39,6 +39,9 @@ func recoverInstalls(ctx context.Context) (busy bool) {
 	limited, cancel := context.WithTimeout(ctx, recoverLimit)
 	defer cancel()
 	recovered, busy := installer.Recover(limited, newRunner())
+	if busy && limited.Err() != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "Couldn’t check every interrupted update in time. Try again later.")
+	}
 	for _, r := range recovered {
 		title, body := "Restored "+r.Name, "Its update didn’t finish."
 		if !r.Restored {

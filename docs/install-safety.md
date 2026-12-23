@@ -28,7 +28,7 @@ warning, goes on without a copy, and reports an app that ends up missing or brok
 Each update writes a record in `~/.local/share/updater/installs` before it
 touches anything, and works in a `.updater-staging-*` folder beside the app.
 `update`, `notify`, `rollback`, and `ui` read the records when they start. The
-menu bar app reads them at each check, and every minute while one is busy.
+menu bar app reads them at each check, and every minute while one has to wait.
 
 | Found | What Updater does |
 |---|---|
@@ -39,7 +39,7 @@ menu bar app reads them at each check, and every minute while one is busy.
 | Same, but only the signature is broken | Leaves the app, which may be another version by now, and says to reinstall it. |
 | Missing, and Homebrew does not list the cask as installed | Leaves it missing and says so. |
 | Missing, and Homebrew does not answer | Leaves it missing, says so, and keeps the copy for the next try. |
-| The broken app is open, or its installer is still running | Waits. |
+| The broken app is open, its installer is still running, or the two minutes for all records are over | Waits. |
 
 "Cannot run" means `Info.plist`, the bundle ID, or the main executable is missing.
 

@@ -461,11 +461,11 @@ func (inst *Installer) KeepCopy(ctx context.Context, target AppBundle, run func(
 		return run(ctx)
 	}
 	link, err := caskLink(target)
-	if err == nil && link {
-		return runWithoutCopy(ctx, inst.runner, target, run)
-	}
 	if err == nil && !inst.AllowAuthorizationPrompt {
 		err = requireFreeSpace(target.Path)
+	}
+	if err == nil && link {
+		return runWithoutCopy(ctx, inst.runner, target, run)
 	}
 	var in *install
 	if err == nil {
@@ -685,7 +685,8 @@ func Recover(ctx context.Context, runner checker.CmdRunner) (recovered []Recover
 		in.lock = lock
 		restored, err := in.resume(ctx, runner)
 		in.unlock()
-		if errors.Is(err, ErrInstallBusy) {
+		_, gone := os.Stat(record)
+		if errors.Is(err, ErrInstallBusy) || ctx.Err() != nil && gone == nil {
 			busy = true
 		} else if restored || errors.Is(err, ErrAppDamaged) {
 			recovered = append(recovered, Recovery{Name: in.Name, Path: in.App, Cask: in.Cask, Restored: restored, Err: err})
