@@ -73,6 +73,9 @@ func MacOSSystemApp() *app.App {
 }
 
 const (
+	BrewFormulaeInventory = "brew formulae"
+	BrewCLICaskInventory  = "brew CLI casks"
+
 	formulaIDPrefix = "homebrew.formula."
 	uvIDPrefix      = "uv.tool."
 	npmIDPrefix     = "npm.global."
@@ -316,8 +319,8 @@ func DiscoverInstalled(ctx context.Context, runner checker.CmdRunner, warn func(
 		name string
 		fn   func(context.Context, checker.CmdRunner) ([]*app.App, error)
 	}{
-		{"brew formulae", DiscoverBrewFormulae},
-		{"brew CLI casks", discoverBrewCLICasks},
+		{BrewFormulaeInventory, DiscoverBrewFormulae},
+		{BrewCLICaskInventory, discoverBrewCLICasks},
 		{"npm packages", DiscoverNpmPackages},
 		{"pnpm packages", DiscoverPnpmPackages},
 		{"pipx applications", DiscoverPipxPackages},

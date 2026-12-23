@@ -15,7 +15,7 @@ final class CheckStatusTests: XCTestCase {
         XCTAssertFalse(snapshot.isBusy)
         XCTAssertEqual(
             snapshot.checkNotice(now: Date()),
-            "Couldn\u{2019}t check 34 of 43 apps. Updater will try again automatically."
+            "Couldn\u{2019}t check 34 of 43 apps."
         )
         XCTAssertNil(snapshot.checkedAge(now: Date()))
     }
@@ -32,13 +32,13 @@ final class CheckStatusTests: XCTestCase {
         XCTAssertEqual(snapshot.sectionTitle, "APPS")
         XCTAssertEqual(
             snapshot.checkNotice(now: now),
-            "Couldn\u{2019}t check for updates. Updater will try again automatically."
+            "Couldn\u{2019}t check for updates."
         )
         snapshot.lastChecked = now.addingTimeInterval(-26 * 3600)
         XCTAssertNil(snapshot.checkedAge(now: now))
         XCTAssertEqual(
             snapshot.checkNotice(now: now),
-            "Couldn\u{2019}t check for updates. Last checked 1 day ago. Updater will try again automatically."
+            "Couldn\u{2019}t check for updates. Last checked 1 day ago."
         )
         snapshot.phase = .checking
         XCTAssertNil(snapshot.checkNotice(now: now))

@@ -107,6 +107,7 @@ func ensurePath() {
 }
 
 var (
+	menubarDiscover      = updater.DiscoverForCheck
 	menubarBuildCheckers = updater.BuildCheckers
 	menubarExecUpdate    = (*menubarApp).execUpdate
 )
@@ -175,9 +176,6 @@ func (m *menubarApp) refreshAs(kind checkKind) {
 		prev := m.snapshotDeferred()
 		kept := pruneDeferredOnCheckError(prev)
 		m.mu.Lock()
-		if kind == fullCheck {
-			m.results = nil
-		}
 		m.schedule.record(kind, menubarNow(), 0, 0, err)
 		nextDeferred := make(deferredUpdates, len(kept))
 		for oldRes, oldWait := range kept {
@@ -218,20 +216,17 @@ func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.Up
 		return nil, fmt.Errorf("failed to load config: %w", err)
 	}
 	runner := newRunner()
-	discovered, err := discoverAll(ctx, cfg, runner)
+	var brew brewInventoryFailure
+	discovered, err := menubarDiscover(ctx, cfg, runner, brew.warn)
 	if err != nil {
 		return nil, err
 	}
+	apps := updater.FilterIgnored(discovered, cfg)
 	m.mu.Lock()
 	m.cfg = cfg
 	previous, previousCount := m.discovered, m.appCount
-	m.discovered = discovered
+	m.discovered, m.appCount = discovered, len(apps)
 	m.openAtLogin = loginItemInstalled()
-	m.mu.Unlock()
-
-	apps := updater.FilterIgnored(discovered, cfg)
-	m.mu.Lock()
-	m.appCount = len(apps)
 	m.mu.Unlock()
 	m.publish("checking", 0)
 
@@ -244,11 +239,18 @@ func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.Up
 		}
 	})
 
-	unchecked := countUnchecked(results)
-	if kind == retryCheck && inconclusive(unchecked, len(results)) {
+	unchecked, attempted := countUnchecked(results), len(results)
+	failed := brew.err != nil || inconclusive(unchecked, attempted)
+	var missing []*app.App
+	if failed {
+		missing = brew.missing(previous, discovered, cfg, inconclusive(unchecked, attempted))
+		unchecked += len(missing)
+		attempted += len(missing)
+	}
+	if kind == retryCheck && failed {
 		m.mu.Lock()
 		m.discovered, m.appCount = previous, previousCount
-		m.schedule.record(kind, menubarNow(), unchecked, len(results), nil)
+		m.schedule.record(kind, menubarNow(), unchecked, attempted, brew.err)
 		m.mu.Unlock()
 		return nil, errCheckInconclusive
 	}
@@ -256,6 +258,9 @@ func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.Up
 	checkedWith := cfg
 	cfg, err = config.Load(config.DefaultPath())
 	if err != nil {
+		m.mu.Lock()
+		m.discovered, m.appCount = previous, previousCount
+		m.mu.Unlock()
 		return nil, fmt.Errorf("failed to load config: %w", err)
 	}
 	waiting := make(deferredUpdates)
@@ -275,8 +280,13 @@ func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.Up
 	preserved := preservedDeferredAfterRefresh(prev, waiting, results, cfg)
 	m.mu.Lock()
 	m.cfg = cfg
+	if failed {
+		m.discovered = append(m.discovered, missing...)
+		m.appCount += len(missing)
+		results = retainKnownUpdates(m.results, results, m.discovered)
+	}
 	m.results = results
-	m.schedule.record(kind, menubarNow(), unchecked, len(results), nil)
+	m.schedule.record(kind, menubarNow(), unchecked, attempted, brew.err)
 	for id, visual := range m.visuals {
 		if visual.recheckFailed {
 			delete(m.visuals, id)

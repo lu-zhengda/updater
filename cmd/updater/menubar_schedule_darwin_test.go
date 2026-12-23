@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/lu-zhengda/updater/internal/app"
 	"github.com/lu-zhengda/updater/internal/checker"
 	"github.com/lu-zhengda/updater/internal/config"
+	"github.com/lu-zhengda/updater/internal/updater"
 )
 
 func TestCheckScheduleUsesWallClock(t *testing.T) {
@@ -67,11 +69,11 @@ func TestCheckScheduleRetriesFailuresAndKeepsTheInterval(t *testing.T) {
 	}
 }
 
-func TestInconclusiveNeedsAMajority(t *testing.T) {
+func TestInconclusiveWhenEmptyOrMajorityFailed(t *testing.T) {
 	for _, tc := range []struct {
 		unchecked, checked int
 		want               bool
-	}{{0, 0, false}, {1, 202, false}, {1, 2, false}, {2, 3, true}, {34, 43, true}, {1, 1, true}} {
+	}{{0, 0, true}, {1, 202, false}, {1, 2, false}, {2, 3, true}, {34, 43, true}, {1, 1, true}} {
 		if got := inconclusive(tc.unchecked, tc.checked); got != tc.want {
 			t.Errorf("inconclusive(%d, %d) = %t", tc.unchecked, tc.checked, got)
 		}
@@ -145,38 +147,60 @@ func TestMenubarDiscoveryErrorIsNotUpToDate(t *testing.T) {
 	}
 }
 
-func TestMenubarFailedRetryKeepsKnownUpdates(t *testing.T) {
-	m, source, apps := newScheduleHarness(t)
-	source.set("2.0", nil)
-	m.refresh()
-	before := menubarSnapshot(m)
-	results := m.results
-	source.set("2.0", errors.New("offline"))
-	all := *apps
-	*apps = all[:1]
-	m.refreshAs(retryCheck)
-	after := menubarSnapshot(m)
-	if len(after.Rows) != 2 || after.Phase != "updates" || after.Rows[0].Latest != "2.0" || !slices.Equal(results, m.results) {
-		t.Fatalf("failed retry replaced known updates: before %+v after %+v", before, after)
-	}
-	if !after.CheckFailed || after.LastChecked != before.LastChecked {
-		t.Fatalf("failed retry not reported: %+v", after)
+func TestMenubarFullFailureThenRetryKeepsKnownUpdates(t *testing.T) {
+	for _, failure := range []string{"offline", "discovery", "empty"} {
+		t.Run(failure, func(t *testing.T) {
+			m, source, apps := newScheduleHarness(t)
+			source.set("2.0", nil)
+			m.refresh()
+			before := menubarSnapshot(m)
+			discover, all := discoverAll, *apps
+			switch failure {
+			case "offline":
+				*apps = all[:1]
+				source.set("2.0", errors.New("offline"))
+			case "discovery":
+				discoverAll = func(context.Context, *config.Config, checker.CmdRunner) ([]*app.App, error) {
+					return nil, errors.New("no applications folder")
+				}
+			case "empty":
+				*apps = nil
+			}
+			for _, kind := range []checkKind{fullCheck, retryCheck} {
+				m.refreshAs(kind)
+				after := menubarSnapshot(m)
+				if !after.CheckFailed || after.Phase != "updates" || after.LastChecked != before.LastChecked || !slices.Equal(before.Rows, after.Rows) {
+					t.Fatalf("check %d lost updates: %+v", kind, after)
+				}
+			}
+			discoverAll, *apps = discover, all
+			source.set("1.0", nil)
+			m.refreshAs(retryCheck)
+			if snap := menubarSnapshot(m); snap.CheckFailed || snap.Phase != "upToDate" || len(snap.Rows) != 2 {
+				t.Fatalf("recovery kept stale results: %+v", snap)
+			}
+		})
 	}
 }
 
-func TestMenubarFailedRetryKeepsDeferredUpdateQueued(t *testing.T) {
+func TestMenubarFailuresKeepDeferredUpdateQueued(t *testing.T) {
 	h := newRefreshDeferredHarness(t, nil)
 	h.cat.set("2.0.0", errors.New("offline"))
-	h.m.refreshAs(retryCheck)
-	h.m.mu.Lock()
-	queued := len(h.m.deferred)
-	h.m.mu.Unlock()
-	if queued != 1 || h.installs.Load() != 0 {
-		t.Fatalf("queued=%d installs=%d", queued, h.installs.Load())
+	for _, kind := range []checkKind{fullCheck, retryCheck} {
+		h.m.refreshAs(kind)
+		queued := len(h.m.snapshotDeferred())
+		snap := menubarSnapshot(h.m)
+		if queued != 1 || h.installs.Load() != 0 || !snap.CheckFailed || snap.Phase != "updates" {
+			t.Fatalf("check %d queued=%d installs=%d panel=%+v", kind, queued, h.installs.Load(), snap)
+		}
 	}
-	h.cat.set("2.0.0", nil)
+	h.cat.set("3.0.0", nil)
+	h.m.refreshAs(retryCheck)
+	if snap := menubarSnapshot(h.m); snap.CheckFailed || snap.Rows[0].Latest != "3.0.0" || len(h.m.snapshotDeferred()) != 1 || h.installs.Load() != 0 {
+		t.Fatalf("recovery failed to replace deferred update: %+v", snap)
+	}
 	h.waitAfterQuit(t, false)
-	if h.installs.Load() != 1 {
+	if h.installs.Load() != 1 || menubarSnapshot(h.m).Phase != "upToDate" {
 		t.Fatalf("installs after quit = %d", h.installs.Load())
 	}
 }
@@ -234,5 +258,101 @@ func TestMenubarScheduleRecoversAfterSleepWithoutNetwork(t *testing.T) {
 		if snap := menubarSnapshot(m); snap.Phase != step.phase || counter.calls.Load() != step.calls {
 			t.Fatalf("%s: phase=%s checks=%d, want %s and %d", step.name, snap.Phase, counter.calls.Load(), step.phase, step.calls)
 		}
+	}
+}
+
+func TestMenubarBrewEnumerationFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		item *app.App
+	}{
+		{"brew formulae", &app.App{Name: "tool", BundleID: "homebrew.formula.tool", FormulaName: "tool", Source: app.SourceBrewFormula, Version: "1.0"}},
+		{"brew CLI casks", &app.App{Name: "tool", BundleID: app.BrewCaskIDPrefix + "tool", CaskName: "tool", Source: app.SourceBrew, Version: "1.0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _, apps := newScheduleHarness(t)
+			menubarBuildCheckers = func(checker.CmdRunner, string) []checker.Checker {
+				return []checker.Checker{&menubarPackageChecker{source: tc.item.Source}, &refreshDeferredChecker{latest: "1.0"}}
+			}
+			listed := true
+			menubarDiscover = func(_ context.Context, _ *config.Config, _ checker.CmdRunner, warn func(string, error)) ([]*app.App, error) {
+				items := slices.Clone(*apps)
+				if listed {
+					return append(items, tc.item), nil
+				}
+				warn(tc.name, errors.New("enumeration failed"))
+				return items, nil
+			}
+			m.refresh()
+			before := menubarSnapshot(m)
+			if before.Phase != "updates" || before.LastChecked == 0 {
+				t.Fatalf("seed: %+v", before)
+			}
+			listed = false
+			for _, kind := range []checkKind{fullCheck, retryCheck} {
+				m.refreshAs(kind)
+				snap := menubarSnapshot(m)
+				if !snap.CheckFailed || snap.UncheckedApps != 1 || snap.AttemptedApps != 3 || snap.LastChecked != before.LastChecked || !slices.Equal(snap.Rows, before.Rows) {
+					t.Fatalf("check %d lost brew inventory: %+v", kind, snap)
+				}
+			}
+			listed = true
+			m.refreshAs(retryCheck)
+			if snap := menubarSnapshot(m); snap.CheckFailed || !slices.Equal(snap.Rows, before.Rows) {
+				t.Fatalf("recovery: %+v", snap)
+			}
+		})
+	}
+}
+
+func TestMenubarBrewAbsentOrBrokenOnFirstCheck(t *testing.T) {
+	m, _, apps := newScheduleHarness(t)
+	menubarDiscover = func(ctx context.Context, _ *config.Config, runner checker.CmdRunner, warn func(string, error)) ([]*app.App, error) {
+		if _, err := updater.DiscoverInstalled(ctx, runner, warn); err != nil {
+			return nil, err
+		}
+		return *apps, nil
+	}
+	for _, tc := range []struct {
+		err    error
+		failed bool
+	}{
+		{context.DeadlineExceeded, true},
+		{&exec.Error{Name: "brew", Err: exec.ErrNotFound}, false},
+	} {
+		newRunner = func() checker.CmdRunner { return &checker.MockCmdRunner{Err: tc.err} }
+		m.refresh()
+		snap := menubarSnapshot(m)
+		if snap.CheckFailed != tc.failed || (snap.LastChecked == 0) != tc.failed {
+			t.Fatalf("brew %v: %+v", tc.err, snap)
+		}
+	}
+}
+
+type partialFailureChecker struct{ *refreshDeferredChecker }
+
+func (c partialFailureChecker) Check(ctx context.Context, item *app.App) (*checker.UpdateResult, error) {
+	if item.Name == "One" || item.Name == "Two" {
+		return nil, errors.New("offline")
+	}
+	return c.refreshDeferredChecker.Check(ctx, item)
+}
+
+func TestMenubarFailedFullCheckUsesFreshResultsWhereAvailable(t *testing.T) {
+	m, source, apps := newScheduleHarness(t)
+	*apps = append(*apps, &app.App{Name: "Three", BundleID: "org.example.three", Version: "1.0"})
+	source.set("2.0", nil)
+	m.refresh()
+	source.set("3.0", nil)
+	menubarBuildCheckers = func(checker.CmdRunner, string) []checker.Checker {
+		return []checker.Checker{partialFailureChecker{source}}
+	}
+	updates, err := m.runCheck(t.Context())
+	if err != nil || len(updates) != 1 || updates[0].App.Name != "Three" {
+		t.Fatalf("expected only the fresh update to be announced: %v %v", updates, err)
+	}
+	snap := menubarSnapshot(m)
+	if !snap.CheckFailed || snap.UncheckedApps != 2 || snap.AttemptedApps != 3 || len(snap.Rows) != 3 || snap.Rows[0].Latest != "2.0" || snap.Rows[1].Latest != "2.0" || snap.Rows[2].Latest != "3.0" {
+		t.Fatalf("mixed results: %+v", snap)
 	}
 }

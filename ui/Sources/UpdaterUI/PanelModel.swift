@@ -181,7 +181,6 @@ struct PanelSnapshot: Equatable, Codable {
             parts = ["Couldn\u{2019}t check \(uncheckedApps) of \(attemptedApps) apps."]
         }
         if let age = age(now: now) { parts.append("Last checked \(age).") }
-        parts.append("Updater will try again automatically.")
         return parts.joined(separator: " ")
     }
 

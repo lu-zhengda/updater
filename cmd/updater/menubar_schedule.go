@@ -10,7 +10,7 @@ import (
 
 var menubarNow = time.Now
 
-var errCheckInconclusive = errors.New("most apps could not be checked")
+var errCheckInconclusive = errors.New("update check inconclusive")
 
 var checkRetryDelays = []time.Duration{2 * time.Minute, 10 * time.Minute, 30 * time.Minute, time.Hour}
 
@@ -66,7 +66,7 @@ func (s *checkSchedule) record(kind checkKind, now time.Time, unchecked, checked
 }
 
 func inconclusive(unchecked, checked int) bool {
-	return unchecked*2 > checked
+	return checked == 0 || unchecked*2 > checked
 }
 
 func countUnchecked(results []*checker.UpdateResult) int {

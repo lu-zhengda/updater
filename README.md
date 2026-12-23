@@ -235,12 +235,16 @@ The check interval follows `schedule_interval` from the config (same setting
 used by `updater schedule`).
 Time spent asleep counts toward it, and a new interval applies within a minute.
 
-The panel says when the last successful check ran. If more than half of the apps
-could not be checked, for example without a network connection, it says
-**Couldn’t Check** instead of **Up to Date**. Updates already found stay listed
-beside a notice. Updater retries after 2, 10 and 30 minutes, then hourly, until a
-check succeeds. A retry that fails again installs nothing and changes no results.
-A few apps that fail on their own do not trigger this; `updater check` lists them.
+The panel shows when the last successful check ran. It says **Couldn’t Check**
+if discovery fails, no checks return results, or more than half the checks fail.
+If Homebrew is installed but cannot list its formulae or CLI casks, the panel
+counts previously listed packages from that source as unchecked. A Mac without
+Homebrew skips those sources.
+
+Known updates stay visible beside the notice. A full check can still find new
+updates for reachable apps. Updater retries after 2, 10 and 30 minutes, then
+hourly. An inconclusive retry installs nothing and keeps the previous results.
+Use `updater check` to see individual errors.
 
 Updater appears in the same update list as other apps. Use its **Update** action,
 **Update All**, or **YOLO Mode** to install a new version. Internally, a helper waits
