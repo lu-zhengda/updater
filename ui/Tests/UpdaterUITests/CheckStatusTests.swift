@@ -1,0 +1,129 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import UpdaterUI
+
+final class CheckStatusTests: XCTestCase {
+    func testFailedCheckNeverReadsAsUpToDate() throws {
+        let json = """
+        {"phase":"checkFailed","checkFailed":true,"uncheckedApps":34,"attemptedApps":43,"rows":[{"id":"a","name":"Alpha","current":"1.0","outcome":"current"}]}
+        """.data(using: .utf8)!
+        let snapshot = try JSONDecoder().decode(PanelSnapshot.self, from: json)
+        XCTAssertEqual(snapshot.phase, .checkFailed)
+        XCTAssertEqual(snapshot.title, "Couldn\u{2019}t Check")
+        XCTAssertEqual(snapshot.sectionTitle, "APPS")
+        XCTAssertFalse(snapshot.isBusy)
+        XCTAssertEqual(
+            snapshot.checkNotice(now: Date()),
+            "Couldn\u{2019}t check 34 of 43 apps. Updater will try again automatically."
+        )
+        XCTAssertNil(snapshot.checkedAge(now: Date()))
+    }
+
+    func testKnownUpdatesStayListedBesideTheNotice() {
+        var snapshot = PanelSnapshot(phase: .updates, rows: [
+            PanelRow(id: "zoom", name: "Zoom", current: "1", latest: "2", outcome: .pending),
+        ])
+        let now = Date()
+        XCTAssertNil(snapshot.checkNotice(now: now))
+        XCTAssertEqual(snapshot.sectionTitle, "UP TO DATE")
+        snapshot.checkFailed = true
+        XCTAssertEqual(snapshot.title, "1 Update")
+        XCTAssertEqual(snapshot.sectionTitle, "APPS")
+        XCTAssertEqual(
+            snapshot.checkNotice(now: now),
+            "Couldn\u{2019}t check for updates. Updater will try again automatically."
+        )
+        snapshot.lastChecked = now.addingTimeInterval(-26 * 3600)
+        XCTAssertNil(snapshot.checkedAge(now: now))
+        XCTAssertEqual(
+            snapshot.checkNotice(now: now),
+            "Couldn\u{2019}t check for updates. Last checked 1 day ago. Updater will try again automatically."
+        )
+        snapshot.phase = .checking
+        XCTAssertNil(snapshot.checkNotice(now: now))
+    }
+
+    func testLastCheckedAges() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var snapshot = PanelSnapshot()
+        XCTAssertNil(snapshot.checkedAge(now: now))
+        snapshot.lastChecked = now.addingTimeInterval(-20)
+        XCTAssertEqual(snapshot.checkedAge(now: now), "just now")
+        snapshot.lastChecked = now.addingTimeInterval(-5 * 60)
+        XCTAssertEqual(snapshot.checkedAge(now: now), "5 min ago")
+        snapshot.lastChecked = now.addingTimeInterval(-26 * 3600)
+        XCTAssertEqual(snapshot.checkedAge(now: now), "1 day ago")
+        snapshot.phase = .checking
+        XCTAssertNil(snapshot.checkedAge(now: now))
+    }
+
+    func testNoticeAndAgeFitThePanel() {
+        onMain {
+            for scheme in [ColorScheme.light, .dark] {
+                let current = PanelRow(id: "a", name: "Alpha", current: "1.0")
+                var failed = PanelSnapshot(phase: .checkFailed, rows: [current])
+                failed.checkFailed = true
+                failed.uncheckedApps = 134
+                failed.attemptedApps = 243
+                failed.lastChecked = Date().addingTimeInterval(-50 * 60)
+                var pending = failed
+                pending.phase = .updates
+                pending.rows.append(PanelRow(id: "z", name: "Zoom", current: "6.0", latest: "6.1", outcome: .pending))
+                var clear = PanelSnapshot(phase: .upToDate, rows: [current])
+                clear.lastChecked = failed.lastChecked
+                for (name, snapshot) in [("failed", failed), ("pending", pending), ("clear", clear)] {
+                    let store = PanelStore()
+                    store.replace(snapshot)
+                    let frames = CheckFrames()
+                    let view = PanelView(store: store, chrome: false)
+                        .overlayPreferenceValue(PanelFrameKey.self) { slots in
+                            GeometryReader { proxy in
+                                let _ = frames.rects = slots.mapValues { proxy[$0] }
+                                Color.clear
+                            }
+                        }
+                        .background(scheme == .dark ? Color.black : Color.white)
+                        .environment(\.colorScheme, scheme)
+                    capture(view, size: CGSize(width: 360, height: 280), name: "check-\(name)-\(scheme)")
+                    let checked = frames.rects["header-checked"]
+                    let button = frames.rects["glyph-check"] ?? .zero
+                    XCTAssertEqual(checked != nil, name == "clear", name)
+                    if let checked {
+                        XCTAssertGreaterThan(checked.width, 40, name)
+                        XCTAssertLessThan(checked.maxX, button.minX, name)
+                    }
+                    let notice = frames.rects["check-notice"]
+                    XCTAssertEqual(notice != nil, name != "clear", name)
+                    if let notice {
+                        XCTAssertGreaterThan(notice.height, 14, name)
+                        XCTAssertLessThanOrEqual(notice.maxX, Metrics.panelWidth, name)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private func capture<V: View>(_ view: V, size: CGSize, name: String) {
+    let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+    let window = NSWindow(
+        contentRect: NSRect(origin: .zero, size: size),
+        styleMask: [.borderless],
+        backing: .buffered,
+        defer: false
+    )
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    if let image = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+        host.cacheDisplay(in: host.bounds, to: image)
+        StatusBarIconReference.writePNG(image, name: name)
+    }
+    window.close()
+}
+
+private final class CheckFrames {
+    var rects: [String: CGRect] = [:]
+}

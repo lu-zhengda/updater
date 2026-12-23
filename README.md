@@ -233,6 +233,14 @@ updater menubar run       # run the menu bar app in the foreground (debugging)
 
 The check interval follows `schedule_interval` from the config (same setting
 used by `updater schedule`).
+Time spent asleep counts toward it, and a new interval applies within a minute.
+
+The panel says when the last successful check ran. If more than half of the apps
+could not be checked, for example without a network connection, it says
+**Couldn’t Check** instead of **Up to Date**. Updates already found stay listed
+beside a notice. Updater retries after 2, 10 and 30 minutes, then hourly, until a
+check succeeds. A retry that fails again installs nothing and changes no results.
+A few apps that fail on their own do not trigger this; `updater check` lists them.
 
 Updater appears in the same update list as other apps. Use its **Update** action,
 **Update All**, or **YOLO Mode** to install a new version. Internally, a helper waits

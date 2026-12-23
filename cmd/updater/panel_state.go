@@ -60,6 +60,10 @@ type panelSnapshot struct {
 	CheckHours          int        `json:"checkHours"`
 	OpenAtLogin         bool       `json:"openAtLogin"`
 	Rows                []panelRow `json:"rows"`
+	CheckFailed         bool       `json:"checkFailed,omitempty"`
+	UncheckedApps       int        `json:"uncheckedApps,omitempty"`
+	AttemptedApps       int        `json:"attemptedApps,omitempty"`
+	LastChecked         int64      `json:"lastChecked,omitempty"`
 }
 
 type panelRow struct {
@@ -91,6 +95,7 @@ type panelBuild struct {
 	openAtLogin bool
 	visuals     map[string]panelVisual
 	minutesLeft *int
+	schedule    checkSchedule
 }
 
 func panelRowID(item *app.App) string {
@@ -135,7 +140,7 @@ func buildPanelSnapshot(in panelBuild) panelSnapshot {
 	}
 	phase := in.phase
 	if phase == "" {
-		phase = derivePanelPhase(rows)
+		phase = derivePanelPhase(rows, in.schedule.failures > 0)
 	}
 	hours := 24
 	auto := false
@@ -143,7 +148,7 @@ func buildPanelSnapshot(in panelBuild) panelSnapshot {
 		hours = in.cfg.ScheduleIntervalOrDefault()
 		auto = in.cfg.YOLOMode
 	}
-	return panelSnapshot{
+	snap := panelSnapshot{
 		Phase:               phase,
 		Checked:             in.checked,
 		Total:               total,
@@ -153,6 +158,15 @@ func buildPanelSnapshot(in panelBuild) panelSnapshot {
 		OpenAtLogin:         in.openAtLogin,
 		Rows:                rows,
 	}
+	if in.schedule.failures > 0 {
+		snap.CheckFailed = true
+		snap.UncheckedApps = in.schedule.unchecked
+		snap.AttemptedApps = in.schedule.checked
+	}
+	if !in.schedule.lastGood.IsZero() {
+		snap.LastChecked = in.schedule.lastGood.Unix()
+	}
+	return snap
 }
 
 func classifyPanelRow(item *app.App, result *checker.UpdateResult, cfg *config.Config, visual *panelVisual) panelRow {
@@ -197,7 +211,7 @@ func classifyPanelRow(item *app.App, result *checker.UpdateResult, cfg *config.C
 	return row
 }
 
-func derivePanelPhase(rows []panelRow) string {
+func derivePanelPhase(rows []panelRow, checkFailed bool) string {
 	pending := false
 	for _, row := range rows {
 		switch row.Outcome {
@@ -209,6 +223,9 @@ func derivePanelPhase(rows []panelRow) string {
 	}
 	if pending {
 		return "updates"
+	}
+	if checkFailed {
+		return "checkFailed"
 	}
 	return "upToDate"
 }

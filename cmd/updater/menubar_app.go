@@ -48,12 +48,9 @@ func runMenubarApp() error {
 		go menu.watchDeferred(ctx, 2*time.Second)
 		go menu.handleActions()
 		go menu.refresh()
-		go func() {
-			for {
-				time.Sleep(menubarCheckInterval())
-				menu.refresh()
-			}
-		}()
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		go menu.runSchedule(ctx, ticker.C, time.Now)
 		startErr = panelUI.start()
 	})
 	return startErr
@@ -129,6 +126,7 @@ type menubarApp struct {
 	quitWake    chan struct{}
 	retryID     string
 	retryDone   chan struct{}
+	schedule    checkSchedule
 }
 
 func menubarCheckInterval() time.Duration {
@@ -139,7 +137,9 @@ func menubarCheckInterval() time.Duration {
 	return time.Duration(cfg.ScheduleIntervalOrDefault()) * time.Hour
 }
 
-func (m *menubarApp) refresh() {
+func (m *menubarApp) refresh() { m.refreshAs(fullCheck) }
+
+func (m *menubarApp) refreshAs(kind checkKind) {
 	m.mu.Lock()
 	if m.refreshing || m.updating {
 		m.mu.Unlock()
@@ -165,13 +165,20 @@ func (m *menubarApp) refresh() {
 	m.publish("checking", 0)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	updatable, err := m.runCheck(ctx)
+	updatable, err := m.checkAs(ctx, kind)
+	if errors.Is(err, errCheckInconclusive) {
+		m.publish("", 0)
+		return
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "check: %v\n", err)
 		prev := m.snapshotDeferred()
 		kept := pruneDeferredOnCheckError(prev)
 		m.mu.Lock()
-		m.results = nil
+		if kind == fullCheck {
+			m.results = nil
+		}
+		m.schedule.record(kind, time.Now(), 0, 0, err)
 		nextDeferred := make(deferredUpdates, len(kept))
 		for oldRes, oldWait := range kept {
 			if m.deferred[oldRes] == oldWait {
@@ -188,7 +195,7 @@ func (m *menubarApp) refresh() {
 			}
 		}
 		m.mu.Unlock()
-		m.publish("upToDate", 0)
+		m.publish("", 0)
 		return
 	}
 	m.mu.Lock()
@@ -202,6 +209,10 @@ func (m *menubarApp) refresh() {
 }
 
 func (m *menubarApp) runCheck(ctx context.Context) ([]*checker.UpdateResult, error) {
+	return m.checkAs(ctx, fullCheck)
+}
+
+func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.UpdateResult, error) {
 	cfg, err := config.Load(config.DefaultPath())
 	if err != nil {
 		return nil, fmt.Errorf("failed to load config: %w", err)
@@ -213,6 +224,7 @@ func (m *menubarApp) runCheck(ctx context.Context) ([]*checker.UpdateResult, err
 	}
 	m.mu.Lock()
 	m.cfg = cfg
+	previous, previousCount := m.discovered, m.appCount
 	m.discovered = discovered
 	m.openAtLogin = loginItemInstalled()
 	m.mu.Unlock()
@@ -231,6 +243,15 @@ func (m *menubarApp) runCheck(ctx context.Context) ([]*checker.UpdateResult, err
 			m.publish("checking", done)
 		}
 	})
+
+	unchecked := countUnchecked(results)
+	if kind == retryCheck && inconclusive(unchecked, len(results)) {
+		m.mu.Lock()
+		m.discovered, m.appCount = previous, previousCount
+		m.schedule.record(kind, time.Now(), unchecked, len(results), nil)
+		m.mu.Unlock()
+		return nil, errCheckInconclusive
+	}
 
 	checkedWith := cfg
 	cfg, err = config.Load(config.DefaultPath())
@@ -255,6 +276,7 @@ func (m *menubarApp) runCheck(ctx context.Context) ([]*checker.UpdateResult, err
 	m.mu.Lock()
 	m.cfg = cfg
 	m.results = results
+	m.schedule.record(kind, time.Now(), unchecked, len(results), nil)
 	for id, visual := range m.visuals {
 		if visual.recheckFailed {
 			delete(m.visuals, id)
@@ -319,6 +341,7 @@ func (m *menubarApp) panelBuild(phase string, checked int) panelBuild {
 		checked:     checked,
 		openAtLogin: m.openAtLogin,
 		visuals:     m.visuals,
+		schedule:    m.schedule,
 	}
 }
 
