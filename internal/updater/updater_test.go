@@ -250,7 +250,7 @@ func TestCLICasksHaveTheirOwnEntries(t *testing.T) {
 		t.Fatalf("CLI cask discovery = %v, %v", cli, err)
 	}
 	a := cli[0]
-	if a.BundleID != "homebrew.cask.owner/tap/codex" || !IsPackageID(a.BundleID) || a.Path != "" || a.Version != "0.169.0" {
+	if a.BundleID != "homebrew.cask.owner/tap/codex" || PackageInventory(a.BundleID) != BrewCLICaskInventory || a.Path != "" || a.Version != "0.169.0" {
 		t.Fatalf("unexpected CLI cask identity: %+v", a)
 	}
 	desktop := &app.App{Name: "ChatGPT", BundleID: "com.openai.codex", Path: "/Applications/ChatGPT.app", Source: app.SourceSparkle}
@@ -971,7 +971,7 @@ func TestEnrichApps_Phase4_PrismMismatchRejected(t *testing.T) {
 			},
 		}
 
-		enriched, err := enrichApps(context.Background(), apps, cfg, runner, true)
+		enriched, err := enrichApps(context.Background(), apps, cfg, runner, true, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}

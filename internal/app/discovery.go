@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -137,6 +138,21 @@ func (a *App) InstalledVersion() (string, error) {
 		return "", fmt.Errorf("could not confirm the installed bundle and version for %s", a.Name)
 	}
 	return info.ShortVersionString, nil
+}
+
+// Installed reads the version of the same app at its discovered path again.
+// The error is fs.ErrNotExist when that app is no longer there.
+func (a *App) Installed() (*App, error) {
+	now, err := parseApp(a.Path)
+	if err != nil {
+		return nil, err
+	}
+	if now.BundleID != a.BundleID {
+		return nil, fs.ErrNotExist
+	}
+	next := *a
+	next.Version, next.Build, next.IntelOnly = now.Version, now.Build, now.IntelOnly
+	return &next, nil
 }
 
 // readInfoPlist decodes an Info.plist file.

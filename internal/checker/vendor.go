@@ -262,6 +262,7 @@ func (r *UpdateResult) ReleaseVendorFailure() {
 	}
 	_, _ = fmt.Fprintf(os.Stderr, "vendor check failed for %s: %v\n", r.App.Name, r.Error)
 	r.Error = nil
+	r.Unverified = true
 	r.HasUpdate = false
 	if r.LatestVersion == "" {
 		r.LatestVersion = r.CurrentVersion

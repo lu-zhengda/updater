@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"io/fs"
+	"slices"
 
 	"github.com/lu-zhengda/updater/internal/app"
 	"github.com/lu-zhengda/updater/internal/checker"
@@ -9,181 +11,146 @@ import (
 	"github.com/lu-zhengda/updater/internal/updater"
 )
 
-type brewInventoryFailure struct {
-	formulae, casks, appCasks bool
-	appCasksIncomplete        bool
-	err                       error
+const appScan = ""
+
+type itemKey struct{ id, path string }
+
+func keyOf(item *app.App) itemKey {
+	return itemKey{panelRowID(item), item.Path}
 }
 
-func (b *brewInventoryFailure) warn(source string, err error) {
+func inventorySource(item *app.App) string {
+	if item.Path != "" && item.InstalledViaBrew {
+		return updater.BrewAppCaskInventory
+	}
+	return updater.PackageInventory(item.BundleID)
+}
+
+type listing struct {
+	items           []*app.App
+	failed          map[string]bool
+	partialCaskroom bool
+	unlisted        map[itemKey]bool
+}
+
+func (l *listing) warn(source string, err error) {
 	warnDiscovery(source, err)
-	switch source {
-	case updater.BrewFormulaeInventory:
-		b.formulae = true
-	case updater.BrewCLICaskInventory:
-		b.casks = true
-	case updater.BrewAppCaskInventory:
-		b.appCasks = true
-		if errors.Is(err, checker.ErrCaskroomIncomplete) {
-			b.appCasksIncomplete = true
-		}
-	default:
+	if errors.Is(err, checker.ErrCaskroomIncomplete) {
+		l.partialCaskroom = true
 		return
 	}
-	b.err = err
+	l.failed[source] = true
 }
 
-type brewInventorySummary struct {
-	discovered     []*app.App
-	missing        []*app.App
-	extraUnchecked int
-	knownCount     bool
-}
-
-func (b brewInventoryFailure) reconcile(previous, discovered []*app.App, results []*checker.UpdateResult, cfg *config.Config) brewInventorySummary {
-	nextDiscovered := make([]*app.App, len(discovered))
-	copy(nextDiscovered, discovered)
-	discoveredIdx := make(map[string]int, len(nextDiscovered))
-	seen := make(map[string]bool, len(nextDiscovered))
-	for i, item := range nextDiscovered {
-		id := panelRowID(item)
-		seen[id] = true
-		discoveredIdx[id] = i
+func (l *listing) merge(previous []*app.App) {
+	l.items = slices.Clone(l.items)
+	listed := make(map[itemKey]*app.App, len(l.items))
+	for _, item := range l.items {
+		listed[keyOf(item)] = item
 	}
-	checked := make(map[string]bool, len(results))
-	for _, r := range results {
-		if r != nil && r.App != nil {
-			checked[panelRowID(r.App)] = true
-		}
-	}
-
-	emptyScan := len(discovered) == 0
-	var missing []*app.App
-	var formulaeMissing, casksMissing, appCasksCounted, appCasksSkipped int
-	for _, item := range previous {
-		if !stillInstalled(item) {
-			continue
-		}
-		id := panelRowID(item)
-		ignored := cfg != nil && cfg.IsIgnored(id)
-		if idx, ok := discoveredIdx[id]; ok {
-			if b.appCasks && item.InstalledViaBrew && !item.IsBrewCLICask() {
-				cur := nextDiscovered[idx]
-				if sameAppFields(item, cur) && !cur.InstalledViaBrew {
-					copied := *cur
-					copied.InstalledViaBrew = true
-					if copied.CaskName == "" {
-						copied.CaskName = item.CaskName
-					}
-					if copied.Source == app.SourceUnknown {
-						copied.Source = item.Source
-					}
-					nextDiscovered[idx] = &copied
-				}
-				if !ignored && !checked[id] {
-					appCasksSkipped++
-					appCasksCounted++
-				}
-			}
-			continue
-		}
-		if seen[id] || ignored {
-			continue
-		}
-		matchFormula := b.formulae && item.FormulaName != ""
-		matchCLICask := b.casks && item.IsBrewCLICask()
-		if emptyScan || matchFormula || matchCLICask {
-			missing = append(missing, item)
-			seen[id] = true
-			if matchFormula {
-				formulaeMissing++
-			}
-			if matchCLICask {
-				casksMissing++
-			}
-			if b.appCasks && item.InstalledViaBrew && !item.IsBrewCLICask() {
-				appCasksCounted++
-			}
-		}
-	}
-
-	knownCount := (!b.formulae || formulaeMissing > 0) &&
-		(!b.casks || casksMissing > 0) &&
-		(!b.appCasks || (!b.appCasksIncomplete && appCasksCounted > 0))
-	return brewInventorySummary{
-		discovered:     nextDiscovered,
-		missing:        missing,
-		extraUnchecked: len(missing) + appCasksSkipped,
-		knownCount:     knownCount,
-	}
-}
-
-func retainKnownUpdates(previous, results []*checker.UpdateResult, inventory []*app.App) []*checker.UpdateResult {
-	known := make(map[string]*checker.UpdateResult)
+	l.unlisted = make(map[itemKey]bool)
+	ownerUnknown := l.partialCaskroom || l.failed[updater.BrewAppCaskInventory]
 	for _, old := range previous {
-		if old != nil && old.App != nil && old.Error == nil && old.HasUpdate {
-			known[panelRowID(old.App)] = old
-		}
-	}
-	for i, result := range results {
-		id := panelRowID(result.App)
-		if old := known[id]; result.Error != nil && sameInstallation(old, result.App) {
-			results[i] = old
-		}
-		delete(known, id)
-	}
-	for _, item := range inventory {
-		id := panelRowID(item)
-		if old := known[id]; sameInstallation(old, item) {
-			results = append(results, old)
-			delete(known, id)
-		}
-	}
-	return results
-}
-
-func pruneStaleDesktopState(discovered []*app.App, results []*checker.UpdateResult, cfg *config.Config) ([]*app.App, []*checker.UpdateResult, int) {
-	keptDiscovered := make([]*app.App, 0, len(discovered))
-	appCount := 0
-	for _, item := range discovered {
-		if item == nil {
-			continue
-		}
-		next := item
-		if !stillInstalled(item) {
-			cur, err := item.InstalledVersion()
-			if err != nil {
-				continue
+		cur := listed[keyOf(old)]
+		if cur == nil {
+			if cur = l.stillThere(old); cur != nil {
+				l.items = append(l.items, cur)
+				l.unlisted[keyOf(cur)] = true
 			}
-			copied := *item
-			copied.Version = cur
-			copied.Build = ""
-			next = &copied
-		}
-		keptDiscovered = append(keptDiscovered, next)
-		if cfg == nil || !cfg.IsIgnored(panelRowID(next)) {
-			appCount++
-		}
-	}
-
-	keptResults := make([]*checker.UpdateResult, 0, len(results))
-	for _, result := range results {
-		if result == nil || result.App == nil || !stillInstalled(result.App) {
 			continue
 		}
-		keptResults = append(keptResults, result)
+		if ownerUnknown && old.InstalledViaBrew && !cur.InstalledViaBrew && (!cur.SourceOverrideActive || cur.CaskName == old.CaskName) {
+			cur.InstalledViaBrew, cur.CaskName, cur.Source, cur.PendingCaskTokens = true, old.CaskName, old.Source, nil
+		}
 	}
-	return keptDiscovered, keptResults, appCount
+	for _, item := range l.items {
+		if l.failed[inventorySource(item)] {
+			l.unlisted[keyOf(item)] = true
+		}
+	}
 }
 
-func sameInstallation(old *checker.UpdateResult, item *app.App) bool {
-	return old != nil && sameAppFields(old.App, item) && stillInstalled(item)
+func (l *listing) stillThere(old *app.App) *app.App {
+	if old.Path == "" {
+		if old.Source == app.SourceSystem || l.failed[appScan] || l.failed[inventorySource(old)] {
+			return old
+		}
+		return nil
+	}
+	now, err := old.Installed()
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return old
+	case l.failed[appScan]:
+		return now
+	}
+	return nil
 }
 
-func sameAppFields(a, b *app.App) bool {
-	return a != nil && b != nil && a.Version == b.Version && a.Build == b.Build && a.Path == b.Path
+func (l *listing) needsRetry(fresh []*checker.UpdateResult, cfg *config.Config) bool {
+	for _, source := range []string{appScan, updater.BrewFormulaeInventory, updater.BrewCLICaskInventory, updater.BrewAppCaskInventory} {
+		if l.failed[source] {
+			return true
+		}
+	}
+	unchecked, attempted := 0, len(fresh)
+	for _, result := range fresh {
+		if result.Failed() {
+			unchecked++
+		}
+	}
+	for _, item := range updater.FilterIgnored(l.items, cfg) {
+		if l.unlisted[keyOf(item)] {
+			unchecked++
+			attempted++
+		}
+	}
+	return unchecked*2 > attempted
 }
 
-func stillInstalled(item *app.App) bool {
-	return item != nil && (item.Path == "" || item.MatchesInstallation())
+func (m *menubarApp) settle(kind checkKind, l *listing, fresh []*checker.UpdateResult, retry bool) {
+	known, checked := resultsByItem(m.results), resultsByItem(fresh)
+	m.discovered, m.failedSources = l.items, l.failed
+	m.results, m.unchecked = nil, make(map[itemKey]bool)
+	for _, item := range l.items {
+		key := keyOf(item)
+		old, result := known[key], checked[key]
+		if old != nil && !sameInstallation(old.App, item) {
+			old = nil
+		}
+		hadUpdate := old != nil && old.HasUpdate
+		skipped := l.unlisted[key] || hadUpdate || m.cfg != nil && m.cfg.IsIgnored(key.id)
+		if result == nil && skipped || result != nil && result.Failed() {
+			m.unchecked[key] = true
+			if hadUpdate || result == nil {
+				result = old
+			}
+		} else if m.visuals[key.id].recheckFailed {
+			delete(m.visuals, key.id)
+		}
+		if result != nil {
+			m.results = append(m.results, result)
+		}
+	}
+	now := menubarNow().Round(0)
+	m.schedule.record(kind, now, retry)
+	if !buildPanelSnapshot(m.panelBuild("", 0)).CheckFailed {
+		m.lastComplete = now
+	}
+}
+
+func resultsByItem(results []*checker.UpdateResult) map[itemKey]*checker.UpdateResult {
+	byItem := make(map[itemKey]*checker.UpdateResult, len(results))
+	for _, result := range results {
+		if result != nil && result.App != nil {
+			byItem[keyOf(result.App)] = result
+		}
+	}
+	return byItem
+}
+
+func sameInstallation(a, b *app.App) bool {
+	return a.Version == b.Version && a.Build == b.Build && a.IntelOnly == b.IntelOnly
 }

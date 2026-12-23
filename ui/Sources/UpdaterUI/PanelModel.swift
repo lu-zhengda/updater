@@ -90,7 +90,6 @@ struct PanelSnapshot: Equatable, Codable {
     var rows: [PanelRow]
     var checkFailed = false
     var uncheckedApps = 0
-    var attemptedApps = 0
     var lastChecked: Date?
 
     init(
@@ -125,7 +124,6 @@ struct PanelSnapshot: Equatable, Codable {
         rows = try c.decodeIfPresent([PanelRow].self, forKey: .rows) ?? []
         checkFailed = try c.decodeIfPresent(Bool.self, forKey: .checkFailed) ?? false
         uncheckedApps = try c.decodeIfPresent(Int.self, forKey: .uncheckedApps) ?? 0
-        attemptedApps = try c.decodeIfPresent(Int.self, forKey: .attemptedApps) ?? 0
         lastChecked = try c.decodeIfPresent(Double.self, forKey: .lastChecked)
             .map(Date.init(timeIntervalSince1970:))
     }
@@ -170,18 +168,20 @@ struct PanelSnapshot: Equatable, Codable {
         case .upToDate:
             return "Up to Date"
         case .checkFailed:
-            return "Couldn\u{2019}t Check"
+            guard uncheckedApps > 0 else { return "Couldn\u{2019}t Check" }
+            return uncheckedApps == 1 ? "Couldn\u{2019}t Check 1 App" : "Couldn\u{2019}t Check \(uncheckedApps) Apps"
         }
     }
 
     func checkNotice(now: Date) -> String? {
         guard checkFailed, !isBusy else { return nil }
-        var parts = ["Couldn\u{2019}t check for updates."]
-        if uncheckedApps > 0, attemptedApps > 0 {
-            parts = ["Couldn\u{2019}t check \(uncheckedApps) of \(attemptedApps) apps."]
+        var parts: [String] = []
+        if phase != .checkFailed {
+            let count = uncheckedApps == 0 ? "some apps" : uncheckedApps == 1 ? "1 app" : "\(uncheckedApps) apps"
+            parts.append("Couldn\u{2019}t check \(count).")
         }
         if let age = age(now: now) { parts.append("Last checked \(age).") }
-        return parts.joined(separator: " ")
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     func checkedAge(now: Date) -> String? {

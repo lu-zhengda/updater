@@ -473,8 +473,8 @@ func TestMASChecker_BatchedITunesLookupFallback(t *testing.T) {
 		if res == nil {
 			t.Fatalf("missing result for %s", tc.id)
 		}
-		if res.Error != nil {
-			t.Errorf("%s unexpected error: %v", tc.id, res.Error)
+		if res.Failed() {
+			t.Errorf("%s unexpected failure: %v", tc.id, res.Error)
 		}
 		if res.HasUpdate != tc.wantUpdate || res.LatestVersion != tc.wantLatest {
 			t.Errorf("%s got HasUpdate=%v Latest=%q, want HasUpdate=%v Latest=%q",
@@ -545,6 +545,9 @@ func TestMASChecker_LookupFailuresFallbackQuietly(t *testing.T) {
 			}
 			if res.LatestVersion != "1.128.0" {
 				t.Errorf("LatestVersion = %q, want 1.128.0", res.LatestVersion)
+			}
+			if !res.Failed() {
+				t.Error("a failed lookup read as a successful check")
 			}
 		})
 	}

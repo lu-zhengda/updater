@@ -128,6 +128,10 @@ type menubarApp struct {
 	retryID     string
 	retryDone   chan struct{}
 	schedule    checkSchedule
+
+	unchecked     map[itemKey]bool
+	failedSources map[string]bool
+	lastComplete  time.Time
 }
 
 func menubarCheckInterval() time.Duration {
@@ -167,17 +171,11 @@ func (m *menubarApp) refreshAs(kind checkKind) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 	updatable, err := m.checkAs(ctx, kind)
-	if errors.Is(err, errCheckInconclusive) {
-		m.publish("", 0)
-		return
-	}
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "check: %v\n", err)
 		prev := m.snapshotDeferred()
 		kept := pruneDeferredOnCheckError(prev)
 		m.mu.Lock()
-		m.discovered, m.results, m.appCount = pruneStaleDesktopState(m.discovered, m.results, m.cfg)
-		m.schedule.record(kind, menubarNow(), 0, 0, err)
 		nextDeferred := make(deferredUpdates, len(kept))
 		for oldRes, oldWait := range kept {
 			if m.deferred[oldRes] == oldWait {
@@ -212,91 +210,66 @@ func (m *menubarApp) runCheck(ctx context.Context) ([]*checker.UpdateResult, err
 }
 
 func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.UpdateResult, error) {
-	cfg, err := config.Load(config.DefaultPath())
-	if err != nil {
-		return nil, fmt.Errorf("failed to load config: %w", err)
-	}
 	runner := newRunner()
-	var brew brewInventoryFailure
-	discovered, err := menubarDiscover(ctx, cfg, runner, brew.warn)
+	found := &listing{failed: map[string]bool{}}
+	checkedWith, err := config.Load(config.DefaultPath())
 	if err != nil {
+		err = fmt.Errorf("failed to load config: %w", err)
+	} else if found.items, err = menubarDiscover(ctx, checkedWith, runner, found.warn); err == nil && len(found.items) == 0 {
+		err = errors.New("no installed apps found")
+	}
+	m.mu.Lock()
+	if err != nil {
+		found.items, found.failed[appScan] = nil, true
+		found.merge(m.discovered)
+		m.settle(kind, found, nil, true)
+		m.mu.Unlock()
 		return nil, err
 	}
-	apps := updater.FilterIgnored(discovered, cfg)
-	m.mu.Lock()
-	m.cfg = cfg
-	previous, previousCount := m.discovered, m.appCount
-	m.discovered, m.appCount = discovered, len(apps)
+	found.merge(m.discovered)
+	apps := updater.FilterIgnored(found.items, checkedWith)
+	m.cfg, m.discovered, m.appCount = checkedWith, found.items, len(apps)
 	m.openAtLogin = loginItemInstalled()
 	m.mu.Unlock()
 	m.publish("checking", 0)
 
-	checkers := menubarBuildCheckers(runner, cfg.ResolveGitHubToken())
+	apps = slices.DeleteFunc(apps, func(item *app.App) bool { return found.unlisted[keyOf(item)] })
+	checkers := menubarBuildCheckers(runner, checkedWith.ResolveGitHubToken())
 	var done int
-	results := updater.CheckAllProgress(ctx, apps, checkers, cfg.MaxConcurrentOrDefault(), func(*checker.UpdateResult) {
+	fresh := updater.CheckAllProgress(ctx, apps, checkers, checkedWith.MaxConcurrentOrDefault(), func(*checker.UpdateResult) {
 		done++
 		if done%5 == 0 || done == len(apps) {
 			m.publish("checking", done)
 		}
 	})
+	retry := found.needsRetry(fresh, checkedWith)
 
-	unchecked, attempted := countUnchecked(results), len(results)
-	failed := brew.err != nil || inconclusive(unchecked, attempted)
-	var summary brewInventorySummary
-	summary.knownCount = true
-	if failed {
-		summary = brew.reconcile(previous, discovered, results, cfg)
-		unchecked += summary.extraUnchecked
-		attempted += summary.extraUnchecked
-		if !summary.knownCount {
-			unchecked, attempted = 0, 0
-		}
+	actOn := fresh
+	if retry && kind == retryCheck {
+		actOn = nil
 	}
-	if kind == retryCheck && failed {
-		m.mu.Lock()
-		m.discovered, m.results, m.appCount = pruneStaleDesktopState(previous, m.results, m.cfg)
-		m.schedule.record(kind, menubarNow(), unchecked, attempted, brew.err)
-		m.mu.Unlock()
-		return nil, errCheckInconclusive
-	}
-
-	checkedWith := cfg
-	cfg, err = config.Load(config.DefaultPath())
+	cfg, err := config.Load(config.DefaultPath())
 	if err != nil {
-		m.mu.Lock()
-		m.discovered, m.appCount = previous, previousCount
-		m.mu.Unlock()
-		return nil, fmt.Errorf("failed to load config: %w", err)
+		_, _ = fmt.Fprintf(os.Stderr, "config: %v\n", err)
+		cfg, actOn = checkedWith, nil
 	}
 	waiting := make(deferredUpdates)
 	if cfg.YOLOMode {
-		backgroundBatch{waiting: waiting, checkedWith: checkedWith}.apply(ctx, cfg, results)
+		backgroundBatch{waiting: waiting, checkedWith: checkedWith}.apply(ctx, cfg, actOn)
 	}
 
 	var updatable []*checker.UpdateResult
-	for _, result := range results {
-		result.ReleaseVendorFailure()
+	for _, result := range actOn {
 		if result.HasUpdate && result.Error == nil && !cfg.IsPinned(result.App.BundleID) && !cfg.IsIgnored(result.App.BundleID) {
 			updatable = append(updatable, result)
 		}
 	}
 	prev := m.snapshotDeferred()
-	preserved := preservedDeferredAfterRefresh(prev, waiting, results, cfg)
+	preserved := preservedDeferredAfterRefresh(prev, waiting, actOn, cfg)
 	m.mu.Lock()
 	m.cfg = cfg
-	if failed {
-		m.discovered = slices.Concat(summary.discovered, summary.missing)
-		m.appCount += len(summary.missing)
-		results = retainKnownUpdates(m.results, results, m.discovered)
-	}
-	m.results = results
-	cacheEntries := cacheEntriesFromResults(results, cfg.IsPinned)
-	m.schedule.record(kind, menubarNow(), unchecked, attempted, brew.err)
-	for id, visual := range m.visuals {
-		if visual.recheckFailed {
-			delete(m.visuals, id)
-		}
-	}
+	m.settle(kind, found, fresh, retry)
+	cacheEntries := cacheEntriesFromResults(m.results, cfg.IsPinned)
 	for oldRes, oldWait := range preserved {
 		if m.deferred[oldRes] == oldWait && !hasDeferredMatch(waiting, oldRes.App) {
 			waiting[oldRes] = oldWait
@@ -357,7 +330,9 @@ func (m *menubarApp) panelBuild(phase string, checked int) panelBuild {
 		checked:     checked,
 		openAtLogin: m.openAtLogin,
 		visuals:     m.visuals,
-		schedule:    m.schedule,
+		unchecked:   m.unchecked,
+		failed:      m.failedSources,
+		lastChecked: m.lastComplete,
 	}
 }
 
@@ -380,6 +355,7 @@ func (m *menubarApp) handleActions() {
 			m.mutate(func(cfg *config.Config) { cfg.Ignore(action.arg) })
 		case "unignore":
 			m.mutate(func(cfg *config.Config) { cfg.Unignore(action.arg) })
+			go m.refresh()
 		case "auto":
 			enable := action.arg == "1"
 			m.mutate(func(cfg *config.Config) { cfg.YOLOMode = enable })

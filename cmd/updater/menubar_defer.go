@@ -76,7 +76,7 @@ func (m *menubarApp) retryExited(ctx context.Context) {
 	if next != nil && next.pid > 0 {
 		m.deferred[target] = next
 	}
-	if fresh != nil && fresh.Error != nil {
+	if fresh != nil && fresh.Failed() {
 		if ctx.Err() != nil {
 			m.mu.Unlock()
 			return
@@ -85,12 +85,16 @@ func (m *menubarApp) retryExited(ctx context.Context) {
 			m.visuals = make(map[string]panelVisual)
 		}
 		m.visuals[panelRowID(target.App)] = panelVisual{recheckFailed: true}
+		m.unchecked[keyOf(target.App)] = true
 		m.mu.Unlock()
 		m.publish("", 0)
 		if ctx.Err() == nil {
 			notifyUser(ctx, "Couldn’t recheck update", "", "To retry the update for "+target.App.Name+", select Check Now in Updater.")
 		}
 		return
+	}
+	if fresh != nil {
+		delete(m.unchecked, keyOf(target.App))
 	}
 	if fresh == nil || fresh.HasUpdate {
 		m.mu.Unlock()
@@ -142,7 +146,7 @@ func retryDeferred(ctx context.Context, target *checker.UpdateResult, wait *defe
 	if cfg == nil || ctx.Err() != nil {
 		return nil, nil
 	}
-	if fresh.Error != nil {
+	if fresh.Failed() {
 		return fresh, nil
 	}
 	waiting := make(deferredUpdates)
@@ -165,7 +169,7 @@ func preservedDeferredAfterRefresh(prev, waiting deferredUpdates, results []*che
 		if !deferredStillValid(oldRes, oldWait, cfg) || hasDeferredMatch(waiting, oldRes.App) {
 			continue
 		}
-		if match := findDeferredResult(results, oldRes.App); match != nil && match.Error == nil {
+		if match := findDeferredResult(results, oldRes.App); match != nil && !match.Failed() {
 			continue
 		}
 		kept[oldRes] = oldWait

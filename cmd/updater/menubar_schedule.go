@@ -2,15 +2,10 @@ package main
 
 import (
 	"context"
-	"errors"
 	"time"
-
-	"github.com/lu-zhengda/updater/internal/checker"
 )
 
 var menubarNow = time.Now
-
-var errCheckInconclusive = errors.New("update check inconclusive")
 
 var checkRetryDelays = []time.Duration{2 * time.Minute, 10 * time.Minute, 30 * time.Minute, time.Hour}
 
@@ -24,10 +19,7 @@ const (
 type checkSchedule struct {
 	lastFull    time.Time
 	lastAttempt time.Time
-	lastGood    time.Time
 	failures    int
-	unchecked   int
-	checked     int
 }
 
 func elapsed(since, now time.Time) time.Duration {
@@ -49,34 +41,16 @@ func (s checkSchedule) next(now time.Time, interval time.Duration) (checkKind, b
 	return retryCheck, elapsed(s.lastAttempt, now) >= delay
 }
 
-func (s *checkSchedule) record(kind checkKind, now time.Time, unchecked, checked int, err error) {
-	now = now.Round(0)
+func (s *checkSchedule) record(kind checkKind, now time.Time, retry bool) {
 	s.lastAttempt = now
-	if kind == fullCheck {
+	if kind == fullCheck || !retry {
 		s.lastFull = now
 	}
-	s.unchecked, s.checked = unchecked, checked
-	if err != nil || inconclusive(unchecked, checked) {
+	if retry {
 		s.failures++
-		return
+	} else {
+		s.failures = 0
 	}
-	s.lastFull = now
-	s.lastGood = now
-	s.failures = 0
-}
-
-func inconclusive(unchecked, checked int) bool {
-	return checked == 0 || unchecked*2 > checked
-}
-
-func countUnchecked(results []*checker.UpdateResult) int {
-	n := 0
-	for _, result := range results {
-		if result.Error != nil {
-			n++
-		}
-	}
-	return n
 }
 
 func (m *menubarApp) runSchedule(ctx context.Context, tick <-chan time.Time) {

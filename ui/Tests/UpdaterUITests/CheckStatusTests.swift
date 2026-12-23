@@ -6,18 +6,34 @@ import XCTest
 final class CheckStatusTests: XCTestCase {
     func testFailedCheckNeverReadsAsUpToDate() throws {
         let json = """
-        {"phase":"checkFailed","checkFailed":true,"uncheckedApps":34,"attemptedApps":43,"rows":[{"id":"a","name":"Alpha","current":"1.0","outcome":"current"}]}
+        {"phase":"checkFailed","checkFailed":true,"uncheckedApps":34,"rows":[{"id":"a","name":"Alpha","current":"1.0","outcome":"current"}]}
         """.data(using: .utf8)!
         let snapshot = try JSONDecoder().decode(PanelSnapshot.self, from: json)
         XCTAssertEqual(snapshot.phase, .checkFailed)
-        XCTAssertEqual(snapshot.title, "Couldn\u{2019}t Check")
+        XCTAssertEqual(snapshot.title, "Couldn\u{2019}t Check 34 Apps")
         XCTAssertEqual(snapshot.sectionTitle, "APPS")
         XCTAssertFalse(snapshot.isBusy)
-        XCTAssertEqual(
-            snapshot.checkNotice(now: Date()),
-            "Couldn\u{2019}t check 34 of 43 apps."
-        )
+        XCTAssertNil(snapshot.checkNotice(now: Date()))
         XCTAssertNil(snapshot.checkedAge(now: Date()))
+    }
+
+    func testFailureIsSaidOnce() {
+        let now = Date()
+        for (unchecked, title, notice) in [
+            (0, "Couldn\u{2019}t Check", "Couldn\u{2019}t check some apps."),
+            (1, "Couldn\u{2019}t Check 1 App", "Couldn\u{2019}t check 1 app."),
+            (3, "Couldn\u{2019}t Check 3 Apps", "Couldn\u{2019}t check 3 apps."),
+        ] {
+            var snapshot = PanelSnapshot(phase: .checkFailed)
+            snapshot.checkFailed = true
+            snapshot.uncheckedApps = unchecked
+            XCTAssertEqual(snapshot.title, title)
+            XCTAssertNil(snapshot.checkNotice(now: now))
+            snapshot.lastChecked = now
+            XCTAssertEqual(snapshot.checkNotice(now: now), "Last checked just now.")
+            snapshot.phase = .updates
+            XCTAssertEqual(snapshot.checkNotice(now: now), notice + " Last checked just now.")
+        }
     }
 
     func testKnownUpdatesStayListedBesideTheNotice() {
@@ -32,13 +48,13 @@ final class CheckStatusTests: XCTestCase {
         XCTAssertEqual(snapshot.sectionTitle, "APPS")
         XCTAssertEqual(
             snapshot.checkNotice(now: now),
-            "Couldn\u{2019}t check for updates."
+            "Couldn\u{2019}t check some apps."
         )
         snapshot.lastChecked = now.addingTimeInterval(-26 * 3600)
         XCTAssertNil(snapshot.checkedAge(now: now))
         XCTAssertEqual(
             snapshot.checkNotice(now: now),
-            "Couldn\u{2019}t check for updates. Last checked 1 day ago."
+            "Couldn\u{2019}t check some apps. Last checked 1 day ago."
         )
         snapshot.phase = .checking
         XCTAssertNil(snapshot.checkNotice(now: now))
@@ -65,14 +81,20 @@ final class CheckStatusTests: XCTestCase {
                 var failed = PanelSnapshot(phase: .checkFailed, rows: [current])
                 failed.checkFailed = true
                 failed.uncheckedApps = 134
-                failed.attemptedApps = 243
                 failed.lastChecked = Date().addingTimeInterval(-50 * 60)
                 var pending = failed
                 pending.phase = .updates
                 pending.rows.append(PanelRow(id: "z", name: "Zoom", current: "6.0", latest: "6.1", outcome: .pending))
+                var one = failed
+                one.uncheckedApps = 1
+                var never = failed
+                never.uncheckedApps = 0
+                never.lastChecked = nil
+                var some = pending
+                some.uncheckedApps = 0
                 var clear = PanelSnapshot(phase: .upToDate, rows: [current])
                 clear.lastChecked = failed.lastChecked
-                for (name, snapshot) in [("failed", failed), ("pending", pending), ("clear", clear)] {
+                for (name, snapshot) in [("failed", failed), ("failed-one", one), ("failed-never", never), ("pending", pending), ("pending-some", some), ("clear", clear)] {
                     let store = PanelStore()
                     store.replace(snapshot)
                     let frames = CheckFrames()
@@ -88,13 +110,14 @@ final class CheckStatusTests: XCTestCase {
                     capture(view, size: CGSize(width: 360, height: 280), name: "check-\(name)-\(scheme)")
                     let checked = frames.rects["header-checked"]
                     let button = frames.rects["glyph-check"] ?? .zero
+                    XCTAssertLessThan(frames.rects["header-title"]?.maxX ?? .infinity, button.minX, name)
                     XCTAssertEqual(checked != nil, name == "clear", name)
                     if let checked {
                         XCTAssertGreaterThan(checked.width, 40, name)
                         XCTAssertLessThan(checked.maxX, button.minX, name)
                     }
                     let notice = frames.rects["check-notice"]
-                    XCTAssertEqual(notice != nil, name != "clear", name)
+                    XCTAssertEqual(notice != nil, name != "clear" && name != "failed-never", name)
                     if let notice {
                         XCTAssertGreaterThan(notice.height, 14, name)
                         XCTAssertLessThanOrEqual(notice.maxX, Metrics.panelWidth, name)

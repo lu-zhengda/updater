@@ -22,7 +22,7 @@ import (
 func TestCheckScheduleUsesWallClock(t *testing.T) {
 	start := time.Now()
 	var s checkSchedule
-	s.record(fullCheck, start, 0, 10, nil)
+	s.record(fullCheck, start, false)
 	for _, tc := range []struct {
 		name  string
 		after time.Duration
@@ -49,7 +49,7 @@ func TestCheckScheduleUsesWallClock(t *testing.T) {
 func TestCheckScheduleRetriesFailuresAndKeepsTheInterval(t *testing.T) {
 	start := time.Now()
 	var s checkSchedule
-	s.record(fullCheck, start, 9, 10, nil)
+	s.record(fullCheck, start, true)
 	now := start
 	for i, delay := range []time.Duration{2 * time.Minute, 10 * time.Minute, 30 * time.Minute, time.Hour, time.Hour} {
 		if _, due := s.next(now.Add(delay-time.Second), 24*time.Hour); due {
@@ -60,24 +60,28 @@ func TestCheckScheduleRetriesFailuresAndKeepsTheInterval(t *testing.T) {
 		if !due || kind != retryCheck {
 			t.Fatalf("retry %d: kind=%d due=%t", i, kind, due)
 		}
-		s.record(kind, now, 9, 10, nil)
+		s.record(kind, now, true)
 	}
 	if kind, due := s.next(start.Add(24*time.Hour), 24*time.Hour); !due || kind != fullCheck {
 		t.Fatalf("failed retries postponed the full check: kind=%d due=%t", kind, due)
 	}
-	s.record(retryCheck, now, 0, 10, nil)
+	s.record(retryCheck, now, false)
 	if _, due := s.next(now.Add(23*time.Hour), 24*time.Hour); due || s.failures != 0 {
 		t.Fatalf("recovery kept retrying: %+v", s)
 	}
 }
 
-func TestInconclusiveWhenEmptyOrMajorityFailed(t *testing.T) {
+func TestRetryWhenMostChecksFailed(t *testing.T) {
 	for _, tc := range []struct {
 		unchecked, checked int
 		want               bool
-	}{{0, 0, true}, {1, 202, false}, {1, 2, false}, {2, 3, true}, {34, 43, true}, {1, 1, true}} {
-		if got := inconclusive(tc.unchecked, tc.checked); got != tc.want {
-			t.Errorf("inconclusive(%d, %d) = %t", tc.unchecked, tc.checked, got)
+	}{{0, 0, false}, {1, 202, false}, {1, 2, false}, {2, 3, true}, {34, 43, true}, {1, 1, true}} {
+		results := make([]*checker.UpdateResult, tc.checked)
+		for i := range results {
+			results[i] = &checker.UpdateResult{Unverified: i < tc.unchecked}
+		}
+		if got := (&listing{}).needsRetry(results, &config.Config{}); got != tc.want {
+			t.Errorf("needsRetry(%d of %d failed) = %t", tc.unchecked, tc.checked, got)
 		}
 	}
 }
@@ -121,7 +125,7 @@ func TestMenubarOfflineCheckIsNotUpToDate(t *testing.T) {
 	source.set("1.0", errors.New("offline"))
 	m.refresh()
 	snap := menubarSnapshot(m)
-	if snap.Phase != "checkFailed" || !snap.CheckFailed || snap.UncheckedApps != 2 || snap.AttemptedApps != 2 || snap.LastChecked != 0 {
+	if snap.Phase != "checkFailed" || !snap.CheckFailed || snap.UncheckedApps != 2 || snap.LastChecked != 0 {
 		t.Fatalf("offline check: %+v", snap)
 	}
 	source.set("1.0", nil)
@@ -293,7 +297,7 @@ func TestMenubarBrewEnumerationFailure(t *testing.T) {
 			for _, kind := range []checkKind{fullCheck, retryCheck} {
 				m.refreshAs(kind)
 				snap := menubarSnapshot(m)
-				if !snap.CheckFailed || snap.UncheckedApps != 1 || snap.AttemptedApps != 3 || snap.LastChecked != before.LastChecked || !slices.Equal(snap.Rows, before.Rows) {
+				if !snap.CheckFailed || snap.UncheckedApps != 1 || snap.LastChecked != before.LastChecked || !slices.Equal(snap.Rows, before.Rows) {
 					t.Fatalf("check %d lost brew inventory: %+v", kind, snap)
 				}
 			}
@@ -353,7 +357,7 @@ func TestMenubarFailedFullCheckUsesFreshResultsWhereAvailable(t *testing.T) {
 		t.Fatalf("expected only the fresh update to be announced: %v %v", updates, err)
 	}
 	snap := menubarSnapshot(m)
-	if !snap.CheckFailed || snap.UncheckedApps != 2 || snap.AttemptedApps != 3 || len(snap.Rows) != 3 || snap.Rows[0].Latest != "2.0" || snap.Rows[1].Latest != "2.0" || snap.Rows[2].Latest != "3.0" {
+	if !snap.CheckFailed || snap.UncheckedApps != 2 || len(snap.Rows) != 3 || snap.Rows[0].Latest != "2.0" || snap.Rows[1].Latest != "2.0" || snap.Rows[2].Latest != "3.0" {
 		t.Fatalf("mixed results: %+v", snap)
 	}
 }
@@ -386,7 +390,7 @@ func TestMenubarStaleDesktopUpdatesDroppedWhenRemovedOrUpgraded(t *testing.T) {
 		source.set("2.0", errors.New("offline"))
 		m.refresh()
 		snap := menubarSnapshot(m)
-		if !snap.CheckFailed || snap.Phase != "updates" || snap.UncheckedApps != 1 || snap.AttemptedApps != 1 || len(snap.Rows) != 1 || snap.Rows[0].ID != "org.example.one" || snap.Rows[0].Outcome != "pending" {
+		if !snap.CheckFailed || snap.Phase != "updates" || snap.UncheckedApps != 1 || len(snap.Rows) != 1 || snap.Rows[0].ID != "org.example.one" || snap.Rows[0].Outcome != "pending" {
 			t.Fatalf("after removing Two before offline full check: %+v", snap)
 		}
 		if err := os.RemoveAll(onePath); err != nil {
@@ -511,7 +515,7 @@ func TestMenubarBrewCaskroomFailure(t *testing.T) {
 		for _, kind := range []checkKind{fullCheck, retryCheck} {
 			m.refreshAs(kind)
 			snap := menubarSnapshot(m)
-			if !snap.CheckFailed || snap.Phase != "updates" || snap.UncheckedApps != 1 || snap.AttemptedApps != 2 || snap.LastChecked != before.LastChecked || !slices.Equal(snap.Rows, before.Rows) {
+			if !snap.CheckFailed || snap.Phase != "updates" || snap.UncheckedApps != 1 || snap.LastChecked != before.LastChecked || !slices.Equal(snap.Rows, before.Rows) {
 				t.Fatalf("check %d lost brew caskroom state: %+v", kind, snap)
 			}
 		}
@@ -552,14 +556,14 @@ func TestMenubarBrewCaskroomFailure(t *testing.T) {
 				if snap.CheckFailed != tc.failed || (snap.LastChecked == 0) != tc.failed {
 					t.Fatalf("caskroom %s: %+v", tc.name, snap)
 				}
-				if tc.failed && (snap.UncheckedApps != 0 || snap.AttemptedApps != 0) {
+				if tc.failed && (snap.UncheckedApps != 0) {
 					t.Fatalf("first caskroom failure should omit partial counts: %+v", snap)
 				}
 			})
 		}
 	})
 
-	t.Run("incomplete_caskroom_marks_failed_without_exact_counts", func(t *testing.T) {
+	t.Run("incomplete_caskroom_does_not_fail_the_check", func(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("root ignores chmod 0000")
 		}
@@ -597,8 +601,8 @@ func TestMenubarBrewCaskroomFailure(t *testing.T) {
 		}
 		m.refresh()
 		snap := menubarSnapshot(m)
-		if !snap.CheckFailed || snap.LastChecked != 0 || snap.UncheckedApps != 0 || snap.AttemptedApps != 0 {
-			t.Fatalf("incomplete caskroom should fail without exact counts: %+v", snap)
+		if snap.CheckFailed || snap.LastChecked == 0 || pendingRows(snap) != "org.example.sample=2.0.0" {
+			t.Fatalf("every app was checked: %+v", snap)
 		}
 	})
 }
@@ -645,7 +649,7 @@ func TestMenubarBrewFailureWithoutPriorInventoryOmitsPartialCounts(t *testing.T)
 	for _, kind := range []checkKind{fullCheck, retryCheck} {
 		m.refreshAs(kind)
 		snap := menubarSnapshot(m)
-		if !snap.CheckFailed || snap.Phase != "checkFailed" || snap.UncheckedApps != 0 || snap.AttemptedApps != 0 {
+		if !snap.CheckFailed || snap.Phase != "checkFailed" || snap.UncheckedApps != 0 {
 			t.Fatalf("check %d reported misleading partial count: %+v", kind, snap)
 		}
 	}
