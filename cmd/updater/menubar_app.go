@@ -285,7 +285,7 @@ func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.Up
 	m.mu.Lock()
 	m.cfg = cfg
 	if failed {
-		m.discovered = append(summary.discovered, summary.missing...)
+		m.discovered = slices.Concat(summary.discovered, summary.missing)
 		m.appCount += len(summary.missing)
 		results = retainKnownUpdates(m.results, results, m.discovered)
 	}

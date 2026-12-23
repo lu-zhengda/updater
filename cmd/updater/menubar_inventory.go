@@ -107,16 +107,9 @@ func (b brewInventoryFailure) reconcile(previous, discovered []*app.App, results
 		}
 	}
 
-	knownCount := true
-	if b.formulae && formulaeMissing == 0 {
-		knownCount = false
-	}
-	if b.casks && casksMissing == 0 {
-		knownCount = false
-	}
-	if b.appCasks && (b.appCasksIncomplete || appCasksCounted == 0) {
-		knownCount = false
-	}
+	knownCount := (!b.formulae || formulaeMissing > 0) &&
+		(!b.casks || casksMissing > 0) &&
+		(!b.appCasks || (!b.appCasksIncomplete && appCasksCounted > 0))
 	return brewInventorySummary{
 		discovered:     nextDiscovered,
 		missing:        missing,
