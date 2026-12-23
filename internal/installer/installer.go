@@ -24,7 +24,6 @@ import (
 	"github.com/lu-zhengda/updater/internal/checker"
 	"github.com/lu-zhengda/updater/internal/signing"
 	"github.com/lu-zhengda/updater/internal/useragent"
-	"golang.org/x/sys/unix"
 )
 
 const maxDownloadSize int64 = 4 << 30 // 4 GiB
@@ -337,21 +336,22 @@ func rejectSymlinkOrSpecial(path string) error {
 
 // replaceApp swaps the verified staged copy and the installed bundle atomically.
 func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string, beforeReplace func()) error {
-	stagingDir, err := os.MkdirTemp(filepath.Dir(appPath), ".updater-staging-*")
-	if err != nil {
-		if errors.Is(err, os.ErrPermission) {
-			return fmt.Errorf("%w: %w", ErrAppManagement, err)
-		}
-		return fmt.Errorf("failed to create app staging directory: %w", err)
-	}
-	defer func() {
-		if err := os.RemoveAll(stagingDir); err != nil {
-			fmt.Fprintf(os.Stderr, "  could not remove app staging directory %s: %v\n", stagingDir, err)
-		}
-	}()
+	target := AppBundle{Path: appPath, Name: strings.TrimSuffix(filepath.Base(appPath), ".app")}
 	// Preserve the bundle's name: macOS uses it to resolve the executable in
 	// signed apps such as Muse that omit CFBundleExecutable.
-	staging := filepath.Join(stagingDir, filepath.Base(srcBundle))
+	in, err := beginInstall(ctx, inst.runner, target, filepath.Base(srcBundle), false)
+	if err != nil {
+		return err
+	}
+	defer in.unlock()
+	keep := false
+	defer func() {
+		if !keep {
+			in.finish()
+		}
+	}()
+	original, statErr := os.Stat(in.App)
+	staging := in.incoming()
 
 	if _, err := inst.runner.Run(ctx, "cp", "-a", srcBundle, staging); err != nil {
 		return fmt.Errorf("failed to stage new app: %w", err)
@@ -368,6 +368,12 @@ func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string
 	if err := inst.verifier.VerifyReplacementApp(ctx, appPath, staging); err != nil {
 		return fmt.Errorf("downloaded app failed security verification: %w", err)
 	}
+	if statErr != nil {
+		return fmt.Errorf("failed to inspect installed app: %w", statErr)
+	}
+	if err := in.markReady(); err != nil {
+		return err
+	}
 	if inst.BeforeInstall != nil {
 		if err := inst.BeforeInstall(); err != nil {
 			return err
@@ -378,13 +384,13 @@ func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := unix.RenamexNp(staging, appPath, unix.RENAME_SWAP); err != nil {
-		if errors.Is(err, os.ErrPermission) {
-			return fmt.Errorf("%w: %w", ErrAppManagement, err)
+	keep, err = in.commit(ctx, original)
+	if errors.Is(err, ErrAppOpened) && inst.BeforeInstall != nil {
+		if deferred := inst.BeforeInstall(); deferred != nil {
+			return deferred
 		}
-		return fmt.Errorf("failed to swap app bundle: %w", err)
 	}
-	return nil
+	return err
 }
 
 // extractMountPoint finds the /Volumes/... path in hdiutil output.
@@ -630,6 +636,11 @@ func (inst *Installer) installPKG(ctx context.Context, pkgPath, appPath string) 
 	if err := inst.verifier.VerifyInstallerPackage(ctx, appPath, pkgPath); err != nil {
 		return fmt.Errorf("downloaded package failed security verification: %w", err)
 	}
+	target := AppBundle{Path: appPath, Name: strings.TrimSuffix(filepath.Base(appPath), ".app")}
+	return inst.KeepCopy(ctx, target, func() error { return inst.runPKG(ctx, pkgPath) })
+}
+
+func (inst *Installer) runPKG(ctx context.Context, pkgPath string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

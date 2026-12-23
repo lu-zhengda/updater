@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/lu-zhengda/updater/internal/checker"
+	"github.com/lu-zhengda/updater/internal/installer"
 )
 
 // Metadata describes a backup.
@@ -107,19 +108,8 @@ func (m *Manager) Restore(ctx context.Context, appName string) error {
 		return fmt.Errorf("backup file missing: %s", meta.BackupPath)
 	}
 
-	// Stage beside the original so cp cannot nest the backup inside an existing
-	// bundle. The original is removed only after the complete backup is staged.
-	staging := meta.OrigPath + ".updater-rollback-staging"
-	_, _ = m.runner.Run(ctx, "rm", "-rf", staging)
-	if _, err = m.runner.Run(ctx, "cp", "-a", meta.BackupPath, staging); err != nil {
+	if err := installer.RestoreCopy(ctx, m.runner, meta.BackupPath, meta.OrigPath); err != nil {
 		return fmt.Errorf("failed to restore backup: %w", err)
-	}
-	if _, err = m.runner.Run(ctx, "rm", "-rf", meta.OrigPath); err != nil {
-		_, _ = m.runner.Run(ctx, "rm", "-rf", staging)
-		return fmt.Errorf("failed to remove damaged app during rollback: %w", err)
-	}
-	if _, err = m.runner.Run(ctx, "mv", staging, meta.OrigPath); err != nil {
-		return fmt.Errorf("failed to move restored app into place: %w", err)
 	}
 
 	return nil

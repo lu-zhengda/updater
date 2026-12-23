@@ -1,4 +1,4 @@
-package main
+package procs
 
 /*
 #include <libproc.h>
@@ -37,7 +37,10 @@ import (
 	"unsafe"
 )
 
-func runningBundlePID(path string, pid int) int {
+// InBundle returns the ID of a process running from the app bundle at path, 0
+// when there is none, and -1 when it cannot tell. A positive pid limits the
+// search to that process.
+func InBundle(path string, pid int) int {
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return -1

@@ -10,6 +10,9 @@ import (
 	"strings"
 
 	"github.com/lu-zhengda/updater/internal/architecture"
+	"github.com/lu-zhengda/updater/internal/version"
+	"golang.org/x/sys/unix"
+	"howett.net/plist"
 )
 
 // CodeIdentity is the stable Apple signing identity used to decide whether a
@@ -33,6 +36,12 @@ type Verifier struct {
 // authorize unattended replacement.
 func NewVerifier() *Verifier {
 	return &Verifier{run: runCombined}
+}
+
+// NewVerifierWithRunner returns a verifier that runs its command-line tools
+// through run.
+func NewVerifierWithRunner(run func(context.Context, string, ...string) ([]byte, error)) *Verifier {
+	return &Verifier{run: run}
 }
 
 // VerifyReplacementApp requires a valid, notarized candidate app with the same
@@ -82,6 +91,41 @@ func (v *Verifier) VerifyReplacementApp(ctx context.Context, installedApp, candi
 
 	if output, err := v.run(ctx, "/usr/sbin/spctl", "--assess", "--type", "execute", "--verbose=4", candidateApp); err != nil {
 		return commandError("candidate app is not accepted by Gatekeeper", output, err)
+	}
+	return checkReplacementInfo(installedApp, candidateApp)
+}
+
+type bundleInfo struct {
+	ID           string `plist:"CFBundleIdentifier"`
+	Version      string `plist:"CFBundleShortVersionString"`
+	MinimumMacOS string `plist:"LSMinimumSystemVersion"`
+}
+
+func readBundleInfo(bundle string) (bundleInfo, error) {
+	var info bundleInfo
+	data, err := os.ReadFile(filepath.Join(bundle, "Contents", "Info.plist"))
+	if err == nil {
+		_, err = plist.Unmarshal(data, &info)
+	}
+	return info, err
+}
+
+func checkReplacementInfo(installedApp, candidateApp string) error {
+	candidate, err := readBundleInfo(candidateApp)
+	if err != nil {
+		return fmt.Errorf("cannot read candidate Info.plist: %w", err)
+	}
+	if installed, err := readBundleInfo(installedApp); err == nil {
+		if candidate.ID != installed.ID {
+			return fmt.Errorf("candidate bundle ID %q does not match installed bundle ID %q", candidate.ID, installed.ID)
+		}
+		if candidate.Version != "" && version.IsNewer(candidate.Version, installed.Version) {
+			return fmt.Errorf("candidate version %s is older than installed version %s", candidate.Version, installed.Version)
+		}
+	}
+	system, err := unix.Sysctl("kern.osproductversion")
+	if err == nil && version.IsNewer(system, candidate.MinimumMacOS) {
+		return fmt.Errorf("candidate app needs macOS %s or later", candidate.MinimumMacOS)
 	}
 	return nil
 }

@@ -92,7 +92,7 @@ func TestRollback_SparkleInstallFails(t *testing.T) {
 	tmpDir := t.TempDir()
 	backupDir := filepath.Join(tmpDir, "backups")
 	appPath := filepath.Join(tmpDir, "TestApp.app")
-	runner := &checker.MockCmdRunner{Output: nil}
+	runner := &checker.RealCmdRunner{}
 	bm := backup.NewManager(backupDir, 1, runner)
 
 	// Create fake backup structure.
@@ -102,10 +102,12 @@ func TestRollback_SparkleInstallFails(t *testing.T) {
 		t.Fatal("expected HasBackup=true after creating backup")
 	}
 
-	// Rollback should succeed (Restore calls cp -a which the mock runner ignores but returns nil).
 	rolledBack := rollbackAfterFailedInstall(context.Background(), bm, "TestApp")
 	if !rolledBack {
 		t.Error("expected rollback to succeed")
+	}
+	if _, err := os.Stat(filepath.Join(appPath, "Contents", "Info.plist")); err != nil {
+		t.Errorf("rollback reported success without the app: %v", err)
 	}
 }
 

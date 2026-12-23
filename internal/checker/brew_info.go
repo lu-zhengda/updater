@@ -336,6 +336,27 @@ func AppCaskMatches(ctx context.Context, runner CmdRunner, name string, a *app.A
 	return caskMatchesApp(output, a)
 }
 
+// CaskDroppedApp reports whether a cask installs an app, but no longer one with
+// the file name of appPath. It returns false when Homebrew gives no answer.
+func CaskDroppedApp(ctx context.Context, runner CmdRunner, token, appPath string) bool {
+	output, err := runner.Run(ctx, "brew", "info", "--cask", "--json=v2", token)
+	if err != nil {
+		return false
+	}
+	var info brewInfoResponse
+	if json.Unmarshal(output, &info) != nil || len(info.Casks) == 0 {
+		return false
+	}
+	installsApp := false
+	for _, artifact := range info.Casks[0].Artifacts {
+		if artifactMatchesAppName(artifact, normalizeAppBaseName(appPath)) {
+			return false
+		}
+		installsApp = installsApp || hasJSONValue(artifact["app"])
+	}
+	return installsApp
+}
+
 func caskMatchesApp(output []byte, a *app.App) bool {
 	if a == nil {
 		return false

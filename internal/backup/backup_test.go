@@ -11,7 +11,19 @@ import (
 	"time"
 
 	"github.com/lu-zhengda/updater/internal/checker"
+	"github.com/lu-zhengda/updater/internal/installer"
 )
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "updater-installs-*")
+	if err != nil {
+		os.Exit(1)
+	}
+	installer.InstallsDir = func() string { return dir }
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
 
 func TestBackupAndRestore(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -227,7 +239,7 @@ func TestRestore_CpFails(t *testing.T) {
 		Version:    "1.0",
 		BackupPath: backupApp,
 		BackupDate: time.Now(),
-		OrigPath:   "/Applications/TestApp.app",
+		OrigPath:   filepath.Join(tmpDir, "TestApp.app"),
 	}
 	data, _ := json.MarshalIndent(meta, "", "  ")
 	if err := os.WriteFile(filepath.Join(backupDir, "metadata.json"), data, 0o644); err != nil {

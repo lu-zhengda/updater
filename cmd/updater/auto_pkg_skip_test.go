@@ -566,7 +566,7 @@ func TestPerformUpdate_BackgroundVsManualErrPackageAuthorization(t *testing.T) {
 		inst := installer.New(&checker.MockCmdRunner{}, nil)
 		inst.AllowAuthorizationPrompt = false
 		r := &checker.UpdateResult{
-			App:            &app.App{Name: "Agent", BundleID: "com.example.agent", Path: "/Applications/Agent.app"},
+			App:            &app.App{Name: "Agent", BundleID: "com.example.agent", Path: "/nonexistent/Applications/Agent.app"},
 			Source:         "brew-info",
 			CurrentVersion: "1.0.0",
 			LatestVersion:  "1.1.0",
@@ -609,7 +609,7 @@ func TestPerformUpdate_BackgroundVsManualErrPackageAuthorization(t *testing.T) {
 		inst := installer.New(&checker.MockCmdRunner{}, nil)
 		inst.AllowAuthorizationPrompt = true
 		r := &checker.UpdateResult{
-			App:              &app.App{Name: "Agent", BundleID: "com.example.agent", Path: "/Applications/Agent.app"},
+			App:              &app.App{Name: "Agent", BundleID: "com.example.agent", Path: "/nonexistent/Applications/Agent.app"},
 			Source:           "brew-info",
 			CurrentVersion:   "1.0.0",
 			LatestVersion:    "1.1.0",

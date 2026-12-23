@@ -303,7 +303,7 @@ var executeUpdateFn = executeUpdate
 // executeUpdate performs the actual update for a single app.
 // It backs up the current version before updating when a manager is provided.
 // Returns the error (if any) and whether a rollback was performed.
-func executeUpdate(ctx context.Context, r *checker.UpdateResult, runner checker.CmdRunner, bm *backup.Manager, inst *installer.Installer) (error, bool) {
+func executeUpdate(ctx context.Context, r *checker.UpdateResult, runner checker.CmdRunner, bm *backup.Manager, inst *installer.Installer) (err error, rolledBack bool) {
 	// Every entry point routes self-updates to a helper outside the app bundle.
 	if r.App.BundleID == app.UpdaterBundleID {
 		if err := startSelfUpgrade(ctx, r.App.Path); err != nil {
@@ -317,6 +317,11 @@ func executeUpdate(ctx context.Context, r *checker.UpdateResult, runner checker.
 	}
 	defer activity.Close()
 	if inst != nil && inst.BeforeInstall != nil {
+		defer func() {
+			if errors.Is(err, installer.ErrInstallBusy) {
+				err = &deferredUpdate{}
+			}
+		}()
 		bundle, err := os.Open(r.App.Path)
 		if err != nil {
 			return &deferredUpdate{}, false
@@ -347,11 +352,13 @@ func executeUpdate(ctx context.Context, r *checker.UpdateResult, runner checker.
 			openForSelfUpdate(ctx, r.App, runner)
 			return checker.ErrOpenedExternally, false
 		}
-		return brewUpgrade(ctx, r.App, runner, r.NativeUpgrade, inst), false
+		err := brewUpgrade(ctx, r.App, runner, r.NativeUpgrade, inst)
+		return err, errors.Is(err, installer.ErrRestored)
 
 	case "brew-info":
 		if r.App.InstalledViaBrew && r.App.CaskName != "" {
-			return brewUpgrade(ctx, r.App, runner, r.NativeUpgrade, inst), false
+			err := brewUpgrade(ctx, r.App, runner, r.NativeUpgrade, inst)
+			return err, errors.Is(err, installer.ErrRestored)
 		}
 		// Not brew-managed: install the cask's artifact directly instead of
 		// relying on the app's own updater.
@@ -368,19 +375,27 @@ func executeUpdate(ctx context.Context, r *checker.UpdateResult, runner checker.
 				_, _ = fmt.Printf("  Updated %s to %s\n", r.App.Name, installed)
 				return nil, false
 			}
-			if ctx.Err() != nil || errors.Is(err, installer.ErrMASUpdateCancelled) {
-				return err, false
+			if ctx.Err() != nil || errors.Is(err, installer.ErrMASUpdateCancelled) || blocksHandoff(err) {
+				return err, errors.Is(err, installer.ErrRestored)
 			}
 			return openAppStoreUpdates(ctx, runner), false
 		}
 		if r.App.MASID != "" {
 			before, beforeErr := r.App.InstalledVersion()
-			if inst != nil && inst.BeforeInstall != nil {
-				if err := inst.BeforeInstall(); err != nil {
-					return err, false
+			var output []byte
+			err := inst.KeepCopy(ctx, installer.AppBundle{Path: r.App.Path, Name: r.App.Name}, func() error {
+				if inst != nil && inst.BeforeInstall != nil {
+					if err := inst.BeforeInstall(); err != nil {
+						return err
+					}
 				}
+				var err error
+				output, err = runner.Run(ctx, "mas", "upgrade", r.App.MASID)
+				return err
+			})
+			if _, ok := errors.AsType[*deferredUpdate](err); ok || blocksHandoff(err) {
+				return err, errors.Is(err, installer.ErrRestored)
 			}
-			output, err := runner.Run(ctx, "mas", "upgrade", r.App.MASID)
 			if err != nil {
 				if ctx.Err() != nil || (inst != nil && inst.RetryAfterQuit) {
 					return err, false
@@ -570,6 +585,11 @@ func performUpdate(cmd *cobra.Command, ctx context.Context, r *checker.UpdateRes
 	return updateErr
 }
 
+func blocksHandoff(err error) bool {
+	return errors.Is(err, installer.ErrInstallBusy) || errors.Is(err, installer.ErrAppOpened) ||
+		errors.Is(err, installer.ErrRestored) || errors.Is(err, installer.ErrAppDamaged)
+}
+
 // tryDirectInstall downloads r.DownloadURL and installs it over r.App.Path,
 // quitting and reopening it only for manual replacements. If installation fails,
 // hand off to the app or download page while preserving the failure so callers
@@ -588,6 +608,12 @@ func tryDirectInstall(ctx context.Context, r *checker.UpdateResult, runner check
 	}
 	if _, ok := errors.AsType[*deferredUpdate](err); ok {
 		return err, false
+	}
+	if blocksHandoff(err) {
+		if wasRunning && !errors.Is(err, installer.ErrAppDamaged) {
+			_, _ = runner.Run(ctx, "open", "-a", r.App.Path)
+		}
+		return err, errors.Is(err, installer.ErrRestored)
 	}
 	mayRequireRollback := installer.MayRequireRollback(err)
 	if mayRequireRollback {
@@ -649,15 +675,24 @@ func brewUpgrade(ctx context.Context, a *app.App, runner checker.CmdRunner, rein
 	}
 	args := []string{action, "--cask"}
 	var wasRunning bool
-	if inst != nil && inst.BeforeInstall != nil {
-		if err := inst.BeforeInstall(); err != nil {
-			return err
+	var output []byte
+	target := installer.AppBundle{Path: a.Path, Name: a.Name, Cask: a.CaskName}
+	err := inst.KeepCopy(ctx, target, func() error {
+		if inst != nil && inst.BeforeInstall != nil {
+			if err := inst.BeforeInstall(); err != nil {
+				return err
+			}
+			args = append(args, "--no-quit")
+		} else {
+			wasRunning = quitAppIfRunning(ctx, a, runner)
 		}
-		args = append(args, "--no-quit")
-	} else {
-		wasRunning = quitAppIfRunning(ctx, a, runner)
+		var err error
+		output, err = runner.Run(ctx, "brew", append(args, a.CaskName)...)
+		return err
+	})
+	if _, ok := errors.AsType[*deferredUpdate](err); ok || errors.Is(err, installer.ErrInstallBusy) {
+		return err
 	}
-	output, err := runner.Run(ctx, "brew", append(args, a.CaskName)...)
 	if err != nil {
 		// Reopen if we quit it but upgrade failed.
 		if wasRunning {
@@ -666,6 +701,9 @@ func brewUpgrade(ctx context.Context, a *app.App, runner checker.CmdRunner, rein
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && (strings.Contains(string(exit.Stderr), "sudo: a password is required") || strings.Contains(string(exit.Stderr), "sudo is disabled by HOMEBREW_NO_SUDO")) {
 			return fmt.Errorf("Homebrew needs administrator approval; run 'brew %s --cask %s' in Terminal: %w", action, a.CaskName, err)
+		}
+		if errors.Is(err, installer.ErrRestored) || errors.Is(err, installer.ErrAppDamaged) {
+			return fmt.Errorf("failed to run brew %s: %w; to fix Homebrew's copy, run 'brew reinstall --cask %s'", action, err, a.CaskName)
 		}
 		return fmt.Errorf("failed to run brew %s: %w", action, err)
 	}
