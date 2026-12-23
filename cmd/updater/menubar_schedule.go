@@ -8,6 +8,8 @@ import (
 	"github.com/lu-zhengda/updater/internal/checker"
 )
 
+var menubarNow = time.Now
+
 var errCheckInconclusive = errors.New("most apps could not be checked")
 
 var checkRetryDelays = []time.Duration{2 * time.Minute, 10 * time.Minute, 30 * time.Minute, time.Hour}
@@ -77,7 +79,7 @@ func countUnchecked(results []*checker.UpdateResult) int {
 	return n
 }
 
-func (m *menubarApp) runSchedule(ctx context.Context, tick <-chan time.Time, now func() time.Time) {
+func (m *menubarApp) runSchedule(ctx context.Context, tick <-chan time.Time) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -90,7 +92,7 @@ func (m *menubarApp) runSchedule(ctx context.Context, tick <-chan time.Time, now
 		if schedule.lastAttempt.IsZero() {
 			continue
 		}
-		if kind, due := schedule.next(now(), menubarCheckInterval()); due {
+		if kind, due := schedule.next(menubarNow(), menubarCheckInterval()); due {
 			m.refreshAs(kind)
 		}
 	}

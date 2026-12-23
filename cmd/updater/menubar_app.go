@@ -50,7 +50,7 @@ func runMenubarApp() error {
 		go menu.refresh()
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
-		go menu.runSchedule(ctx, ticker.C, time.Now)
+		go menu.runSchedule(ctx, ticker.C)
 		startErr = panelUI.start()
 	})
 	return startErr
@@ -178,7 +178,7 @@ func (m *menubarApp) refreshAs(kind checkKind) {
 		if kind == fullCheck {
 			m.results = nil
 		}
-		m.schedule.record(kind, time.Now(), 0, 0, err)
+		m.schedule.record(kind, menubarNow(), 0, 0, err)
 		nextDeferred := make(deferredUpdates, len(kept))
 		for oldRes, oldWait := range kept {
 			if m.deferred[oldRes] == oldWait {
@@ -248,7 +248,7 @@ func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.Up
 	if kind == retryCheck && inconclusive(unchecked, len(results)) {
 		m.mu.Lock()
 		m.discovered, m.appCount = previous, previousCount
-		m.schedule.record(kind, time.Now(), unchecked, len(results), nil)
+		m.schedule.record(kind, menubarNow(), unchecked, len(results), nil)
 		m.mu.Unlock()
 		return nil, errCheckInconclusive
 	}
@@ -276,7 +276,7 @@ func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.Up
 	m.mu.Lock()
 	m.cfg = cfg
 	m.results = results
-	m.schedule.record(kind, time.Now(), unchecked, len(results), nil)
+	m.schedule.record(kind, menubarNow(), unchecked, len(results), nil)
 	for id, visual := range m.visuals {
 		if visual.recheckFailed {
 			delete(m.visuals, id)

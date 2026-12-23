@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -180,37 +181,58 @@ func TestMenubarFailedRetryKeepsDeferredUpdateQueued(t *testing.T) {
 	}
 }
 
+type countingChecker struct {
+	*refreshDeferredChecker
+	calls atomic.Int32
+}
+
+func (c *countingChecker) Check(ctx context.Context, a *app.App) (*checker.UpdateResult, error) {
+	c.calls.Add(1)
+	return c.refreshDeferredChecker.Check(ctx, a)
+}
+
 func TestMenubarScheduleRecoversAfterSleepWithoutNetwork(t *testing.T) {
-	m, source, _ := newScheduleHarness(t)
-	m.refresh()
+	m, source, apps := newScheduleHarness(t)
+	*apps = (*apps)[:1]
+	counter := &countingChecker{refreshDeferredChecker: source}
+	menubarBuildCheckers = func(checker.CmdRunner, string) []checker.Checker { return []checker.Checker{counter} }
 	start := time.Now()
-	clock := make(chan time.Time)
+	var offset atomic.Int64
+	menubarNow = func() time.Time { return start.Add(time.Duration(offset.Load())) }
+	t.Cleanup(func() { menubarNow = time.Now })
+	m.refresh()
+
 	tick := make(chan time.Time)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		m.runSchedule(ctx, tick, func() time.Time { return <-clock })
+		m.runSchedule(ctx, tick)
 	}()
 	t.Cleanup(func() { cancel(); <-done })
-	at := func(after time.Duration) {
-		tick <- time.Time{}
-		clock <- start.Add(after)
-	}
 
-	source.set("2.0", errors.New("offline"))
-	at(time.Hour)
-	at(25 * time.Hour)
-	tick <- time.Time{}
-	if snap := menubarSnapshot(m); snap.Phase != "checkFailed" {
-		t.Fatalf("check after sleep: %+v", snap)
+	const wake = 25 * time.Hour
+	offline := errors.New("offline")
+	for _, step := range []struct {
+		name  string
+		after time.Duration
+		err   error
+		calls int32
+		phase string
+	}{
+		{"before the interval", time.Hour, offline, 1, "upToDate"},
+		{"wake without a network", wake, offline, 2, "checkFailed"},
+		{"network back, retry not due", wake + time.Minute, nil, 2, "checkFailed"},
+		{"first retry", wake + 2*time.Minute, nil, 3, "updates"},
+		{"interval restarts at recovery", wake + 24*time.Hour + time.Minute, nil, 3, "updates"},
+		{"next full check", wake + 24*time.Hour + 2*time.Minute, nil, 4, "updates"},
+	} {
+		source.set("2.0", step.err)
+		offset.Store(int64(step.after))
+		tick <- time.Time{}
+		tick <- time.Time{}
+		if snap := menubarSnapshot(m); snap.Phase != step.phase || counter.calls.Load() != step.calls {
+			t.Fatalf("%s: phase=%s checks=%d, want %s and %d", step.name, snap.Phase, counter.calls.Load(), step.phase, step.calls)
+		}
 	}
-	source.set("2.0", nil)
-	clock <- start.Add(time.Minute)
-	at(3 * time.Minute)
-	tick <- time.Time{}
-	if snap := menubarSnapshot(m); snap.Phase != "updates" || snap.CheckFailed {
-		t.Fatalf("retry after the network returned: %+v", snap)
-	}
-	clock <- start.Add(4 * time.Minute)
 }
