@@ -15,16 +15,19 @@ import (
 var (
 	recoverLimit = 2 * time.Minute
 	recoverRetry = time.Minute
-	recoverTimer atomic.Bool
+	recoverWaits atomic.Bool
 )
 
 func recoverUntilIdle() {
-	if recoverInstalls(context.Background()) && recoverTimer.CompareAndSwap(false, true) {
-		time.AfterFunc(recoverRetry, func() {
-			recoverTimer.Store(false)
-			recoverUntilIdle()
-		})
+	if !recoverInstalls(context.Background()) || !recoverWaits.CompareAndSwap(false, true) {
+		return
 	}
+	go func() {
+		for busy := true; busy; busy = recoverInstalls(context.Background()) {
+			time.Sleep(recoverRetry)
+		}
+		recoverWaits.Store(false)
+	}()
 }
 
 func recoverInstalls(ctx context.Context) (busy bool) {

@@ -192,19 +192,17 @@ func TestMenubarRecoversSoonAfterBusyInstaller(t *testing.T) {
 	t.Cleanup(func() { recoverRetry = previous })
 	recoverUntilIdle()
 	recoverUntilIdle()
-	if len(n.notices) != 0 || r.App.MatchesInstallation() {
+	if r.App.MatchesInstallation() {
 		t.Fatal("recovered while the installer was still running")
 	}
 	_ = lock.Close()
-	for deadline := time.Now().Add(10 * time.Second); recoverTimer.Load(); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); recoverWaits.Load(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("still waiting")
 		}
 	}
-	for deadline := time.Now().Add(10 * time.Second); !r.App.MatchesInstallation(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the app never came back")
-		}
+	if !r.App.MatchesInstallation() || len(n.notices) != 1 {
+		t.Fatalf("the app did not come back once: %+v", n.notices)
 	}
 }
 
