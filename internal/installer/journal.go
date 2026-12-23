@@ -304,7 +304,7 @@ func (in *install) commit(ctx context.Context, original os.FileInfo) (keep bool,
 	}
 	checkpoint("swapped")
 	if procs.InBundle(in.ready(), 0) > 0 && procs.InBundle(in.App, 0) == 0 {
-		return in.undo(ErrAppOpened)
+		return in.undo("the app was opened during the update", ErrAppOpened)
 	}
 	placed, statErr := os.Stat(in.App)
 	got, err := bundleHealth(ctx, in.App)
@@ -312,17 +312,17 @@ func (in *install) commit(ctx context.Context, original os.FileInfo) (keep bool,
 		err = errors.New("the installed copy is not the verified download")
 	}
 	if err != nil {
-		return in.undo(fmt.Errorf("the new version failed its check and %w: %w", ErrRestored, err))
+		return in.undo(fmt.Sprintf("the new version failed its check: %v", err), fmt.Errorf("the new version failed its check and %w: %w", ErrRestored, err))
 	}
 	checkpoint("verified")
 	return procs.InBundle(in.ready(), 0) > 0, nil
 }
 
-func (in *install) undo(cause error) (bool, error) {
+func (in *install) undo(cause string, undone error) (keep bool, err error) {
 	if err := in.exchange(); err != nil {
-		return true, &installError{err: fmt.Errorf("%w; could not put the previous version back: %w", cause, err), mayHaveModified: true}
+		return true, &installError{err: fmt.Errorf("%s; could not put the previous version back: %w", cause, err), mayHaveModified: true}
 	}
-	return false, cause
+	return false, undone
 }
 
 func (in *install) settle(ctx context.Context, runner checker.CmdRunner) (restored bool, err error) {
@@ -595,7 +595,7 @@ func RestoreCopy(ctx context.Context, runner checker.CmdRunner, backup, path str
 	if err != nil {
 		return err
 	}
-	if saved < min(in.Health, healthRunnable) {
+	if saved < healthRunnable {
 		return errors.New("the backup is incomplete")
 	}
 	if err := in.markReady(); err != nil {

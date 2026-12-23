@@ -32,10 +32,15 @@ func TestBackupAndRestore(t *testing.T) {
 
 	// Create a fake app bundle.
 	appPath := filepath.Join(appDir, "Test.app")
-	if err := os.MkdirAll(appPath, 0o755); err != nil {
+	info := filepath.Join(appPath, "Contents", "Info.plist")
+	v1 := `<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.test</string></dict></plist>`
+	if err := os.MkdirAll(filepath.Join(appPath, "Contents", "MacOS"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(appPath, "Info.plist"), []byte("v1"), 0o644); err != nil {
+	if err := os.WriteFile(info, []byte(v1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appPath, "Contents", "MacOS", "Test"), []byte("binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -72,18 +77,18 @@ func TestBackupAndRestore(t *testing.T) {
 
 	// Damage the installed app, then verify rollback restores the backup rather
 	// than nesting it inside the existing bundle.
-	if err := os.WriteFile(filepath.Join(appPath, "Info.plist"), []byte("damaged"), 0o644); err != nil {
+	if err := os.WriteFile(info, []byte("damaged"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := mgr.Restore(context.Background(), "Test"); err != nil {
 		t.Fatalf("Restore failed: %v", err)
 	}
-	restored, err := os.ReadFile(filepath.Join(appPath, "Info.plist"))
+	restored, err := os.ReadFile(info)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(restored) != "v1" {
-		t.Fatalf("restored content = %q, want v1", restored)
+	if string(restored) != v1 {
+		t.Fatalf("restored content = %q, want %q", restored, v1)
 	}
 	if _, err := os.Stat(filepath.Join(appPath, "Test.app")); !os.IsNotExist(err) {
 		t.Fatal("rollback nested the app bundle inside the existing bundle")

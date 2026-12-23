@@ -56,6 +56,7 @@ type faultResult struct {
 	Restored  bool
 	Damaged   bool
 	Denied    bool
+	Rollback  bool
 	Recovered int
 }
 
@@ -117,8 +118,13 @@ func (p *faultPlan) at(step string) {
 	case "replace app":
 		must(os.RemoveAll(p.App))
 		must(exec.Command("/bin/cp", "-ac", p.New, p.App).Run())
-	case "corrupt app":
+	case "corrupt app", "corrupt app and lock folder":
 		must(os.WriteFile(filepath.Join(p.App, "Contents", "Resources", "data-1"), []byte("damaged"), 0o600))
+		if action != "corrupt app" {
+			must(os.Chmod(filepath.Dir(p.App), 0o555))
+		}
+	case "lock folder":
+		must(os.Chmod(filepath.Dir(p.App), 0o555))
 	default:
 		panic("unknown action " + action)
 	}
@@ -235,6 +241,7 @@ func runFaultChild() {
 	result.Restored = result.Restored || errors.Is(err, ErrRestored)
 	result.Damaged = errors.Is(err, ErrAppDamaged)
 	result.Denied = errors.Is(err, ErrAppManagement)
+	result.Rollback = MayRequireRollback(err)
 	must(json.NewEncoder(os.Stdout).Encode(result))
 }
 

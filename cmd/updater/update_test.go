@@ -72,8 +72,15 @@ func createFakeBackup(t *testing.T, baseDir, appName, appPath string) {
 
 	// Create fake backup app directory.
 	backupApp := filepath.Join(backupDir, filepath.Base(appPath))
-	os.MkdirAll(filepath.Join(backupApp, "Contents"), 0o755)
-	os.WriteFile(filepath.Join(backupApp, "Contents", "Info.plist"), []byte("<plist/>"), 0o644)
+	name := strings.TrimSuffix(filepath.Base(appPath), ".app")
+	info := `<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.test.app</string></dict></plist>`
+	if err := errors.Join(
+		os.MkdirAll(filepath.Join(backupApp, "Contents", "MacOS"), 0o755),
+		os.WriteFile(filepath.Join(backupApp, "Contents", "Info.plist"), []byte(info), 0o644),
+		os.WriteFile(filepath.Join(backupApp, "Contents", "MacOS", name), []byte("binary"), 0o755),
+	); err != nil {
+		t.Fatal(err)
+	}
 
 	// Write metadata.
 	meta := backup.Metadata{

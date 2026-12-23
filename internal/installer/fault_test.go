@@ -175,6 +175,68 @@ func TestFaultNewVersionDamagedInPlace(t *testing.T) {
 	s.wantClean()
 }
 
+func TestFaultUndoFails(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("requires an unprivileged account")
+	}
+	for name, tt := range map[string]struct {
+		step, action, after string
+		restored            bool
+	}{
+		"damaged": {"swapped", "corrupt app and lock folder", "old", true},
+		"opened":  {"swap", "open app", "new", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t, "direct", "new")
+			s.plan.Action[tt.step] = tt.action
+			if name == "opened" {
+				s.plan.Action["swapped"] = "lock folder"
+			}
+			r := runFault(t, s.plan)
+			if err := os.Chmod(filepath.Dir(s.plan.App), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if r.Restored || r.Opened || !r.Rollback {
+				t.Errorf("got %+v, want a failure that still needs a rollback", r)
+			}
+			s.stopApps()
+			if r := s.nextStart(); r.Restored != tt.restored {
+				t.Errorf("recovery = %+v, want restored=%v", r, tt.restored)
+			}
+			s.wantApp("after the next start", tt.after)
+			s.wantClean()
+		})
+	}
+}
+
+func TestFaultRollbackFromUnusableBackup(t *testing.T) {
+	t.Parallel()
+	for name, prepare := range map[string]func(string) error{
+		"app missing": os.RemoveAll,
+		"app broken":  func(app string) error { return os.RemoveAll(filepath.Join(app, "Contents", "MacOS")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t, "restore", "new")
+			if err := prepare(s.plan.App); err != nil {
+				t.Fatal(err)
+			}
+			want := s.version()
+			s.plan.Copy = filepath.Join(s.plan.Root, "backup", "Fixture.app")
+			if err := os.MkdirAll(s.plan.Copy, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if r := runFault(t, s.plan); r.Err == "" {
+				t.Error("an empty backup was restored")
+			}
+			s.wantApp("after the refused rollback", want)
+			s.wantClean()
+		})
+	}
+}
+
 func TestFaultTargetNotWritable(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
