@@ -36,10 +36,7 @@ var (
 	ErrDiskSpace = errors.New("not enough free disk space")
 )
 
-const (
-	stagePrefix   = ".updater-staging-"
-	staleStageAge = 24 * time.Hour
-)
+const stagePrefix = ".updater-staging-"
 
 var (
 	toolExitWait        = 30 * time.Second
@@ -226,7 +223,6 @@ func beginInstall(ctx context.Context, runner checker.CmdRunner, target AppBundl
 		return nil, fmt.Errorf("could not record the update: %w", err)
 	}
 	checkpoint("recorded")
-	removeStaleStages(filepath.Dir(app))
 	if err := os.MkdirAll(filepath.Join(in.Stage, "new"), 0o700); err != nil {
 		in.cleanUp()
 		in.unlock()
@@ -440,33 +436,6 @@ func removeStage(stage string) error {
 		return nil
 	})
 	return os.RemoveAll(stage)
-}
-
-func removeStaleStages(dir string) {
-	stages, _ := filepath.Glob(filepath.Join(dir, stagePrefix+"*"))
-	if len(stages) == 0 {
-		return
-	}
-	recorded := map[string]bool{}
-	for _, record := range installRecords() {
-		if in, err := loadInstall(record); err == nil {
-			recorded[in.Stage] = true
-		}
-	}
-	for _, stage := range stages {
-		info, err := os.Lstat(stage)
-		if err != nil || recorded[stage] || !info.IsDir() || time.Since(info.ModTime()) < staleStageAge {
-			continue
-		}
-		if owner, ok := info.Sys().(*syscall.Stat_t); ok && int(owner.Uid) == os.Getuid() && procs.InBundle(stage, 0) == 0 {
-			_ = removeStage(stage)
-		}
-	}
-}
-
-func installRecords() []string {
-	records, _ := filepath.Glob(filepath.Join(InstallsDir(), "*.json"))
-	return records
 }
 
 func syncDir(dir string) {
@@ -696,7 +665,8 @@ type Recovery struct {
 // are busy. The result lists only apps that were put back or that need to be
 // reinstalled. An app that ctx leaves no time for waits for the next call.
 func Recover(ctx context.Context, runner checker.CmdRunner) (recovered []Recovery, busy bool) {
-	for _, record := range installRecords() {
+	records, _ := filepath.Glob(filepath.Join(InstallsDir(), "*.json"))
+	for _, record := range records {
 		lock, err := lockRecord(record)
 		if err != nil {
 			busy = busy || errors.Is(err, ErrInstallBusy)

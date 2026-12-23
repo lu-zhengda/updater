@@ -290,34 +290,15 @@ func TestFaultTwoUpdaters(t *testing.T) {
 	}
 }
 
-func TestFaultLeftovers(t *testing.T) {
+func TestFaultBadRecords(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t, "direct", "new")
-	apps := filepath.Dir(s.plan.App)
-	old, recent := filepath.Join(apps, stagePrefix+"123"), filepath.Join(apps, stagePrefix+"456")
-	for _, dir := range []string{old, recent} {
-		if err := os.Mkdir(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		s.place("old", filepath.Join(dir, "Fixture.app"))
-	}
-	past := time.Now().Add(-2 * staleStageAge)
-	if err := os.Chtimes(old, past, past); err != nil {
-		t.Fatal(err)
-	}
 	s.write("state/installs/broken.json", "{")
 	s.write("state/installs/hostile.json", `{"app":"`+s.plan.App+`","stage":"`+filepath.Join(s.plan.Root, "home")+`","bundle":"Fixture.app"}`)
-	s.nextStart()
-	if r := runFault(t, s.plan); r.Err != "" {
-		t.Errorf("update failed: %s", r.Err)
+	if r := s.nextStart(); r.Recovered != 0 {
+		t.Errorf("recovery = %+v", r)
 	}
-	if exists(old) || !exists(recent) {
-		t.Error("only the leftover older than a day may go")
-	}
-	if err := os.RemoveAll(recent); err != nil {
-		t.Fatal(err)
-	}
-	s.wantApp("after the update", "new")
+	s.wantApp("after recovery", "old")
 	s.wantClean()
 }
 
