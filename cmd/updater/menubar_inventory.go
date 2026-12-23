@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+
 	"github.com/lu-zhengda/updater/internal/app"
 	"github.com/lu-zhengda/updater/internal/checker"
 	"github.com/lu-zhengda/updater/internal/config"
@@ -8,8 +10,9 @@ import (
 )
 
 type brewInventoryFailure struct {
-	formulae, casks bool
-	err             error
+	formulae, casks, appCasks bool
+	appCasksIncomplete        bool
+	err                       error
 }
 
 func (b *brewInventoryFailure) warn(source string, err error) {
@@ -19,35 +22,113 @@ func (b *brewInventoryFailure) warn(source string, err error) {
 		b.formulae = true
 	case updater.BrewCLICaskInventory:
 		b.casks = true
+	case updater.BrewAppCaskInventory:
+		b.appCasks = true
+		if errors.Is(err, checker.ErrCaskroomIncomplete) {
+			b.appCasksIncomplete = true
+		}
 	default:
 		return
 	}
 	b.err = err
 }
 
-func (b brewInventoryFailure) missing(previous, discovered []*app.App, cfg *config.Config, inconclusive bool) []*app.App {
-	seen := make(map[string]bool, len(discovered))
-	for _, item := range discovered {
-		seen[panelRowID(item)] = true
-	}
-	var missing []*app.App
-	for _, item := range previous {
+type brewInventorySummary struct {
+	discovered     []*app.App
+	missing        []*app.App
+	extraUnchecked int
+	knownCount     bool
+}
+
+func (b brewInventoryFailure) reconcile(previous, discovered []*app.App, results []*checker.UpdateResult, cfg *config.Config) brewInventorySummary {
+	nextDiscovered := make([]*app.App, len(discovered))
+	copy(nextDiscovered, discovered)
+	discoveredIdx := make(map[string]int, len(nextDiscovered))
+	seen := make(map[string]bool, len(nextDiscovered))
+	for i, item := range nextDiscovered {
 		id := panelRowID(item)
-		if seen[id] || cfg.IsIgnored(id) {
+		seen[id] = true
+		discoveredIdx[id] = i
+	}
+	checked := make(map[string]bool, len(results))
+	for _, r := range results {
+		if r != nil && r.App != nil {
+			checked[panelRowID(r.App)] = true
+		}
+	}
+
+	emptyScan := len(discovered) == 0
+	var missing []*app.App
+	var formulaeMissing, casksMissing, appCasksCounted, appCasksSkipped int
+	for _, item := range previous {
+		if !stillInstalled(item) {
 			continue
 		}
-		if inconclusive || (b.formulae && item.FormulaName != "") || (b.casks && item.IsBrewCLICask()) {
+		id := panelRowID(item)
+		ignored := cfg != nil && cfg.IsIgnored(id)
+		if idx, ok := discoveredIdx[id]; ok {
+			if b.appCasks && item.InstalledViaBrew && !item.IsBrewCLICask() {
+				cur := nextDiscovered[idx]
+				if sameAppFields(item, cur) && !cur.InstalledViaBrew {
+					copied := *cur
+					copied.InstalledViaBrew = true
+					if copied.CaskName == "" {
+						copied.CaskName = item.CaskName
+					}
+					if copied.Source == app.SourceUnknown {
+						copied.Source = item.Source
+					}
+					nextDiscovered[idx] = &copied
+				}
+				if !ignored && !checked[id] {
+					appCasksSkipped++
+					appCasksCounted++
+				}
+			}
+			continue
+		}
+		if seen[id] || ignored {
+			continue
+		}
+		matchFormula := b.formulae && item.FormulaName != ""
+		matchCLICask := b.casks && item.IsBrewCLICask()
+		if emptyScan || matchFormula || matchCLICask {
 			missing = append(missing, item)
 			seen[id] = true
+			if matchFormula {
+				formulaeMissing++
+			}
+			if matchCLICask {
+				casksMissing++
+			}
+			if b.appCasks && item.InstalledViaBrew && !item.IsBrewCLICask() {
+				appCasksCounted++
+			}
 		}
 	}
-	return missing
+
+	knownCount := true
+	if b.formulae && formulaeMissing == 0 {
+		knownCount = false
+	}
+	if b.casks && casksMissing == 0 {
+		knownCount = false
+	}
+	if b.appCasks && (b.appCasksIncomplete || appCasksCounted == 0) {
+		knownCount = false
+	}
+	return brewInventorySummary{
+		discovered:     nextDiscovered,
+		missing:        missing,
+		extraUnchecked: len(missing) + appCasksSkipped,
+		knownCount:     knownCount,
+	}
 }
 
 func retainKnownUpdates(previous, results []*checker.UpdateResult, inventory []*app.App) []*checker.UpdateResult {
 	known := make(map[string]*checker.UpdateResult)
 	for _, old := range previous {
-		if old.Error == nil && old.HasUpdate {
+		if old != nil && old.App != nil && old.Error == nil && old.HasUpdate {
 			known[panelRowID(old.App)] = old
 		}
 	}
@@ -68,6 +149,48 @@ func retainKnownUpdates(previous, results []*checker.UpdateResult, inventory []*
 	return results
 }
 
+func pruneStaleDesktopState(discovered []*app.App, results []*checker.UpdateResult, cfg *config.Config) ([]*app.App, []*checker.UpdateResult, int) {
+	keptDiscovered := make([]*app.App, 0, len(discovered))
+	appCount := 0
+	for _, item := range discovered {
+		if item == nil {
+			continue
+		}
+		next := item
+		if !stillInstalled(item) {
+			cur, err := item.InstalledVersion()
+			if err != nil {
+				continue
+			}
+			copied := *item
+			copied.Version = cur
+			copied.Build = ""
+			next = &copied
+		}
+		keptDiscovered = append(keptDiscovered, next)
+		if cfg == nil || !cfg.IsIgnored(panelRowID(next)) {
+			appCount++
+		}
+	}
+
+	keptResults := make([]*checker.UpdateResult, 0, len(results))
+	for _, result := range results {
+		if result == nil || result.App == nil || !stillInstalled(result.App) {
+			continue
+		}
+		keptResults = append(keptResults, result)
+	}
+	return keptDiscovered, keptResults, appCount
+}
+
 func sameInstallation(old *checker.UpdateResult, item *app.App) bool {
-	return old != nil && old.App.Version == item.Version && old.App.Build == item.Build && old.App.Path == item.Path
+	return old != nil && sameAppFields(old.App, item) && stillInstalled(item)
+}
+
+func sameAppFields(a, b *app.App) bool {
+	return a != nil && b != nil && a.Version == b.Version && a.Build == b.Build && a.Path == b.Path
+}
+
+func stillInstalled(item *app.App) bool {
+	return item != nil && (item.Path == "" || item.MatchesInstallation())
 }

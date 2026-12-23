@@ -237,7 +237,7 @@ Time spent asleep counts toward it, and a new interval applies within a minute.
 
 The panel shows when the last successful check ran. It says **Couldn’t Check**
 if discovery fails, no checks return results, or more than half the checks fail.
-If Homebrew is installed but cannot list its formulae or CLI casks, the panel
+If Homebrew is installed but cannot list its formulae or casks, the panel
 counts previously listed packages from that source as unchecked. A Mac without
 Homebrew skips those sources.
 

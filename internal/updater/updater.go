@@ -75,6 +75,7 @@ func MacOSSystemApp() *app.App {
 const (
 	BrewFormulaeInventory = "brew formulae"
 	BrewCLICaskInventory  = "brew CLI casks"
+	BrewAppCaskInventory  = "brew app casks"
 
 	formulaIDPrefix = "homebrew.formula."
 	uvIDPrefix      = "uv.tool."
@@ -301,7 +302,13 @@ func DiscoverForCheck(ctx context.Context, cfg *config.Config, runner checker.Cm
 	if err != nil {
 		return nil, err
 	}
-	return enrichApps(ctx, apps, cfg, runner, true)
+	return EnrichForCheck(ctx, apps, cfg, runner, warn)
+}
+
+// EnrichForCheck applies enrichment for an update check, deferring heuristic
+// cask probes and reporting non-optional Homebrew Caskroom failures to warn.
+func EnrichForCheck(ctx context.Context, apps []*app.App, cfg *config.Config, runner checker.CmdRunner, warn func(string, error)) ([]*app.App, error) {
+	return enrichAppsWithWarn(ctx, apps, cfg, runner, true, warn)
 }
 
 // DiscoverInstalled lists installed apps and packages without probing update sources.
@@ -350,6 +357,10 @@ func EnrichApps(ctx context.Context, apps []*app.App, cfg *config.Config, runner
 }
 
 func enrichApps(ctx context.Context, apps []*app.App, cfg *config.Config, runner checker.CmdRunner, deferCaskProbes bool) ([]*app.App, error) {
+	return enrichAppsWithWarn(ctx, apps, cfg, runner, deferCaskProbes, nil)
+}
+
+func enrichAppsWithWarn(ctx context.Context, apps []*app.App, cfg *config.Config, runner checker.CmdRunner, deferCaskProbes bool, warn func(string, error)) ([]*app.App, error) {
 	// Phase 0: Apply explicit source overrides before legacy mappings or brew heuristics.
 	applyExplicitSourceOverrides(apps, cfg)
 	if runner != nil {
@@ -394,18 +405,25 @@ func enrichApps(ctx context.Context, apps []*app.App, cfg *config.Config, runner
 	}
 
 	// Phase 3: Match bundles owned by Homebrew before probing for cask metadata.
+	warnCaskroom := func(err error) {
+		if warn != nil {
+			warn(BrewAppCaskInventory, err)
+			return
+		}
+		fmt.Fprintf(os.Stderr, "warning: could not inspect Homebrew app ownership: %v\n", err)
+	}
 	casks, err := checker.InstalledCaskApps(ctx, runner)
 	if err != nil && !errors.Is(err, checker.ErrCaskroomIncomplete) {
 		// Non-fatal: brew may not be installed. A failed lookup leaves ownership
 		// unknown, so later phases must not guess a cask from the app's name.
 		if !errors.Is(err, exec.ErrNotFound) {
-			fmt.Fprintf(os.Stderr, "warning: could not inspect Homebrew app ownership: %v\n", err)
+			warnCaskroom(err)
 		}
 		return apps, nil
 	}
 	if errors.Is(err, checker.ErrCaskroomIncomplete) {
 		// Keep the apps that were resolved. An unread entry is not a name match.
-		fmt.Fprintf(os.Stderr, "warning: could not inspect Homebrew app ownership: %v\n", err)
+		warnCaskroom(err)
 	}
 	if casks == nil {
 		casks = map[string]string{}

@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -157,7 +159,6 @@ func TestMenubarFullFailureThenRetryKeepsKnownUpdates(t *testing.T) {
 			discover, all := discoverAll, *apps
 			switch failure {
 			case "offline":
-				*apps = all[:1]
 				source.set("2.0", errors.New("offline"))
 			case "discovery":
 				discoverAll = func(context.Context, *config.Config, checker.CmdRunner) ([]*app.App, error) {
@@ -355,4 +356,351 @@ func TestMenubarFailedFullCheckUsesFreshResultsWhereAvailable(t *testing.T) {
 	if !snap.CheckFailed || snap.UncheckedApps != 2 || snap.AttemptedApps != 3 || len(snap.Rows) != 3 || snap.Rows[0].Latest != "2.0" || snap.Rows[1].Latest != "2.0" || snap.Rows[2].Latest != "3.0" {
 		t.Fatalf("mixed results: %+v", snap)
 	}
+}
+
+func newDesktopScheduleHarness(t *testing.T) (*menubarApp, *refreshDeferredChecker, string, string) {
+	t.Helper()
+	m, source, _ := newScheduleHarness(t)
+	appsDir := filepath.Join(t.TempDir(), "Applications")
+	onePath := filepath.Join(appsDir, "One.app")
+	twoPath := filepath.Join(appsDir, "Two.app")
+	writeFakeAppPlist(t, onePath, "org.example.one", "1.0")
+	writeFakeAppPlist(t, twoPath, "org.example.two", "1.0")
+	menubarDiscover = func(_ context.Context, _ *config.Config, _ checker.CmdRunner, _ func(string, error)) ([]*app.App, error) {
+		return app.Discover(appsDir)
+	}
+	return m, source, onePath, twoPath
+}
+
+func TestMenubarStaleDesktopUpdatesDroppedWhenRemovedOrUpgraded(t *testing.T) {
+	t.Run("removed_before_offline_full_and_retry", func(t *testing.T) {
+		m, source, onePath, twoPath := newDesktopScheduleHarness(t)
+		source.set("2.0", nil)
+		m.refresh()
+		if snap := menubarSnapshot(m); snap.Phase != "updates" || len(snap.Rows) != 2 {
+			t.Fatalf("seed: %+v", snap)
+		}
+		if err := os.RemoveAll(twoPath); err != nil {
+			t.Fatal(err)
+		}
+		source.set("2.0", errors.New("offline"))
+		m.refresh()
+		snap := menubarSnapshot(m)
+		if !snap.CheckFailed || snap.Phase != "updates" || snap.UncheckedApps != 1 || snap.AttemptedApps != 1 || len(snap.Rows) != 1 || snap.Rows[0].ID != "org.example.one" || snap.Rows[0].Outcome != "pending" {
+			t.Fatalf("after removing Two before offline full check: %+v", snap)
+		}
+		if err := os.RemoveAll(onePath); err != nil {
+			t.Fatal(err)
+		}
+		m.refreshAs(retryCheck)
+		snap = menubarSnapshot(m)
+		if !snap.CheckFailed || snap.Phase != "checkFailed" || len(snap.Rows) != 0 {
+			t.Fatalf("after removing One before offline retry: %+v", snap)
+		}
+	})
+
+	t.Run("upgraded_before_offline_full_and_retry", func(t *testing.T) {
+		m, source, onePath, twoPath := newDesktopScheduleHarness(t)
+		source.set("2.0", nil)
+		m.refresh()
+		writeFakeAppPlist(t, twoPath, "org.example.two", "2.0")
+		source.set("2.0", errors.New("offline"))
+		m.refresh()
+		snap := menubarSnapshot(m)
+		if !snap.CheckFailed || snap.Phase != "updates" || len(snap.Rows) != 2 {
+			t.Fatalf("after upgrading Two before offline full check: %+v", snap)
+		}
+		byID := map[string]panelRow{}
+		for _, row := range snap.Rows {
+			byID[row.ID] = row
+		}
+		if byID["org.example.one"].Outcome != "pending" || byID["org.example.two"].Outcome != "current" || byID["org.example.two"].Current != "2.0" {
+			t.Fatalf("unexpected rows after upgrading Two: %+v", byID)
+		}
+		writeFakeAppPlist(t, onePath, "org.example.one", "2.0")
+		m.refreshAs(retryCheck)
+		snap = menubarSnapshot(m)
+		if !snap.CheckFailed || snap.Phase != "checkFailed" || len(snap.Rows) != 2 {
+			t.Fatalf("after upgrading One before offline retry: %+v", snap)
+		}
+		for _, row := range snap.Rows {
+			if row.Outcome != "current" || row.Current != "2.0" {
+				t.Fatalf("stale row after upgrading One: %+v", row)
+			}
+		}
+	})
+
+	t.Run("removed_and_upgraded_before_discovery_error", func(t *testing.T) {
+		m, source, onePath, twoPath := newDesktopScheduleHarness(t)
+		source.set("2.0", nil)
+		m.refresh()
+		if err := os.RemoveAll(twoPath); err != nil {
+			t.Fatal(err)
+		}
+		writeFakeAppPlist(t, onePath, "org.example.one", "2.0")
+		menubarDiscover = func(context.Context, *config.Config, checker.CmdRunner, func(string, error)) ([]*app.App, error) {
+			return nil, errors.New("applications folder unavailable")
+		}
+		m.refresh()
+		snap := menubarSnapshot(m)
+		if !snap.CheckFailed || snap.Phase != "checkFailed" || len(snap.Rows) != 1 || snap.Rows[0].ID != "org.example.one" || snap.Rows[0].Outcome != "current" || snap.Rows[0].Current != "2.0" {
+			t.Fatalf("after discovery error with stale desktop apps: %+v", snap)
+		}
+	})
+}
+
+func TestMenubarBrewCaskroomFailure(t *testing.T) {
+	appsDir := filepath.Join(t.TempDir(), "Applications")
+	samplePath := filepath.Join(appsDir, "Sample.app")
+	writeFakeAppPlist(t, samplePath, "org.example.sample", "1.0")
+	otherPath := filepath.Join(appsDir, "Other.app")
+	writeFakeAppPlist(t, otherPath, "org.example.other", "1.0")
+
+	caskroom := filepath.Join(t.TempDir(), "Caskroom")
+	linkDir := filepath.Join(caskroom, "sample", "1.0")
+	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(samplePath, filepath.Join(linkDir, "Sample.app")); err != nil {
+		t.Fatal(err)
+	}
+
+	makeDiscover := func() func(context.Context, *config.Config, checker.CmdRunner, func(string, error)) ([]*app.App, error) {
+		return func(ctx context.Context, cfg *config.Config, runner checker.CmdRunner, warn func(string, error)) ([]*app.App, error) {
+			found, err := app.Discover(appsDir)
+			if err != nil {
+				return nil, err
+			}
+			for _, item := range found {
+				if item.BundleID == "org.example.other" {
+					item.Source = app.SourceGitHub
+					item.GitHubRepo = "example/other"
+				}
+			}
+			return updater.EnrichForCheck(ctx, found, cfg, runner, warn)
+		}
+	}
+
+	brewChecker := &menubarPackageChecker{source: app.SourceBrew}
+
+	t.Run("failure_after_seed_retains_cask_and_counts_unchecked", func(t *testing.T) {
+		m, _, _ := newScheduleHarness(t)
+		menubarDiscover = makeDiscover()
+		menubarBuildCheckers = func(checker.CmdRunner, string) []checker.Checker {
+			return []checker.Checker{
+				brewChecker,
+				&scopedLatestChecker{source: app.SourceGitHub, latest: "1.0"},
+			}
+		}
+		var caskroomResp checker.MockResponse
+		caskroomResp = checker.MockResponse{Output: []byte(caskroom)}
+		newRunner = func() checker.CmdRunner {
+			return &checker.MultiMockCmdRunner{
+				Responses: map[string]checker.MockResponse{
+					"brew --caskroom": caskroomResp,
+				},
+			}
+		}
+		m.refresh()
+		before := menubarSnapshot(m)
+		if before.CheckFailed || before.Phase != "updates" || before.LastChecked == 0 || len(before.Rows) != 2 {
+			t.Fatalf("seed: %+v", before)
+		}
+
+		caskroomResp = checker.MockResponse{Err: context.DeadlineExceeded}
+		for _, kind := range []checkKind{fullCheck, retryCheck} {
+			m.refreshAs(kind)
+			snap := menubarSnapshot(m)
+			if !snap.CheckFailed || snap.Phase != "updates" || snap.UncheckedApps != 1 || snap.AttemptedApps != 2 || snap.LastChecked != before.LastChecked || !slices.Equal(snap.Rows, before.Rows) {
+				t.Fatalf("check %d lost brew caskroom state: %+v", kind, snap)
+			}
+		}
+
+		caskroomResp = checker.MockResponse{Output: []byte(caskroom)}
+		m.refreshAs(retryCheck)
+		if snap := menubarSnapshot(m); snap.CheckFailed || !slices.Equal(snap.Rows, before.Rows) {
+			t.Fatalf("recovery: %+v", snap)
+		}
+	})
+
+	t.Run("first_check_broken_vs_absent_brew", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			err    error
+			failed bool
+		}{
+			{"timeout", context.DeadlineExceeded, true},
+			{"absent", &exec.Error{Name: "brew", Err: exec.ErrNotFound}, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				m, _, _ := newScheduleHarness(t)
+				menubarDiscover = makeDiscover()
+				menubarBuildCheckers = func(checker.CmdRunner, string) []checker.Checker {
+					return []checker.Checker{
+						&scopedLatestChecker{source: app.SourceGitHub, latest: "1.0"},
+					}
+				}
+				newRunner = func() checker.CmdRunner {
+					return &checker.MultiMockCmdRunner{
+						Responses: map[string]checker.MockResponse{
+							"brew --caskroom": {Err: tc.err},
+						},
+					}
+				}
+				m.refresh()
+				snap := menubarSnapshot(m)
+				if snap.CheckFailed != tc.failed || (snap.LastChecked == 0) != tc.failed {
+					t.Fatalf("caskroom %s: %+v", tc.name, snap)
+				}
+				if tc.failed && (snap.UncheckedApps != 0 || snap.AttemptedApps != 0) {
+					t.Fatalf("first caskroom failure should omit partial counts: %+v", snap)
+				}
+			})
+		}
+	})
+
+	t.Run("incomplete_caskroom_marks_failed_without_exact_counts", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores chmod 0000")
+		}
+		partialCaskroom := filepath.Join(t.TempDir(), "Caskroom")
+		goodDir := filepath.Join(partialCaskroom, "sample", "1.0")
+		badDir := filepath.Join(partialCaskroom, "broken")
+		if err := os.MkdirAll(goodDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(samplePath, filepath.Join(goodDir, "Sample.app")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(badDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(badDir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(badDir, 0o755) })
+
+		m, _, _ := newScheduleHarness(t)
+		menubarDiscover = makeDiscover()
+		menubarBuildCheckers = func(checker.CmdRunner, string) []checker.Checker {
+			return []checker.Checker{
+				brewChecker,
+				&scopedLatestChecker{source: app.SourceGitHub, latest: "1.0"},
+			}
+		}
+		newRunner = func() checker.CmdRunner {
+			return &checker.MultiMockCmdRunner{
+				Responses: map[string]checker.MockResponse{
+					"brew --caskroom": {Output: []byte(partialCaskroom)},
+				},
+			}
+		}
+		m.refresh()
+		snap := menubarSnapshot(m)
+		if !snap.CheckFailed || snap.LastChecked != 0 || snap.UncheckedApps != 0 || snap.AttemptedApps != 0 {
+			t.Fatalf("incomplete caskroom should fail without exact counts: %+v", snap)
+		}
+	})
+}
+
+type scopedLatestChecker struct {
+	source app.Source
+	latest string
+}
+
+func (c *scopedLatestChecker) Name() string             { return string(c.source) }
+func (c *scopedLatestChecker) CanCheck(a *app.App) bool { return a.Source == c.source }
+func (c *scopedLatestChecker) Check(_ context.Context, a *app.App) (*checker.UpdateResult, error) {
+	return &checker.UpdateResult{
+		App:            a,
+		Source:         string(c.source),
+		CurrentVersion: a.Version,
+		LatestVersion:  c.latest,
+		HasUpdate:      a.Version != c.latest,
+	}, nil
+}
+
+type singleAppFailureChecker struct {
+	failName string
+	*refreshDeferredChecker
+}
+
+func (c singleAppFailureChecker) Check(ctx context.Context, item *app.App) (*checker.UpdateResult, error) {
+	if item.Name == c.failName {
+		return nil, errors.New("feed timeout")
+	}
+	return c.refreshDeferredChecker.Check(ctx, item)
+}
+
+func TestMenubarBrewFailureWithoutPriorInventoryOmitsPartialCounts(t *testing.T) {
+	m, source, apps := newScheduleHarness(t)
+	*apps = append(*apps, &app.App{Name: "Three", BundleID: "org.example.three", Version: "1.0"})
+	menubarDiscover = func(_ context.Context, _ *config.Config, _ checker.CmdRunner, warn func(string, error)) ([]*app.App, error) {
+		warn(updater.BrewFormulaeInventory, context.DeadlineExceeded)
+		return slices.Clone(*apps), nil
+	}
+	menubarBuildCheckers = func(checker.CmdRunner, string) []checker.Checker {
+		return []checker.Checker{singleAppFailureChecker{failName: "One", refreshDeferredChecker: source}}
+	}
+	for _, kind := range []checkKind{fullCheck, retryCheck} {
+		m.refreshAs(kind)
+		snap := menubarSnapshot(m)
+		if !snap.CheckFailed || snap.Phase != "checkFailed" || snap.UncheckedApps != 0 || snap.AttemptedApps != 0 {
+			t.Fatalf("check %d reported misleading partial count: %+v", kind, snap)
+		}
+	}
+}
+
+func TestMenubarFailedFullCheckKeepsKnownUpdatesInCheckCache(t *testing.T) {
+	m, source, apps := newScheduleHarness(t)
+	*apps = append(*apps, &app.App{Name: "Three", BundleID: "org.example.three", Version: "1.0"})
+	source.set("2.0", nil)
+	m.refresh()
+
+	assertCached := func(want map[string]string) {
+		t.Helper()
+		cache := readCheckCache()
+		if cache == nil {
+			t.Fatal("check cache missing")
+		}
+		got := make(map[string]string, len(cache.Entries))
+		for _, e := range cache.Entries {
+			if e.Status == "update_available" {
+				got[e.BundleID] = e.Latest
+			}
+		}
+		for id, latest := range want {
+			if got[id] != latest {
+				t.Fatalf("cache[%s] = %q, want %q (entries=%+v)", id, got[id], latest, cache.Entries)
+			}
+		}
+		if len(got) != len(want) {
+			t.Fatalf("cached updates = %+v, want %+v", got, want)
+		}
+	}
+
+	assertCached(map[string]string{
+		"org.example.one":   "2.0",
+		"org.example.two":   "2.0",
+		"org.example.three": "2.0",
+	})
+
+	source.set("2.0", errors.New("offline"))
+	m.refresh()
+	assertCached(map[string]string{
+		"org.example.one":   "2.0",
+		"org.example.two":   "2.0",
+		"org.example.three": "2.0",
+	})
+
+	source.set("3.0", nil)
+	menubarBuildCheckers = func(checker.CmdRunner, string) []checker.Checker {
+		return []checker.Checker{partialFailureChecker{source}}
+	}
+	m.refresh()
+	assertCached(map[string]string{
+		"org.example.one":   "2.0",
+		"org.example.two":   "2.0",
+		"org.example.three": "3.0",
+	})
 }

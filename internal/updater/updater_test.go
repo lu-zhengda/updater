@@ -2,6 +2,7 @@ package updater
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -640,6 +641,79 @@ func TestEnrichApps_CaskroomError(t *testing.T) {
 	if result[0].CaskName != "" {
 		t.Errorf("CaskName = %q, want empty (brew not available)", result[0].CaskName)
 	}
+}
+
+func TestEnrichForCheck_CaskroomWarnings(t *testing.T) {
+	t.Run("failure_warns", func(t *testing.T) {
+		apps := []*app.App{{Name: "TestApp", BundleID: "com.test.app", Source: app.SourceUnknown}}
+		runner := &checker.MultiMockCmdRunner{
+			Responses: map[string]checker.MockResponse{
+				"brew --caskroom": {Err: context.DeadlineExceeded},
+			},
+		}
+		var sources []string
+		var errs []error
+		if _, err := EnrichForCheck(context.Background(), apps, &config.Config{}, runner, func(source string, err error) {
+			sources = append(sources, source)
+			errs = append(errs, err)
+		}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(sources) != 1 || sources[0] != BrewAppCaskInventory || !errors.Is(errs[0], context.DeadlineExceeded) {
+			t.Fatalf("warnings = %v %v, want %s / DeadlineExceeded", sources, errs, BrewAppCaskInventory)
+		}
+	})
+
+	t.Run("absent_brew_skips_warning", func(t *testing.T) {
+		apps := []*app.App{{Name: "TestApp", BundleID: "com.test.app", Source: app.SourceUnknown}}
+		runner := &checker.MultiMockCmdRunner{
+			Responses: map[string]checker.MockResponse{
+				"brew --caskroom": {Err: &exec.Error{Name: "brew", Err: exec.ErrNotFound}},
+			},
+		}
+		var warned bool
+		if _, err := EnrichForCheck(context.Background(), apps, &config.Config{}, runner, func(string, error) {
+			warned = true
+		}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if warned {
+			t.Fatal("expected no warning when brew is absent")
+		}
+	})
+
+	t.Run("incomplete_caskroom_warns", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores chmod 0000")
+		}
+		caskroom := t.TempDir()
+		unreadable := filepath.Join(caskroom, "broken")
+		if err := os.MkdirAll(unreadable, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(unreadable, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(unreadable, 0o755) })
+
+		apps := []*app.App{{Name: "TestApp", BundleID: "com.test.app", Source: app.SourceUnknown}}
+		runner := &checker.MultiMockCmdRunner{
+			Responses: map[string]checker.MockResponse{
+				"brew --caskroom": {Output: []byte(caskroom)},
+			},
+		}
+		var sources []string
+		var errs []error
+		if _, err := EnrichForCheck(context.Background(), apps, &config.Config{}, runner, func(source string, err error) {
+			sources = append(sources, source)
+			errs = append(errs, err)
+		}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(sources) != 1 || sources[0] != BrewAppCaskInventory || !errors.Is(errs[0], checker.ErrCaskroomIncomplete) {
+			t.Fatalf("warnings = %v %v, want %s / ErrCaskroomIncomplete", sources, errs, BrewAppCaskInventory)
+		}
+	})
 }
 
 func TestEnrichApps_Phase4_ElectronProbe(t *testing.T) {

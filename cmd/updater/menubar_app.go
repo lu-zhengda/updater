@@ -176,6 +176,7 @@ func (m *menubarApp) refreshAs(kind checkKind) {
 		prev := m.snapshotDeferred()
 		kept := pruneDeferredOnCheckError(prev)
 		m.mu.Lock()
+		m.discovered, m.results, m.appCount = pruneStaleDesktopState(m.discovered, m.results, m.cfg)
 		m.schedule.record(kind, menubarNow(), 0, 0, err)
 		nextDeferred := make(deferredUpdates, len(kept))
 		for oldRes, oldWait := range kept {
@@ -241,15 +242,19 @@ func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.Up
 
 	unchecked, attempted := countUnchecked(results), len(results)
 	failed := brew.err != nil || inconclusive(unchecked, attempted)
-	var missing []*app.App
+	var summary brewInventorySummary
+	summary.knownCount = true
 	if failed {
-		missing = brew.missing(previous, discovered, cfg, inconclusive(unchecked, attempted))
-		unchecked += len(missing)
-		attempted += len(missing)
+		summary = brew.reconcile(previous, discovered, results, cfg)
+		unchecked += summary.extraUnchecked
+		attempted += summary.extraUnchecked
+		if !summary.knownCount {
+			unchecked, attempted = 0, 0
+		}
 	}
 	if kind == retryCheck && failed {
 		m.mu.Lock()
-		m.discovered, m.appCount = previous, previousCount
+		m.discovered, m.results, m.appCount = pruneStaleDesktopState(previous, m.results, m.cfg)
 		m.schedule.record(kind, menubarNow(), unchecked, attempted, brew.err)
 		m.mu.Unlock()
 		return nil, errCheckInconclusive
@@ -267,7 +272,6 @@ func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.Up
 	if cfg.YOLOMode {
 		backgroundBatch{waiting: waiting, checkedWith: checkedWith}.apply(ctx, cfg, results)
 	}
-	writeCheckCache(cacheEntriesFromResults(results, cfg.IsPinned))
 
 	var updatable []*checker.UpdateResult
 	for _, result := range results {
@@ -281,11 +285,12 @@ func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.Up
 	m.mu.Lock()
 	m.cfg = cfg
 	if failed {
-		m.discovered = append(m.discovered, missing...)
-		m.appCount += len(missing)
+		m.discovered = append(summary.discovered, summary.missing...)
+		m.appCount += len(summary.missing)
 		results = retainKnownUpdates(m.results, results, m.discovered)
 	}
 	m.results = results
+	cacheEntries := cacheEntriesFromResults(results, cfg.IsPinned)
 	m.schedule.record(kind, menubarNow(), unchecked, attempted, brew.err)
 	for id, visual := range m.visuals {
 		if visual.recheckFailed {
@@ -305,6 +310,7 @@ func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.Up
 		}
 	}
 	m.mu.Unlock()
+	writeCheckCache(cacheEntries)
 	return updatable, nil
 }
 
