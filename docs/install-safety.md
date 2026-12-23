@@ -7,7 +7,7 @@ Manual and unattended updates use the same steps unless a row says otherwise.
 
 | Path | The old app is gone or altered when | Controlled by | Protection |
 |---|---|---|---|
-| Direct DMG, ZIP, tar | One `renamex_np(RENAME_SWAP)` exchanges it with the new app | Updater | The new app is copied beside the old one, verified, and flushed to disk first. The old app is kept until the new one passes its check in place. |
+| Direct DMG or ZIP | One `renamex_np(RENAME_SWAP)` exchanges it with the new app | Updater | The new app is copied beside the old one, verified, and written out first: `fsync` for each file, then `F_FULLFSYNC` on the folder. The old app is kept until the new one passes its check in place. |
 | Homebrew cask | `brew` moves the old app away and then moves the new one in | brew | A complete copy is kept beside the app while `brew` runs. |
 | App Store | The App Store service replaces the app after `mas` asks for it | mas, macOS | Same copy. |
 | Direct PKG | `/usr/sbin/installer` writes over the app | macOS | The package signature and team are checked first. Same copy. |
@@ -19,31 +19,50 @@ Before a direct swap the new app must match the installed one in signature, team
 and bundle ID, run on this Mac's processor and macOS version, and not be older.
 If the app is opened during the swap, the swap is undone.
 
+An unattended update does not start when the disk has less free space than the
+size of the app plus 1 GB, or when no copy can be made. A manual one prints a
+warning, goes on without a copy, and reports an app that ends up missing or broken.
+
 ## What a crash leaves behind
 
 Each update writes a record in `~/.local/share/updater/installs` before it
-touches anything, and works in a `.updater-staging-*` folder beside the app. The
-command line and the menu bar app read the records when they start, and the menu
-bar app reads them again at each refresh:
+touches anything, and works in a `.updater-staging-*` folder beside the app.
+`update`, `notify`, `rollback`, and `ui` read the records when they start. The
+menu bar app reads them at each check, and every minute while one is busy.
 
-- The app at its path is at least as sound as before: the leftovers are deleted.
-- The app is missing or broken: the copy goes back in one rename.
-- The installer is still running: nothing happens until it ends.
-- A direct update was interrupted and the app is missing: the user removed it, so it stays removed. A cask whose uninstall finished is treated the same way.
+| Found | What Updater does |
+|---|---|
+| Direct update or rollback, not swapped yet | Deletes the staged app. The installed app is not touched. |
+| Direct update or rollback, swapped | Puts the old app back only when the app it placed is still there and broken. |
+| `brew`, `mas`, or PKG, app works | Deletes the copy. |
+| `brew`, `mas`, or PKG, app missing or cannot run | Puts the copy back. |
+| Same, but only the signature is broken | Leaves the app, which may be another version by now, and says to reinstall it. |
+| Missing, and Homebrew does not list the cask as installed | Leaves it missing and says so. |
+| Missing, and Homebrew does not answer | Leaves it missing, says so, and keeps the copy for the next try. |
+| The broken app is open, or its installer is still running | Waits. |
 
-"Sound" means `Info.plist`, the bundle ID, and the main executable are there, and
-the code signature is valid if it was valid before.
+"Cannot run" means `Info.plist`, the bundle ID, or the main executable is missing.
+
+`brew` and the `mas` command hold a lock that ends with them. Installers that an
+administrator authorizes do not, so Updater looks for a running
+`/usr/sbin/installer` or `mas`. It cannot see the App Store service, which can go
+on alone when `mas` is killed.
 
 ## Limits
 
-- `brew`, `mas`, and `installer` can leave the app missing for a while. After a crash it stays missing until Updater next starts.
+- `brew`, `mas`, and `installer` can leave the app missing for a while. After a crash it stays missing until Updater next reads the records.
+- The restore needs a little free space. On a full disk the app can stay missing. Updater then says where the copy is and tries again later.
 - After a restore, Homebrew can still list the new version. `brew reinstall --cask <token>` fixes that.
-- An unattended update is refused when no copy can be made, for example on a full disk. A manual one prints a warning and goes on.
-- A cask that links its app out of the Caskroom gets no copy.
+- An app that you drag to the Trash after a crash comes back if Homebrew still lists it, or if `mas` or a PKG was updating it.
+- An app that is a link has no copy. A cask's own link into the Caskroom is updated anyway. For any other link an unattended `brew`, `mas`, or PKG update is refused.
 - A copy needs write access to the app's folder. macOS can refuse to move an app that root owns. Updater then says that the app must be reinstalled.
+- An old app that cannot be deleted, for example because root owns its files, stays in its `.updater-staging-*` folder.
 - Only the app bundle is covered. Files that a PKG or a cask installs elsewhere are not.
-- Volumes without an atomic swap, such as HFS+, refuse direct updates and keep the old app.
+- HFS+ and other volumes without an atomic swap refuse direct updates, unattended `brew`, `mas`, and PKG updates, and a rollback over an installed app.
+- A rollback killed before its swap leaves the app as it was, also when it was missing. Run it again.
+- A killed update can leave its disk image mounted.
 - Two macOS users who update the same app at the same time are not kept apart.
 
-`internal/installer/fault_test.go` injects a fault at every step of these paths.
-It uses fixture apps and stands in for `brew`, `mas`, and `installer` with fakes.
+`internal/installer/fault_test.go` and `recovery_test.go` inject a fault at every
+step of these paths. They use fixture apps and stand in for `brew`, `mas`, and
+`installer` with fakes.

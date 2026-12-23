@@ -31,6 +31,9 @@ func (r *breakingRunner) Run(_ context.Context, name string, args ...string) ([]
 		r.during()
 		return nil, r.err
 	}
+	if strings.HasPrefix(call, "brew info") {
+		return []byte(`{"casks":[{"token":"fixture","installed":"1.0","artifacts":[{"app":["Fixture.app"]}]}]}`), nil
+	}
 	return nil, errors.New("not running")
 }
 

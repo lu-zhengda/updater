@@ -369,7 +369,7 @@ Neither strategy can distinguish releases with identical bundle versions.
 
 - `--dry-run` prints the exact planned actions without making changes.
 - When backups are enabled, they are created before install-based updates when app paths are available.
-- Updater keeps the previous app until the new one is checked in place, and puts it back when an update is interrupted or breaks the app. [Install safety](docs/install-safety.md) lists each install path and the limits.
+- Updater keeps the previous app while an update runs. When the update breaks the app, Updater puts it back if that is safe, or tells you to reinstall. [Install safety](docs/install-safety.md) lists each install path and the limits.
 - Failed direct installs attempt automatic rollback when a backup is available.
 - Downloaded apps must be valid, notarized, and match the installed bundle ID and Developer Team ID. Installer packages must be notarized and signed by that same team.
 - Scheduled checks notify only by default; unattended installation requires `schedule --auto-update` (non-major updates) or YOLO Mode (including major updates).
