@@ -2,6 +2,7 @@ package installer
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -438,7 +439,7 @@ func TestFaultCaskRenamesApp(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{"Renamed.app": "missing", "Fixture.app": "old"} {
 		s := newSandbox(t, "tool", "new")
-		s.write("cask.json", `{"casks":[{"token":"fixture","artifacts":[{"app":["`+name+`"]}]}]}`)
+		s.cask("2.0", name)
 		s.plan.Brew = `rm -rf "$1"`
 		if r := runFault(t, s.plan); r.Restored != (want == "old") {
 			t.Errorf("cask installs %s: got %+v", name, r)
@@ -473,14 +474,14 @@ func TestFaultCaskLinkedOutOfCaskroom(t *testing.T) {
 	s.wantClean()
 }
 
-func attachVolume(t *testing.T, format, size string) string {
+func attachVolume(t *testing.T, format string) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	image, mount := filepath.Join(dir, "disk.dmg"), filepath.Join(dir, "volume")
-	hdiutil(t, "create", "-size", size, "-fs", format, "-volname", "UpdaterFault", image)
+	hdiutil(t, "create", "-size", "48m", "-fs", format, "-volname", "UpdaterFault", image)
 	attachImage(t, image, mount)
 	return mount
 }
@@ -510,94 +511,147 @@ func hdiutil(t *testing.T, args ...string) {
 	}
 }
 
-func fillVolume(t *testing.T, dir string, leave uint64) {
-	t.Helper()
-	f, err := os.CreateTemp(dir, "filler-*")
-	if errors.Is(err, syscall.ENOSPC) {
-		return
+const (
+	imageSize = 48 << 20
+	brewFills = `v=$(dirname "$(dirname "$1")"); root=$3; self=$4; fill() { ` + fillEnv + `="$v" "$self" && touch "$root/full"; }; `
+)
+
+func fillImage(volume string, leave uint64) error {
+	var root, parent syscall.Stat_t
+	var disk syscall.Statfs_t
+	if err := errors.Join(syscall.Stat(volume, &root), syscall.Stat(filepath.Dir(volume), &parent), syscall.Statfs(volume, &disk)); err != nil {
+		return err
 	}
+	if size := disk.Blocks * uint64(disk.Bsize); root.Dev == parent.Dev || size > imageSize {
+		return fmt.Errorf("%s is not a small test image (%d bytes)", volume, size)
+	}
+	f, err := os.CreateTemp(volume, "filler-*")
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	defer func() { _ = f.Close() }()
-	block := make([]byte, 64<<10)
+	block := make([]byte, 1<<20)
 	for i := range block {
 		block[i] = byte(i * 7)
 	}
-	for {
-		var stat syscall.Statfs_t
-		if err := syscall.Statfs(dir, &stat); err != nil {
+	for written := 0; written < imageSize; {
+		if err := syscall.Statfs(volume, &disk); err != nil {
+			return err
+		}
+		free := disk.Bavail * uint64(disk.Bsize)
+		if leave > 0 && free <= leave {
+			return nil
+		}
+		if leave > 0 {
+			block = block[:min(uint64(len(block)), max(free-leave, 4096))]
+		}
+		n, err := f.Write(block)
+		written += n
+		if err = errors.Join(err, f.Sync()); errors.Is(err, syscall.ENOSPC) {
+			if len(block) <= 4096 {
+				return nil
+			}
+			block = block[:len(block)/4]
+		} else if err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("%s never filled up", volume)
+}
+
+func emptyImage(t *testing.T, volume string) {
+	t.Helper()
+	for _, name := range mustGlob(t, filepath.Join(volume, "filler-*")) {
+		if err := os.Remove(name); err != nil {
 			t.Fatal(err)
 		}
-		if stat.Bavail*uint64(stat.Bsize) <= leave {
-			return
-		}
-		if _, err := f.Write(block); err != nil {
-			return
-		}
-		if err := f.Sync(); err != nil {
-			return
-		}
+	}
+}
+
+func TestFillImageOnlyFillsImages(t *testing.T) {
+	dir := t.TempDir()
+	if err := fillImage(dir, 0); err == nil || len(mustGlob(t, filepath.Join(dir, "*"))) != 0 {
+		t.Fatalf("wrote outside a test image: %v", err)
 	}
 }
 
 func TestFaultDiskFull(t *testing.T) {
 	t.Parallel()
-	volume := attachVolume(t, "APFS", "48m")
-	s := newSandboxIn(t, "direct", "new", volume)
-	for _, dir := range []string{"tmp", "state/installs"} {
-		if err := os.MkdirAll(filepath.Join(volume, dir), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	fillVolume(t, volume, 12<<20)
-	t.Run("brew half way", func(t *testing.T) {
+	volume := attachVolume(t, "APFS")
+	s := newSandboxIn(t, "tool", "new", volume)
+	full, ran := filepath.Join(s.plan.Root, "full"), filepath.Join(s.plan.Root, "ran")
+	run := func(name string, leave uint64, test func(t *testing.T)) {
+		t.Run(name, func(t *testing.T) {
+			s.t = t
+			emptyImage(t, volume)
+			if leave > 0 {
+				must(fillImage(volume, leave))
+			}
+			test(t)
+		})
 		s.t = t
-		s.plan.Mode = "tool"
-		s.plan.Brew = `rm -rf "$1"; d=$(dirname "$1"); for i in 1 2; do cat /dev/zero > "$d/more$i"; sync; done 2>/dev/null; cp -R "$2" "$1"; code=$?; rm -f "$d"/more*; exit $code`
-		r := runFault(t, s.plan)
-		s.wantApp("after brew ran out of space", "old", "new")
-		if s.version() == "old" && !r.Restored {
-			t.Errorf("got %+v, want restored", r)
+	}
+	run("brew half way", 0, func(t *testing.T) {
+		s.plan.Brew = brewFills + `fill; rm -rf "$1/Contents/MacOS"; cp -R "$2" "$v/New.app" 2>/dev/null && touch "$3/ran"; rm -rf "$1" "$v/New.app" "$v"/filler-*; exit 1`
+		if r := runFault(t, s.plan); !r.Restored || !exists(full) || exists(ran) {
+			t.Errorf("got %+v, want restored after brew ran out of space", r)
 		}
+		s.wantApp("after brew ran out of space", "old")
 		s.wantClean()
 	})
-	t.Run("app volume", func(t *testing.T) {
-		s.t = t
-		s.plan.Mode = "direct"
-		fillVolume(t, volume, 128<<10)
-		before := s.version()
-		if r := runFault(t, s.plan); r.Err == "" {
-			t.Error("the update fitted on a full disk")
+	run("still full at the restore", 0, func(t *testing.T) {
+		s.plan.Brew = `rm -f "$3/full"; ` + brewFills + `rm -rf "$1"; fill; exit 1`
+		if r := runFault(t, s.plan); !exists(full) || r.Restored || !r.Damaged || !r.Full || !strings.Contains(r.Err, stagePrefix) {
+			t.Errorf("got %+v, want a damaged app and the place of its copy", r)
 		}
-		s.wantApp("after the disk filled up", before)
+		s.wantApp("on the full disk", "missing")
+		if r := s.nextStart(); r.Restored || !r.Damaged {
+			t.Errorf("recovery on the full disk = %+v", r)
+		}
+		emptyImage(t, volume)
+		if r := s.nextStart(); !r.Restored {
+			t.Errorf("recovery with free space = %+v", r)
+		}
+		s.wantApp("after space was freed", "old")
+		s.wantClean()
+	})
+	run("little space left", 3<<20, func(t *testing.T) {
+		s.plan.Brew = `touch "$3/ran"`
+		for _, mode := range []string{"tool", "direct"} {
+			s.plan.Mode = mode
+			if r := runFault(t, s.plan); !r.Full || exists(ran) {
+				t.Errorf("unattended %s: got %+v, want a refused update", mode, r)
+			}
+			s.wantApp(mode, "old")
+			s.wantClean()
+		}
+	})
+	run("full while staging", 64<<10, func(t *testing.T) {
+		s.plan.Mode, s.plan.Attend = "direct", true
+		if r := runFault(t, s.plan); !r.Full {
+			t.Errorf("got %+v, want no space left", r)
+		}
+		s.wantApp("after staging ran out of space", "old")
 		s.wantClean()
 	})
 	for _, dir := range []string{"tmp", "state"} {
-		t.Run(dir+" volume", func(t *testing.T) {
+		run(dir+" volume", 0, func(t *testing.T) {
 			s := newSandbox(t, "direct", "new")
-			full := filepath.Join(volume, dir)
 			link := filepath.Join(s.plan.Root, dir)
-			if err := os.RemoveAll(link); err != nil {
+			if err := errors.Join(os.RemoveAll(link), os.MkdirAll(filepath.Join(volume, dir, "installs"), 0o755), os.Symlink(filepath.Join(volume, dir), link), fillImage(volume, 0)); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(full, link); err != nil {
-				t.Fatal(err)
+			if r := runFault(t, s.plan); !r.Full {
+				t.Errorf("got %+v, want no space left", r)
 			}
-			fillVolume(t, volume, 0)
-			want := "new"
-			if r := runFault(t, s.plan); r.Err != "" {
-				want = "old"
-			}
-			s.wantApp("after the disk filled up", want)
+			s.wantApp("after the disk filled up", "old")
 			s.wantClean()
 		})
 	}
 }
-
 func TestFaultOtherVolume(t *testing.T) {
 	t.Parallel()
-	volume := attachVolume(t, "APFS", "24m")
+	volume := attachVolume(t, "APFS")
 	s := newSandboxIn(t, "direct", "new", volume)
 	target := s.plan.App
 	s.plan.App = filepath.Join(s.plan.Root, "Applications", "Fixture.app")
@@ -628,11 +682,20 @@ func TestFaultOtherVolume(t *testing.T) {
 
 func TestFaultVolumeWithoutAtomicSwap(t *testing.T) {
 	t.Parallel()
-	s := newSandboxIn(t, "direct", "new", attachVolume(t, "HFS+", "24m"))
+	s := newSandboxIn(t, "direct", "new", attachVolume(t, "HFS+"))
 	if r := runFault(t, s.plan); !strings.Contains(r.Err, "failed to swap") {
 		t.Errorf("got %+v, want a refused swap", r)
 	}
 	s.wantApp("after the refused swap", "old")
+	s.plan.Mode, s.plan.Brew = "tool", brewFailsHalf
+	if r := runFault(t, s.plan); r.Err == "" || r.Damaged {
+		t.Errorf("unattended brew: got %+v, want a refused update", r)
+	}
+	s.wantApp("after the refused update", "old")
+	s.plan.Attend = true
+	if r := runFault(t, s.plan); !r.Damaged {
+		t.Errorf("manual brew: got %+v, want the damage reported", r)
+	}
 	s.wantClean()
 }
 

@@ -52,6 +52,9 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 	}
 
 	ctx := cmd.Context()
+	if !flagDryRun {
+		recoverInstalls(ctx)
+	}
 
 	cfg, err := config.Load(config.DefaultPath())
 	if err != nil {
@@ -383,14 +386,14 @@ func executeUpdate(ctx context.Context, r *checker.UpdateResult, runner checker.
 		if r.App.MASID != "" {
 			before, beforeErr := r.App.InstalledVersion()
 			var output []byte
-			err := inst.KeepCopy(ctx, installer.AppBundle{Path: r.App.Path, Name: r.App.Name}, func() error {
+			err := inst.KeepCopy(ctx, installer.AppBundle{Path: r.App.Path, Name: r.App.Name}, func(toolCtx context.Context) error {
 				if inst != nil && inst.BeforeInstall != nil {
 					if err := inst.BeforeInstall(); err != nil {
 						return err
 					}
 				}
 				var err error
-				output, err = runner.Run(ctx, "mas", "upgrade", r.App.MASID)
+				output, err = runner.Run(toolCtx, "mas", "upgrade", r.App.MASID)
 				return err
 			})
 			if _, ok := errors.AsType[*deferredUpdate](err); ok || blocksHandoff(err) {
@@ -587,7 +590,7 @@ func performUpdate(cmd *cobra.Command, ctx context.Context, r *checker.UpdateRes
 
 func blocksHandoff(err error) bool {
 	return errors.Is(err, installer.ErrInstallBusy) || errors.Is(err, installer.ErrAppOpened) ||
-		errors.Is(err, installer.ErrRestored) || errors.Is(err, installer.ErrAppDamaged)
+		errors.Is(err, installer.ErrRestored) || errors.Is(err, installer.ErrAppDamaged) || errors.Is(err, installer.ErrDiskSpace)
 }
 
 // tryDirectInstall downloads r.DownloadURL and installs it over r.App.Path,
@@ -677,7 +680,7 @@ func brewUpgrade(ctx context.Context, a *app.App, runner checker.CmdRunner, rein
 	var wasRunning bool
 	var output []byte
 	target := installer.AppBundle{Path: a.Path, Name: a.Name, Cask: a.CaskName}
-	err := inst.KeepCopy(ctx, target, func() error {
+	err := inst.KeepCopy(ctx, target, func(toolCtx context.Context) error {
 		if inst != nil && inst.BeforeInstall != nil {
 			if err := inst.BeforeInstall(); err != nil {
 				return err
@@ -687,7 +690,7 @@ func brewUpgrade(ctx context.Context, a *app.App, runner checker.CmdRunner, rein
 			wasRunning = quitAppIfRunning(ctx, a, runner)
 		}
 		var err error
-		output, err = runner.Run(ctx, "brew", append(args, a.CaskName)...)
+		output, err = runner.Run(toolCtx, "brew", append(args, a.CaskName)...)
 		return err
 	})
 	if _, ok := errors.AsType[*deferredUpdate](err); ok || errors.Is(err, installer.ErrInstallBusy) {
@@ -695,7 +698,7 @@ func brewUpgrade(ctx context.Context, a *app.App, runner checker.CmdRunner, rein
 	}
 	if err != nil {
 		// Reopen if we quit it but upgrade failed.
-		if wasRunning {
+		if wasRunning && !errors.Is(err, installer.ErrAppDamaged) {
 			_, _ = runner.Run(ctx, "open", "-a", a.Path)
 		}
 		var exit *exec.ExitError

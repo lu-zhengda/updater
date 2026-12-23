@@ -336,25 +336,28 @@ func AppCaskMatches(ctx context.Context, runner CmdRunner, name string, a *app.A
 	return caskMatchesApp(output, a)
 }
 
-// CaskDroppedApp reports whether a cask installs an app, but no longer one with
-// the file name of appPath. It returns false when Homebrew gives no answer.
-func CaskDroppedApp(ctx context.Context, runner CmdRunner, token, appPath string) bool {
+// CaskState reports whether Homebrew has a cask installed, and whether the cask
+// still installs an app with the file name of appPath.
+func CaskState(ctx context.Context, runner CmdRunner, token, appPath string) (installed, keepsApp bool, err error) {
 	output, err := runner.Run(ctx, "brew", "info", "--cask", "--json=v2", token)
 	if err != nil {
-		return false
+		return false, false, err
 	}
 	var info brewInfoResponse
-	if json.Unmarshal(output, &info) != nil || len(info.Casks) == 0 {
-		return false
+	if err := json.Unmarshal(output, &info); err != nil {
+		return false, false, err
 	}
-	installsApp := false
-	for _, artifact := range info.Casks[0].Artifacts {
+	if len(info.Casks) == 0 {
+		return false, false, fmt.Errorf("no cask %s", token)
+	}
+	cask, otherApp := info.Casks[0], false
+	for _, artifact := range cask.Artifacts {
 		if artifactMatchesAppName(artifact, normalizeAppBaseName(appPath)) {
-			return false
+			return cask.Installed != "", true, nil
 		}
-		installsApp = installsApp || hasJSONValue(artifact["app"])
+		otherApp = otherApp || hasJSONValue(artifact["app"])
 	}
-	return installsApp
+	return cask.Installed != "", !otherApp, nil
 }
 
 func caskMatchesApp(output []byte, a *app.App) bool {

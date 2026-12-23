@@ -413,6 +413,10 @@ func TestInstallPKGAuthorization(t *testing.T) {
 		_, _ = w.Write([]byte("fake package"))
 	}))
 	defer srv.Close()
+	app := filepath.Join(t.TempDir(), "Test.app")
+	if err := os.Mkdir(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name       string
 		prompt     bool
@@ -433,6 +437,9 @@ func TestInstallPKGAuthorization(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			runner := bundleVersionRunner(func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if len(args) > 1 && args[1] == "-l" {
+					return []byte(tc.output), nil
+				}
 				calls++
 				if tc.reject {
 					t.Fatal("untrusted package reached authorization")
@@ -452,7 +459,7 @@ func TestInstallPKGAuthorization(t *testing.T) {
 			if tc.reject {
 				inst.verifier = rejectVerifier{}
 			}
-			err := inst.Install(t.Context(), srv.URL+"/latest", "/nonexistent/Applications/Test.app", "Test", "", func() {
+			err := inst.Install(t.Context(), srv.URL+"/latest", app, "Test", "", func() {
 				t.Fatal("package update must leave the app running until the vendor installer takes over")
 			})
 			if (err == nil) != (tc.wantErr == "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) ||
@@ -748,6 +755,10 @@ func TestInstallDMG_PkgOnly(t *testing.T) {
 			}
 			mountPoint := "/Volumes/Datadog Agent 7.86.1"
 			pkgName := "Datadog Agent Installer-7.86.1.pkg"
+			app := filepath.Join(t.TempDir(), "Datadog Agent.app")
+			if err := os.Mkdir(app, 0o755); err != nil {
+				t.Fatal(err)
+			}
 			var steps []string
 			var copiedDst string
 			var verifiedPkg string
@@ -798,6 +809,10 @@ func TestInstallDMG_PkgOnly(t *testing.T) {
 					if tc.prompt {
 						t.Fatal("unexpected sudo call when prompt is enabled")
 					}
+					if args[1] == "-l" {
+						steps = steps[:len(steps)-1]
+						return nil, nil
+					}
 					wantArgs := []string{"-n", "/usr/sbin/installer", "-pkg", copiedDst, "-target", "/"}
 					if !slices.Equal(args, wantArgs) {
 						t.Fatalf("sudo args = %q, want %q", args, wantArgs)
@@ -813,13 +828,13 @@ func TestInstallDMG_PkgOnly(t *testing.T) {
 			inst.verifier = pkgVerifierFunc(func(_ context.Context, installed, pkgPath string) error {
 				steps = append(steps, "verify")
 				verifiedPkg = pkgPath
-				if installed != "/nonexistent/Applications/Datadog Agent.app" {
+				if installed != app {
 					t.Fatalf("verified installed path = %q", installed)
 				}
 				return nil
 			})
 
-			err := inst.installDMG(t.Context(), dmgPath, "/nonexistent/Applications/Datadog Agent.app", "Datadog Agent", pkgName, func() {
+			err := inst.installDMG(t.Context(), dmgPath, app, "Datadog Agent", pkgName, func() {
 				t.Fatal("package install from DMG must not invoke beforeReplace")
 			})
 

@@ -5,18 +5,38 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
+	"time"
 
 	"github.com/lu-zhengda/updater/internal/installer"
 	"github.com/mattn/go-isatty"
 )
 
-func recoverInstalls(ctx context.Context) {
+var (
+	recoverLimit = 2 * time.Minute
+	recoverRetry = time.Minute
+	recoverTimer atomic.Bool
+)
+
+func recoverUntilIdle() {
+	if recoverInstalls(context.Background()) && recoverTimer.CompareAndSwap(false, true) {
+		time.AfterFunc(recoverRetry, func() {
+			recoverTimer.Store(false)
+			recoverUntilIdle()
+		})
+	}
+}
+
+func recoverInstalls(ctx context.Context) (busy bool) {
 	records, err := filepath.Glob(filepath.Join(installer.InstallsDir(), "*.json"))
 	if err != nil || len(records) == 0 {
-		return
+		return false
 	}
 	ensurePath()
-	for _, r := range installer.Recover(ctx, newRunner()) {
+	limited, cancel := context.WithTimeout(ctx, recoverLimit)
+	defer cancel()
+	recovered, busy := installer.Recover(limited, newRunner())
+	for _, r := range recovered {
 		title, body := "Restored "+r.Name, "Its update didn’t finish."
 		if !r.Restored {
 			title, body = "Couldn’t restore "+r.Name, "Reinstall "+r.Name+"."
@@ -32,4 +52,5 @@ func recoverInstalls(ctx context.Context) {
 			notifyUser(ctx, title, "", body)
 		}
 	}
+	return busy
 }

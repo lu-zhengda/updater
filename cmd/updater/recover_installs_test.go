@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/lu-zhengda/updater/internal/app"
 	"github.com/lu-zhengda/updater/internal/checker"
@@ -63,9 +66,7 @@ func TestUnattendedUpdatePutsLostAppBack(t *testing.T) {
 					t.Fatal(err)
 				}
 			}}
-			previous := newRunner
-			newRunner = func() checker.CmdRunner { return runner }
-			t.Cleanup(func() { newRunner = previous })
+			useRunner(t, runner)
 			cfg, err := config.Load(config.DefaultPath())
 			if err != nil {
 				t.Fatal(err)
@@ -102,9 +103,7 @@ func TestNextStartReportsRestoredApp(t *testing.T) {
 		defer func() { _ = recover() }()
 		_ = brewUpgrade(t.Context(), r.App, runner, false, installer.New(runner, nil))
 	}()
-	previous := newRunner
-	newRunner = func() checker.CmdRunner { return runner }
-	t.Cleanup(func() { newRunner = previous })
+	useRunner(t, runner)
 	recoverInstalls(t.Context())
 	if !r.App.MatchesInstallation() {
 		t.Fatal("the next start did not put the app back")
@@ -115,5 +114,121 @@ func TestNextStartReportsRestoredApp(t *testing.T) {
 	recoverInstalls(t.Context())
 	if len(n.notices) != 1 {
 		t.Fatal("reported the same recovery twice")
+	}
+}
+
+func crashedUpdate(t *testing.T) (*checker.UpdateResult, *recordingNotifier) {
+	t.Helper()
+	r, n := brokenUpdate(t, "mas")
+	runner := &breakingRunner{}
+	useRunner(t, runner)
+	func() {
+		defer func() { _ = recover() }()
+		target := installer.AppBundle{Path: r.App.Path, Name: r.App.Name}
+		_ = installer.New(runner, nil).KeepCopy(t.Context(), target, func(context.Context) error {
+			if err := os.RemoveAll(r.App.Path); err != nil {
+				t.Fatal(err)
+			}
+			panic("crash")
+		})
+	}()
+	return r, n
+}
+
+type runnerFunc func(string, ...string) ([]byte, error)
+
+func (f runnerFunc) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	return f(name, args...)
+}
+
+func useRunner(t *testing.T, runner checker.CmdRunner) {
+	t.Helper()
+	previous := newRunner
+	newRunner = func() checker.CmdRunner { return runner }
+	t.Cleanup(func() { newRunner = previous })
+}
+
+func TestOnlyUpdateCommandsRecover(t *testing.T) {
+	r, _ := crashedUpdate(t)
+	previous := discoverAll
+	discoverAll = func(context.Context, *config.Config, checker.CmdRunner) ([]*app.App, error) { return nil, nil }
+	t.Cleanup(func() {
+		discoverAll = previous
+		flagDryRun = false
+		rootCmd.SetArgs(nil)
+		rootCmd.SetOut(nil)
+	})
+	rootCmd.SetOut(io.Discard)
+	for _, args := range [][]string{{"--version"}, {"check", "--json"}, {"update", "--dry-run"}, {"update"}} {
+		rootCmd.SetArgs(args)
+		flagDryRun = false
+		if err := rootCmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if want := args[0] == "update" && len(args) == 1; r.App.MatchesInstallation() != want {
+			t.Errorf("%v: recovered = %v, want %v", args, !want, want)
+		}
+	}
+}
+
+func TestMenubarRecoversSoonAfterBusyInstaller(t *testing.T) {
+	r, n := crashedUpdate(t)
+	records, err := filepath.Glob(filepath.Join(installer.InstallsDir(), "*.json"))
+	if err != nil || len(records) != 1 {
+		t.Fatalf("records = %v, %v", records, err)
+	}
+	lock, err := os.OpenFile(records[0]+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	previous := recoverRetry
+	recoverRetry = 20 * time.Millisecond
+	t.Cleanup(func() { recoverRetry = previous })
+	recoverUntilIdle()
+	recoverUntilIdle()
+	if len(n.notices) != 0 || r.App.MatchesInstallation() {
+		t.Fatal("recovered while the installer was still running")
+	}
+	_ = lock.Close()
+	for deadline := time.Now().Add(10 * time.Second); recoverTimer.Load(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("still waiting")
+		}
+	}
+	for deadline := time.Now().Add(10 * time.Second); !r.App.MatchesInstallation(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the app never came back")
+		}
+	}
+}
+
+func TestBrewUpgradeDoesNotReopenDamagedApp(t *testing.T) {
+	r, _ := brokenUpdate(t, "brew")
+	real := filepath.Join(t.TempDir(), "Fixture.app")
+	if err := errors.Join(os.Rename(r.App.Path, real), os.Symlink(real, r.App.Path)); err != nil {
+		t.Fatal(err)
+	}
+	quit := false
+	var opened bool
+	runner := runnerFunc(func(name string, args ...string) ([]byte, error) {
+		switch {
+		case name == "pgrep" && quit:
+			return nil, errors.New("not running")
+		case name == "osascript":
+			quit = true
+		case name == "open":
+			opened = true
+		case name == "brew" && args[0] == "upgrade":
+			return nil, errors.Join(errors.New("killed"), os.RemoveAll(real))
+		}
+		return nil, nil
+	})
+	inst := installer.New(runner, nil)
+	inst.AllowAuthorizationPrompt = true
+	if err := brewUpgrade(t.Context(), r.App, runner, false, inst); !errors.Is(err, installer.ErrAppDamaged) || !quit || opened {
+		t.Fatalf("err = %v, quit = %v, opened = %v; want a damaged app that stays closed", err, quit, opened)
 	}
 }

@@ -85,6 +85,11 @@ func (inst *Installer) Install(ctx context.Context, downloadURL, appPath, appNam
 // InstallWithPackageHint downloads the update from downloadURL and installs it,
 // preferring pkgHint when a mounted DMG contains a macOS installer package.
 func (inst *Installer) InstallWithPackageHint(ctx context.Context, downloadURL, appPath, appName, expectedDigest, pkgHint string, beforeReplace func()) error {
+	if !inst.AllowAuthorizationPrompt {
+		if err := requireFreeSpace(appPath); err != nil {
+			return err
+		}
+	}
 	tmpDir, err := os.MkdirTemp("", "updater-install-*")
 	if err != nil {
 		return fmt.Errorf("failed to create temp dir: %w", err)
@@ -371,7 +376,11 @@ func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string
 	if statErr != nil {
 		return fmt.Errorf("failed to inspect installed app: %w", statErr)
 	}
-	if err := in.markReady(); err != nil {
+	want := healthPresent
+	if runnableBundle(staging) {
+		want = healthSigned
+	}
+	if err := in.markReady(want); err != nil {
 		return err
 	}
 	if inst.BeforeInstall != nil {
@@ -636,8 +645,14 @@ func (inst *Installer) installPKG(ctx context.Context, pkgPath, appPath string) 
 	if err := inst.verifier.VerifyInstallerPackage(ctx, appPath, pkgPath); err != nil {
 		return fmt.Errorf("downloaded package failed security verification: %w", err)
 	}
+	if !inst.AllowAuthorizationPrompt {
+		// platform: sudo -l only reports whether sudo would run the command.
+		if out, err := inst.runner.Run(ctx, "/usr/bin/sudo", "-n", "-l", "/usr/sbin/installer", "-pkg", pkgPath, "-target", "/"); isSudoAuthFailure(out, err) {
+			return fmt.Errorf("%w; run the update manually", ErrPackageAuthorization)
+		}
+	}
 	target := AppBundle{Path: appPath, Name: strings.TrimSuffix(filepath.Base(appPath), ".app")}
-	return inst.KeepCopy(ctx, target, func() error { return inst.runPKG(ctx, pkgPath) })
+	return inst.KeepCopy(ctx, target, func(ctx context.Context) error { return inst.runPKG(ctx, pkgPath) })
 }
 
 func (inst *Installer) runPKG(ctx context.Context, pkgPath string) error {
@@ -669,8 +684,7 @@ func (inst *Installer) runPKG(ctx context.Context, pkgPath string) error {
 	}
 	out, err := inst.runner.Run(ctx, "/usr/bin/sudo", "-n", "/usr/sbin/installer", "-pkg", pkgPath, "-target", "/")
 	if err != nil {
-		var exit *exec.ExitError
-		if len(out) == 0 && errors.As(err, &exit) && isSudoAuthError(string(exit.Stderr)) {
+		if isSudoAuthFailure(out, err) {
 			return fmt.Errorf("%w; run the update manually", ErrPackageAuthorization)
 		}
 		return &installError{err: fmt.Errorf("failed to install PKG: %w", err), mayHaveModified: true}
@@ -678,7 +692,12 @@ func (inst *Installer) runPKG(ctx context.Context, pkgPath string) error {
 	return nil
 }
 
-func isSudoAuthError(stderr string) bool {
+func isSudoAuthFailure(out []byte, err error) bool {
+	var exit *exec.ExitError
+	if len(out) != 0 || !errors.As(err, &exit) {
+		return false
+	}
+	stderr := string(exit.Stderr)
 	return strings.Contains(stderr, "sudo: a password is required") ||
 		strings.Contains(stderr, "sudo: a terminal is required") ||
 		strings.Contains(stderr, "sudo: no askpass program specified") ||

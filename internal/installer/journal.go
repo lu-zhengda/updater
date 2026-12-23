@@ -32,6 +32,8 @@ var (
 	ErrRestored = errors.New("the previous version was put back")
 	// ErrAppDamaged means the app is missing or broken and could not be put back.
 	ErrAppDamaged = errors.New("the app is missing or damaged and must be reinstalled")
+	// ErrDiskSpace means an unattended update did not start on a nearly full disk.
+	ErrDiskSpace = errors.New("not enough free disk space")
 )
 
 const (
@@ -40,8 +42,13 @@ const (
 )
 
 var (
-	toolExitWait = 30 * time.Second
-	checkpoint   = func(string) {}
+	toolExitWait        = 30 * time.Second
+	restoreWait         = 10 * time.Second
+	minFreeSpace uint64 = 1 << 30
+	checkpoint          = func(string) {}
+
+	// platform: an installer that an administrator authorizes runs outside Updater's process tree.
+	systemInstallers = []string{"/usr/sbin/installer", "/mas"}
 )
 
 // InstallsDir returns the folder that records unfinished installs.
@@ -74,6 +81,7 @@ func bundleHealth(ctx context.Context, path string) (health, error) {
 	if !info.IsDir() || !runnableBundle(path) {
 		return healthPresent, nil
 	}
+	checkpoint("codesign")
 	err = exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "--deep", path).Run()
 	if err == nil {
 		return healthSigned, nil
@@ -112,6 +120,7 @@ type install struct {
 	Bundle string `json:"bundle"`
 	Health health `json:"health"`
 	Tool   bool   `json:"tool,omitempty"`
+	Ready  uint64 `json:"ready,omitempty"`
 
 	record string
 	lock   *os.File
@@ -119,6 +128,15 @@ type install struct {
 
 func (in *install) incoming() string { return filepath.Join(in.Stage, "new", in.Bundle) }
 func (in *install) ready() string    { return filepath.Join(in.Stage, "ready", in.Bundle) }
+
+func inode(path string) uint64 {
+	if info, err := os.Stat(path); err == nil {
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+			return stat.Ino
+		}
+	}
+	return 0
+}
 
 func recordPath(app string) string {
 	sum := sha256.Sum256([]byte(app))
@@ -153,10 +171,25 @@ func (in *install) unlock() {
 	_ = in.lock.Close()
 }
 
+func resolveApp(path string) (string, error) {
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	app := filepath.Join(dir, filepath.Base(path))
+	if info, err := os.Lstat(app); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return app, nil
+	}
+	if app, err = filepath.EvalSymlinks(app); err != nil {
+		return "", fmt.Errorf("%s is a broken link: %w", path, err)
+	}
+	return app, nil
+}
+
 func beginInstall(ctx context.Context, runner checker.CmdRunner, target AppBundle, bundle string, tool bool) (*install, error) {
-	app := target.Path
-	if resolved, err := filepath.EvalSymlinks(app); err == nil {
-		app = resolved
+	app, err := resolveApp(target.Path)
+	if err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(InstallsDir(), 0o700); err != nil {
 		return nil, fmt.Errorf("could not record the update: %w", err)
@@ -182,9 +215,11 @@ func beginInstall(ctx context.Context, runner checker.CmdRunner, target AppBundl
 		Stage:  filepath.Join(filepath.Dir(app), stagePrefix+hex.EncodeToString(suffix)),
 		record: record, lock: lock,
 	}
-	if in.Health, err = bundleHealth(ctx, app); err != nil {
-		in.unlock()
-		return nil, err
+	if tool {
+		if in.Health, err = bundleHealth(ctx, app); err != nil {
+			in.unlock()
+			return nil, err
+		}
 	}
 	if err := in.save(); err != nil {
 		in.unlock()
@@ -214,7 +249,8 @@ func loadInstall(record string) (*install, error) {
 		return nil, err
 	}
 	if recordPath(in.App) != record || filepath.Dir(in.Stage) != filepath.Dir(in.App) ||
-		!strings.HasPrefix(filepath.Base(in.Stage), stagePrefix) || filepath.Base(in.Bundle) != in.Bundle {
+		!strings.HasPrefix(filepath.Base(in.Stage), stagePrefix) || !filepath.IsAbs(in.App) || filepath.Clean(in.App) != in.App ||
+		filepath.Base(in.Bundle) != in.Bundle || in.Bundle == "." || in.Bundle == ".." || in.Health < healthMissing || in.Health > healthSigned {
 		return nil, fmt.Errorf("invalid install record %s", record)
 	}
 	return in, nil
@@ -243,7 +279,7 @@ func (in *install) save() error {
 	return nil
 }
 
-func (in *install) markReady() error {
+func (in *install) markReady(want health) error {
 	checkpoint("copied")
 	err := filepath.WalkDir(in.Stage, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || !entry.Type().IsRegular() {
@@ -265,29 +301,34 @@ func (in *install) markReady() error {
 		return err
 	}
 	syncDir(in.Stage)
+	in.Health, in.Ready = want, inode(in.ready())
+	if err := in.save(); err != nil {
+		return fmt.Errorf("could not record the update: %w", err)
+	}
 	checkpoint("ready")
 	return nil
 }
 
-func (in *install) exchange() error {
-	if err := unix.RenamexNp(in.ready(), in.App, unix.RENAME_SWAP); err != nil {
+func (in *install) exchange(flags uint32) error {
+	if err := unix.RenamexNp(in.ready(), in.App, flags); err != nil {
 		return err
 	}
 	syncDir(filepath.Dir(in.App))
 	return nil
 }
 
+func (in *install) exchangeBack(flags uint32) (err error) {
+	// platform: APFS refuses a rename on a full disk, and for a while after files are deleted.
+	for deadline := time.Now().Add(restoreWait); ; time.Sleep(restoreWait / 20) {
+		if err = in.exchange(flags); !errors.Is(err, syscall.ENOSPC) || time.Now().After(deadline) {
+			return err
+		}
+	}
+}
+
 func (in *install) commit(ctx context.Context, original os.FileInfo) (keep bool, err error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
 	defer cancel()
-	want, err := bundleHealth(ctx, in.ready())
-	if err != nil {
-		return false, err
-	}
-	candidate, err := os.Stat(in.ready())
-	if err != nil {
-		return false, err
-	}
 	checkpoint("swap")
 	current, err := os.Stat(in.App)
 	if err != nil {
@@ -296,7 +337,7 @@ func (in *install) commit(ctx context.Context, original os.FileInfo) (keep bool,
 	if !os.SameFile(original, current) {
 		return false, fmt.Errorf("%s changed during the update; try again", filepath.Base(in.App))
 	}
-	if err := in.exchange(); err != nil {
+	if err := in.exchange(unix.RENAME_SWAP); err != nil {
 		if errors.Is(err, os.ErrPermission) {
 			return false, fmt.Errorf("%w: %w", ErrAppManagement, err)
 		}
@@ -306,9 +347,8 @@ func (in *install) commit(ctx context.Context, original os.FileInfo) (keep bool,
 	if procs.InBundle(in.ready(), 0) > 0 && procs.InBundle(in.App, 0) == 0 {
 		return in.undo("the app was opened during the update", ErrAppOpened)
 	}
-	placed, statErr := os.Stat(in.App)
 	got, err := bundleHealth(ctx, in.App)
-	if err == nil && (statErr != nil || !os.SameFile(candidate, placed) || got < want) {
+	if err == nil && (inode(in.App) != in.Ready || got < in.Health) {
 		err = errors.New("the installed copy is not the verified download")
 	}
 	if err != nil {
@@ -319,39 +359,49 @@ func (in *install) commit(ctx context.Context, original os.FileInfo) (keep bool,
 }
 
 func (in *install) undo(cause string, undone error) (keep bool, err error) {
-	if err := in.exchange(); err != nil {
+	if err := in.exchangeBack(unix.RENAME_SWAP); err != nil {
 		return true, &installError{err: fmt.Errorf("%s; could not put the previous version back: %w", cause, err), mayHaveModified: true}
 	}
 	return false, undone
 }
 
 func (in *install) settle(ctx context.Context, runner checker.CmdRunner) (restored bool, err error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
-	defer cancel()
 	now, err := bundleHealth(ctx, in.App)
 	if err != nil {
 		return false, err
 	}
-	removed := now == healthMissing && (!in.Tool || (in.Cask != "" && checker.CaskDroppedApp(ctx, runner, in.Cask, in.App)))
-	if removed || now >= max(in.Health, healthPresent) {
+	if now >= max(in.Health, healthPresent) || in.renamed(ctx, runner, now) {
 		_ = in.finish()
 		return false, nil
 	}
+	return in.putBack(ctx, now)
+}
+
+func (in *install) renamed(ctx context.Context, runner checker.CmdRunner, now health) bool {
+	if now != healthMissing || in.Cask == "" {
+		return false
+	}
+	_, keepsApp, err := checker.CaskState(ctx, runner, in.Cask, in.App)
+	return err == nil && !keepsApp
+}
+
+func (in *install) putBack(ctx context.Context, now health) (bool, error) {
 	saved, err := bundleHealth(ctx, in.ready())
 	if err != nil {
 		return false, err
 	}
-	if saved < max(in.Health, healthPresent) {
+	if saved <= now || saved < min(in.Health, healthRunnable) {
 		_ = in.finish()
 		return false, ErrAppDamaged
 	}
-	if now == healthMissing {
-		err = unix.RenamexNp(in.ready(), in.App, unix.RENAME_EXCL)
-		syncDir(filepath.Dir(in.App))
-	} else {
-		err = in.exchange()
+	flags := uint32(unix.RENAME_EXCL)
+	if now != healthMissing {
+		flags = unix.RENAME_SWAP
+		if procs.InBundle(in.App, 0) != 0 {
+			return false, fmt.Errorf("%w: it is still open; a copy is in %s", ErrAppDamaged, in.Stage)
+		}
 	}
-	if err != nil {
+	if err := in.exchangeBack(flags); err != nil {
 		return false, fmt.Errorf("%w: %w; a copy is in %s", ErrAppDamaged, err, in.Stage)
 	}
 	checkpoint("restored")
@@ -361,18 +411,15 @@ func (in *install) settle(ctx context.Context, runner checker.CmdRunner) (restor
 
 func (in *install) finish() error {
 	err := os.Rename(filepath.Join(in.Stage, "ready"), filepath.Join(in.Stage, "old"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		checkpoint("discarding")
+		err = removeStage(in.Stage)
+		checkpoint("discarded")
 	}
-	checkpoint("discarding")
-	if err := removeStage(in.Stage); err != nil {
-		return err
+	if recordErr := os.Remove(in.record); recordErr != nil && !errors.Is(recordErr, os.ErrNotExist) {
+		err = errors.Join(err, recordErr)
 	}
-	checkpoint("discarded")
-	if err := os.Remove(in.record); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
+	return err
 }
 
 func (in *install) cleanUp() {
@@ -438,16 +485,23 @@ type AppBundle struct {
 // with a complete copy of the app beside it. When the installer leaves the app
 // missing or broken, the copy goes back and the error wraps ErrRestored. The
 // copy also survives a crash, and Recover finishes the job. An unattended
-// update does not start when no copy can be made.
-func (inst *Installer) KeepCopy(ctx context.Context, target AppBundle, run func() error) error {
+// update does not start when no copy can be made. The installer must run with
+// the context that run receives, so that it holds the lock Recover looks for.
+func (inst *Installer) KeepCopy(ctx context.Context, target AppBundle, run func(context.Context) error) error {
 	if inst == nil || target.Path == "" {
-		return run()
+		return run(ctx)
 	}
-	// platform: a cask that links its app out of the Caskroom replaces the folder the link points to.
-	if app, err := filepath.EvalSymlinks(target.Path); err != nil || strings.Contains(app, "/Caskroom/") {
-		return run()
+	link, err := caskLink(target)
+	if err == nil && link {
+		return runWithoutCopy(ctx, inst.runner, target, run)
 	}
-	in, err := beginInstall(ctx, inst.runner, target, "", true)
+	if err == nil && !inst.AllowAuthorizationPrompt {
+		err = requireFreeSpace(target.Path)
+	}
+	var in *install
+	if err == nil {
+		in, err = beginInstall(ctx, inst.runner, target, "", true)
+	}
 	if errors.Is(err, ErrInstallBusy) || errors.Is(err, ErrAppDamaged) {
 		return err
 	}
@@ -466,11 +520,11 @@ func (inst *Installer) KeepCopy(ctx context.Context, target AppBundle, run func(
 			return fmt.Errorf("could not keep a copy of %s, so it was not updated: %w", target.Name, err)
 		}
 		_, _ = fmt.Fprintf(os.Stderr, "  warning: could not keep a copy of %s: %v\n", target.Name, err)
-		return run()
+		return runWithoutCopy(ctx, inst.runner, target, run)
 	}
 	defer func() { _ = tool.Close() }()
 	checkpoint("tool")
-	runErr := run()
+	runErr := run(checker.WithInheritedFile(ctx, tool))
 	_ = tool.Close()
 	checkpoint("tool done")
 	if runErr != nil {
@@ -480,7 +534,9 @@ func (inst *Installer) KeepCopy(ctx context.Context, target AppBundle, run func(
 			}
 		}
 	}
-	restored, err := in.settle(ctx, inst.runner)
+	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+	defer cancel()
+	restored, err := in.settle(settleCtx, inst.runner)
 	switch {
 	case restored && runErr != nil:
 		return fmt.Errorf("%w; %w", runErr, ErrRestored)
@@ -493,26 +549,80 @@ func (inst *Installer) KeepCopy(ctx context.Context, target AppBundle, run func(
 	}
 }
 
+func caskLink(target AppBundle) (bool, error) {
+	info, err := os.Lstat(target.Path)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return false, err
+	}
+	app, err := filepath.EvalSymlinks(target.Path)
+	if err != nil {
+		return false, err
+	}
+	if target.Cask != "" && strings.Contains(app, "/Caskroom/"+target.Cask+"/") {
+		return true, nil
+	}
+	return false, fmt.Errorf("%s is a link to %s", target.Path, app)
+}
+
+func runWithoutCopy(ctx context.Context, runner checker.CmdRunner, target AppBundle, run func(context.Context) error) error {
+	before, beforeErr := bundleHealth(ctx, target.Path)
+	err := run(ctx)
+	ctx = context.WithoutCancel(ctx)
+	now, nowErr := bundleHealth(ctx, target.Path)
+	in := &install{App: target.Path, Cask: target.Cask}
+	if beforeErr == nil && nowErr == nil && now < before && !in.renamed(ctx, runner, now) {
+		return errors.Join(err, ErrAppDamaged)
+	}
+	return err
+}
+
+func requireFreeSpace(path string) error {
+	app, err := resolveApp(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	need := minFreeSpace
+	_ = filepath.WalkDir(app, func(_ string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.Type().IsRegular() {
+			if info, err := entry.Info(); err == nil {
+				need += uint64(info.Size())
+			}
+		}
+		return nil
+	})
+	var disk unix.Statfs_t
+	if err := unix.Statfs(filepath.Dir(app), &disk); err != nil {
+		return err
+	}
+	if free := disk.Bavail * uint64(disk.Bsize); free < need {
+		return fmt.Errorf("%w: %d MB free, %d MB needed", ErrDiskSpace, free>>20, need>>20)
+	}
+	return nil
+}
+
 func (in *install) copyInstalled(ctx context.Context) (*os.File, error) {
+	// platform: HFS+ cannot swap two folders, so a broken app could not be put back.
+	probe := filepath.Join(in.Stage, "probe")
+	if err := errors.Join(os.Mkdir(probe, 0o700), unix.RenamexNp(probe, filepath.Join(in.Stage, "new"), unix.RENAME_SWAP), os.Remove(probe)); err != nil {
+		return nil, fmt.Errorf("could not test the disk: %w", err)
+	}
 	if out, err := exec.CommandContext(ctx, "/bin/cp", "-ac", in.App, in.incoming()).CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("%s: %w", strings.TrimSpace(string(out)), err)
 	}
 	if in.Health >= healthRunnable && !runnableBundle(in.incoming()) {
 		return nil, errors.New("the copy is incomplete")
 	}
-	if err := in.markReady(); err != nil {
+	if err := in.markReady(in.Health); err != nil {
 		return nil, err
 	}
 	f, err := os.OpenFile(filepath.Join(in.Stage, "tool"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-	if err == nil {
-		// platform: a child keeps this flock only when it inherits the descriptor.
-		_, err = unix.FcntlInt(f.Fd(), unix.F_SETFD, 0)
-	}
-	if err != nil {
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
@@ -520,6 +630,11 @@ func (in *install) copyInstalled(ctx context.Context) (*os.File, error) {
 }
 
 func (in *install) toolRunning() bool {
+	for _, name := range systemInstallers {
+		if procs.Executable(name) != 0 {
+			return true
+		}
+	}
 	f, err := os.Open(filepath.Join(in.Stage, "tool"))
 	if err != nil {
 		return false
@@ -532,10 +647,41 @@ func (in *install) resume(ctx context.Context, runner checker.CmdRunner) (bool, 
 	if _, err := os.Stat(filepath.Dir(in.App)); err != nil {
 		return false, err
 	}
-	if in.toolRunning() || procs.InBundle(in.ready(), 0) > 0 {
+	if in.Tool && in.toolRunning() || procs.InBundle(in.ready(), 0) > 0 {
 		return false, ErrInstallBusy
 	}
-	return in.settle(ctx, runner)
+	altered := in.Ready != 0 && (in.Tool || inode(in.App) == in.Ready)
+	if !altered {
+		_ = in.finish()
+		return false, nil
+	}
+	now, err := bundleHealth(ctx, in.App)
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case now >= max(in.Health, healthPresent):
+		_ = in.finish()
+		return false, nil
+	case in.Tool && now >= healthRunnable:
+		_ = in.finish()
+		return false, fmt.Errorf("%w: its signature is broken, but it may be another version by now", ErrAppDamaged)
+	case now != healthMissing && procs.InBundle(in.App, 0) != 0:
+		return false, ErrInstallBusy
+	case now == healthMissing && in.Cask != "":
+		installed, keepsApp, err := checker.CaskState(ctx, runner, in.Cask, in.App)
+		if err != nil {
+			return false, fmt.Errorf("%w: Homebrew did not answer: %w; a copy is in %s", ErrAppDamaged, err, in.Stage)
+		}
+		if !keepsApp || !installed {
+			_ = in.finish()
+			if !keepsApp {
+				return false, nil
+			}
+			return false, fmt.Errorf("%w: Homebrew no longer has it installed", ErrAppDamaged)
+		}
+	}
+	return in.putBack(ctx, now)
 }
 
 // Recovery reports an app that an interrupted update had left missing or broken.
@@ -546,13 +692,14 @@ type Recovery struct {
 }
 
 // Recover finishes or undoes installs that a crash or power loss interrupted.
-// It skips installs that another process is still running. The result lists only
-// apps that were put back or that need to be reinstalled.
-func Recover(ctx context.Context, runner checker.CmdRunner) []Recovery {
-	var recovered []Recovery
+// It skips installs that another process is still running, and reports that some
+// are busy. The result lists only apps that were put back or that need to be
+// reinstalled. An app that ctx leaves no time for waits for the next call.
+func Recover(ctx context.Context, runner checker.CmdRunner) (recovered []Recovery, busy bool) {
 	for _, record := range installRecords() {
 		lock, err := lockRecord(record)
 		if err != nil {
+			busy = busy || errors.Is(err, ErrInstallBusy)
 			continue
 		}
 		in, err := loadInstall(record)
@@ -568,11 +715,13 @@ func Recover(ctx context.Context, runner checker.CmdRunner) []Recovery {
 		in.lock = lock
 		restored, err := in.resume(ctx, runner)
 		in.unlock()
-		if restored || errors.Is(err, ErrAppDamaged) {
+		if errors.Is(err, ErrInstallBusy) {
+			busy = true
+		} else if restored || errors.Is(err, ErrAppDamaged) {
 			recovered = append(recovered, Recovery{Name: in.Name, Path: in.App, Cask: in.Cask, Restored: restored, Err: err})
 		}
 	}
-	return recovered
+	return recovered, busy
 }
 
 // RestoreCopy puts the app bundle saved at backup back at path in one step.
@@ -598,13 +747,13 @@ func RestoreCopy(ctx context.Context, runner checker.CmdRunner, backup, path str
 	if saved < healthRunnable {
 		return errors.New("the backup is incomplete")
 	}
-	if err := in.markReady(); err != nil {
+	if err := in.markReady(saved); err != nil {
 		return err
 	}
 	original, err := os.Stat(in.App)
 	if errors.Is(err, os.ErrNotExist) {
 		checkpoint("swap")
-		return unix.RenamexNp(in.ready(), in.App, unix.RENAME_EXCL)
+		return in.exchange(unix.RENAME_EXCL)
 	}
 	if err != nil {
 		return err

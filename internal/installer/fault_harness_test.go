@@ -27,6 +27,7 @@ import (
 
 const (
 	faultChildEnv = "UPDATER_FAULT_CHILD"
+	fillEnv       = "UPDATER_FAULT_FILL"
 	fixtureID     = "com.example.fixture"
 	fixtureTeam   = "TEAM000001"
 )
@@ -57,7 +58,9 @@ type faultResult struct {
 	Damaged   bool
 	Denied    bool
 	Rollback  bool
+	Full      bool
 	Recovered int
+	Checks    int
 }
 
 type faultRunner struct{ plan *faultPlan }
@@ -69,7 +72,7 @@ func (r faultRunner) Run(ctx context.Context, name string, args ...string) ([]by
 		if args[0] == "info" {
 			return os.ReadFile(filepath.Join(r.plan.Root, "cask.json"))
 		}
-		return real.Run(ctx, "/bin/sh", "-c", r.plan.Brew, "brew", r.plan.App, r.plan.New, r.plan.Root)
+		return real.Run(ctx, "/bin/sh", "-c", r.plan.Brew, "brew", r.plan.App, r.plan.New, r.plan.Root, os.Args[0])
 	case "cp":
 		if r.plan.Kill == "copying" {
 			dst := filepath.Join(args[len(args)-1], "Contents")
@@ -111,6 +114,8 @@ func (p *faultPlan) at(step string) {
 	case "":
 	case "open app":
 		mustStart(p.App, filepath.Join(p.Root, step+".pid"))
+	case "start helper":
+		mustStart(p.New, filepath.Join(p.Root, "helper.pid"))
 	case "delete app":
 		must(os.RemoveAll(p.App))
 	case "move app":
@@ -194,8 +199,16 @@ func runFaultChild() {
 	var plan faultPlan
 	must(json.Unmarshal([]byte(os.Getenv(faultChildEnv)), &plan))
 	InstallsDir = func() string { return filepath.Join(plan.Root, "state", "installs") }
-	toolExitWait = 5 * time.Second
-	checkpoint = plan.at
+	toolExitWait, restoreWait = 5*time.Second, 2*time.Second
+	systemInstallers = []string{filepath.Join(plan.Root, "installer")}
+	minFreeSpace = 4 << 20
+	var result faultResult
+	checkpoint = func(step string) {
+		if step == "codesign" {
+			result.Checks++
+		}
+		plan.at(step)
+	}
 	ctx := context.Background()
 	inst := New(faultRunner{&plan}, nil)
 	inst.verifier = fixtureVerifier()
@@ -209,7 +222,6 @@ func runFaultChild() {
 			return nil
 		}
 	}
-	var result faultResult
 	var err error
 	switch plan.Mode {
 	case "direct":
@@ -217,14 +229,16 @@ func runFaultChild() {
 		defer srv.Close()
 		err = inst.Install(ctx, srv.URL+"/Fixture.zip", plan.App, "Fixture", plan.Digest, nil)
 	case "tool":
-		err = inst.KeepCopy(ctx, AppBundle{Path: plan.App, Name: "Fixture", Cask: "fixture"}, func() error {
+		err = inst.KeepCopy(ctx, AppBundle{Path: plan.App, Name: "Fixture", Cask: "fixture"}, func(ctx context.Context) error {
 			_, err := inst.runner.Run(ctx, "brew", "upgrade")
 			return err
 		})
 	case "restore":
 		err = RestoreCopy(ctx, inst.runner, plan.Copy, plan.App)
 	case "recover":
-		for _, r := range Recover(ctx, inst.runner) {
+		recovered, busy := Recover(ctx, inst.runner)
+		result.Busy = busy
+		for _, r := range recovered {
 			result.Recovered++
 			result.Restored = r.Restored
 			err = errors.Join(err, r.Err)
@@ -235,13 +249,15 @@ func runFaultChild() {
 	if err != nil {
 		result.Err = err.Error()
 	}
-	result.Busy = errors.Is(err, ErrInstallBusy)
+	result.Busy = result.Busy || errors.Is(err, ErrInstallBusy)
 	result.Opened = errors.Is(err, ErrAppOpened)
 	result.Deferred = errors.Is(err, deferred)
 	result.Restored = result.Restored || errors.Is(err, ErrRestored)
 	result.Damaged = errors.Is(err, ErrAppDamaged)
 	result.Denied = errors.Is(err, ErrAppManagement)
 	result.Rollback = MayRequireRollback(err)
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	result.Full = errors.Is(err, syscall.ENOSPC) || errors.Is(err, ErrDiskSpace) || ok && strings.Contains(string(exit.Stderr), "No space left")
 	must(json.NewEncoder(os.Stdout).Encode(result))
 }
 
@@ -450,6 +466,7 @@ func newSandboxIn(t *testing.T, mode, download, volume string) *sandbox {
 		}
 		s.place("new", s.plan.App)
 	}
+	s.cask("1.0", "Fixture.app")
 	s.place("old", filepath.Join(apps, "Neighbour.app"))
 	if err := os.WriteFile(filepath.Join(apps, "Notes.txt"), []byte("user file"), 0o600); err != nil {
 		t.Fatal(err)
@@ -468,6 +485,11 @@ func (s *sandbox) write(name, data string) {
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		s.t.Fatal(err)
 	}
+}
+
+func (s *sandbox) cask(installed, app string) {
+	s.t.Helper()
+	s.write("cask.json", `{"casks":[{"token":"fixture","installed":"`+installed+`","artifacts":[{"app":["`+app+`"]}]}]}`)
 }
 
 func (s *sandbox) place(name, dst string) {

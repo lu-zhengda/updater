@@ -7,6 +7,10 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if volume := os.Getenv(fillEnv); volume != "" {
+		must(fillImage(volume, 0))
+		return
+	}
 	if os.Getenv(faultChildEnv) != "" {
 		runFaultChild()
 		return

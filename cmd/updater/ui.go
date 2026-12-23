@@ -39,6 +39,7 @@ func runUI(cmd *cobra.Command, _ []string) error {
 		})
 	}
 
+	recoverInstalls(cmd.Context())
 	cfgPath := config.DefaultPath()
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
