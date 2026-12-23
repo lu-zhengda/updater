@@ -1,0 +1,44 @@
+title: How to update every app on your Mac at once
+description: macOS has no single button that updates all your apps. Here is where each kind of app gets its updates, the two Terminal commands that cover most of them, and what they miss.
+updated: 2026-12-22
+---
+<p class="lead">macOS updates itself and App Store apps. Everything else, which on most Macs is most apps, is on its own. There is no built-in "update all".</p>
+
+<h2>Why there is no single button</h2>
+<p>A Mac app gets updates from wherever you got the app. That is usually one of four places, and none of them knows about the others.</p>
+<div class="scroll">
+<table>
+<thead><tr><th scope="col">Where the app came from</th><th scope="col">How it updates</th><th scope="col">The gap</th></tr></thead>
+<tbody>
+<tr><th scope="row">Mac App Store</th><td>App Store › Updates, or automatically if you turn that on</td><td>Only covers App Store purchases</td></tr>
+<tr><th scope="row">Homebrew</th><td><code>brew upgrade</code></td><td>Only covers what Homebrew installed</td></tr>
+<tr><th scope="row">Direct download</th><td>The app's own updater, when it has one</td><td>Runs only while the app is open</td></tr>
+<tr><th scope="row">Direct download, no updater</th><td>You download the new version yourself</td><td>Nothing tells you one exists</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Step 1: App Store apps</h2>
+<p>Open the App Store and choose <strong>Updates</strong> in the sidebar, then <strong>Update All</strong>. To stop doing this by hand, open <strong>App Store › Settings</strong> and turn on <strong>Automatic Updates</strong>.</p>
+<p>From Terminal, the <code>mas</code> tool does the same job. See <a href="{{url "/guides/mac-app-store-updates-terminal/"}}">updating App Store apps from Terminal</a>.</p>
+
+<h2>Step 2: Homebrew apps</h2>
+<p>If you install apps with Homebrew, one line refreshes the catalog and upgrades what is behind:</p>
+<pre><code>brew update &amp;&amp; brew upgrade --greedy</code></pre>
+<p>The <code>--greedy</code> flag includes the casks Homebrew skips by default. Since Homebrew 6 that is a much shorter list than it used to be. <a href="{{url "/guides/brew-upgrade-greedy/"}}">What --greedy does now</a>.</p>
+
+<h2>Step 3: everything you downloaded yourself</h2>
+<p>This is the part with no shortcut built into macOS. For each app, open it and look for <strong>Check for Updates</strong> in the app menu or the Help menu. Apps that use the Sparkle framework or Electron's updater usually check on launch, which means an app you open twice a year is updated twice a year.</p>
+<p>To see how old your apps are, sort the Applications folder by <strong>Date Modified</strong> in list view. Anything untouched for a year deserves a look.</p>
+
+<h2>One command for the terminal-minded</h2>
+<p>If everything you use comes from Homebrew or the App Store, this covers it:</p>
+<pre><code>brew update &amp;&amp; brew upgrade --greedy &amp;&amp; sudo mas update</code></pre>
+<p>It still misses every app you installed by dragging it into Applications.</p>
+
+<h2>Or let one app do all of it</h2>
+<p>Updater exists because of step 3. It finds each app on your Mac, works out which of these channels the app belongs to, and shows one list of what is out of date. <strong>Update All</strong> then uses the right method for each: Homebrew for Homebrew apps, the App Store for App Store apps, and a verified direct install for the rest.</p>
+<p>It runs from the menu bar and checks on a schedule, so apps you have not opened in months get checked too. Automatic installation is optional and off by default.</p>
+
+<h2>What about macOS itself?</h2>
+<p>System updates stay in <strong>System Settings › General › Software Update</strong>. Updater shows when one is waiting and opens that pane for you. It does not install macOS updates.</p>

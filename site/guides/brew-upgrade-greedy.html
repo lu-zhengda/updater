@@ -1,0 +1,47 @@
+title: Does brew upgrade update self-updating apps? What --greedy does now
+description: Homebrew 6 changed how brew upgrade treats apps that update themselves. Here is what it upgrades by default today, what it still skips, and when you need --greedy.
+updated: 2026-12-22
+---
+<p class="lead">For years the answer was "no, add <code>--greedy</code>". That changed in June 2026. Most advice you will find online still describes the old behavior.</p>
+
+<h2>The short version</h2>
+<ul>
+<li><strong>Homebrew 6.0 and later:</strong> <code>brew upgrade</code> upgrades a self-updating app when the copy on your disk is older than the catalog version. No flag needed.</li>
+<li><strong>Still skipped without <code>--greedy</code>:</strong> self-updating casks that are not a single app bundle (installer packages, command-line tools, multi-app suites), and casks whose version is <code>:latest</code>.</li>
+<li><strong>Homebrew 5 and earlier:</strong> every self-updating cask is skipped unless you pass <code>--greedy</code>.</li>
+<li><strong>Never covered:</strong> apps you did not install with Homebrew. It only manages its own installs.</li>
+</ul>
+
+<h2>What "self-updating" means to Homebrew</h2>
+<p>A cask can declare <code>auto_updates true</code>. It tells Homebrew that the app has its own updater and will probably replace itself without Homebrew knowing. Of the {{len .Site.Apps}} most-installed Mac apps in the Homebrew catalog, {{.Site.SelfCount}} ({{.Site.SelfPercent}}%) carry that flag as of {{.Site.CheckedHuman}}.</p>
+<p>The old rule followed from that. Homebrew's record of the installed version was likely to be stale, so comparing it with the catalog would report updates that had already happened. Homebrew skipped these casks instead, in both <code>brew outdated</code> and <code>brew upgrade</code>, and <code>--greedy</code> was the way to include them anyway.</p>
+
+<h2>What changed in Homebrew 6</h2>
+<p>Homebrew now reads the version from the app bundle itself. For a self-updating cask that installs exactly one app, it compares the version of the copy on disk with the catalog:</p>
+<ul>
+<li>If the app already updated itself, Homebrew quietly records the new version and does nothing else.</li>
+<li>If the copy on disk is behind, <code>brew outdated</code> lists it and <code>brew upgrade</code> upgrades it.</li>
+</ul>
+<p>The behavior arrived as an opt-in setting in Homebrew 5.1.6 (April 2026) and became the default in 6.0.0 (June 2026). To get the old behavior back, set <code>HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS=1</code>. Check which Homebrew you have with <code>brew --version</code>.</p>
+
+<h2>What <code>--greedy</code> still does</h2>
+<p>Two groups of casks are still skipped by default, because Homebrew has no single bundle version to read:</p>
+<ol>
+<li><strong>Self-updating casks that are not a single app bundle.</strong> These are installer packages, command-line tools and multi-app suites{{with .Site.GreedyOnly}}, such as {{range $i, $name := .}}{{if $i}}, {{end}}{{$name}}{{end}}{{end}}.</li>
+<li><strong>Casks with <code>version :latest</code>.</strong> These have no version number at all. With <code>--greedy</code>, Homebrew compares the download's checksum instead.</li>
+</ol>
+<pre><code>brew outdated --cask --greedy     # list everything, including skipped casks
+brew upgrade --cask --greedy      # upgrade everything
+brew upgrade --cask --greedy-auto-updates   # only add the self-updating ones
+brew upgrade --cask --greedy-latest         # only add the :latest ones</code></pre>
+<p>To make it permanent, set <code>HOMEBREW_UPGRADE_GREEDY=1</code> in your shell profile, or list specific casks in <code>HOMEBREW_UPGRADE_GREEDY_CASKS</code>.</p>
+
+<h2>What Homebrew cannot see</h2>
+<p>All of this applies only to apps Homebrew installed. An app you dragged into Applications or got from the App Store is not in Homebrew's records, even when a cask for it exists. To check one app:</p>
+<pre><code>brew list --cask firefox</code></pre>
+<p>If that prints an error, Homebrew is not managing your copy, and no flag will make <code>brew upgrade</code> touch it.</p>
+
+<h2>Where Updater fits</h2>
+<p>Updater asks Homebrew for the greedy list, so the casks above are included, and it also checks the apps Homebrew does not manage: App Store apps, Sparkle apps, GitHub releases and Electron apps. When the app belongs to Homebrew, Updater lets Homebrew do the upgrade.</p>
+
+<p class="fine">Checked against Homebrew 7.0 in December 2026 by reading its cask upgrade logic and manual page. Per-app details are on the <a href="{{url "/apps/"}}">app pages</a>.</p>

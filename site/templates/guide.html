@@ -1,0 +1,14 @@
+{{define "content"}}
+<article class="wrap narrow page prose">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="{{url "/"}}">Updater</a> / <a href="{{url "/guides/"}}">Guides</a></nav>
+<h1>{{.Guide.Title}}</h1>
+<p class="byline">Updated <time datetime="{{iso .Guide.Updated}}">{{human .Guide.Updated}}</time></p>
+{{template "guide-body" .}}
+<aside class="cta inline">
+<h2>Try Updater</h2>
+<p>A free, open-source menu bar app that checks every app on your Mac and installs verified updates. Needs macOS 26 or later.</p>
+{{template "cmd" .Site.Install}}
+<p><a href="{{url "/"}}">What it does</a> · <a href="{{.Site.RepoURL}}">Source on GitHub</a></p>
+</aside>
+</article>
+{{end}}

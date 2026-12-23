@@ -1,0 +1,60 @@
+name: Site
+
+# Builds the static site under site/ and publishes it to GitHub Pages.
+# Nothing is built or published until the repository variable SITE_URL holds
+# the address the site is served from, so merging this file changes nothing by
+# itself. The daily run refreshes app versions from the Homebrew cask catalog.
+# This workflow does not sign, tag, or release the app. site/README.md has
+# the two setup steps.
+on:
+  push:
+    branches: [main]
+    paths:
+      - site/**
+      - internal/tools/sitegen/**
+      - .github/workflows/site.yml
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: updater-site
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: vars.SITE_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.x"
+
+      - name: Build site
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+        run: go run ./internal/tools/sitegen -live -base-url "$SITE_URL" -out _site
+
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

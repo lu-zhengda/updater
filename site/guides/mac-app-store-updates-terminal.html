@@ -1,0 +1,33 @@
+title: Update Mac App Store apps from Terminal with mas
+description: How to list and install App Store updates from the command line with mas, why it asks for your password, and why mas outdated sometimes misses an update the App Store shows.
+updated: 2026-12-22
+---
+<p class="lead">Apple ships no command for App Store updates. The open-source <code>mas</code> tool fills the gap, with a few limits worth knowing about.</p>
+
+<h2>Install mas</h2>
+<pre><code>brew install mas</code></pre>
+<p>You need to be signed in to the App Store app with your Apple Account first. <code>mas</code> cannot sign in for you.</p>
+
+<h2>The commands you need</h2>
+<pre><code>mas list          # App Store apps on this Mac, with their IDs and versions
+mas outdated      # apps with an update waiting
+sudo mas update   # install every pending update
+sudo mas update 497799835   # update one app by its ID</code></pre>
+<p><code>mas upgrade</code> is the same command as <code>mas update</code>; older guides use that name.</p>
+
+<h2>Why it asks for a password</h2>
+<p>Current versions of <code>mas</code> need administrator rights to install or update an app, so <code>mas update</code> has to run with <code>sudo</code>. Listing and checking do not.</p>
+<p>That matters for automation. A scheduled job cannot type a password, so an unattended <code>mas update</code> only works if you have arranged for <code>sudo</code> to run without one, which is a decision to make deliberately.</p>
+
+<h2>When mas outdated misses an update</h2>
+<p>Sometimes the App Store app shows an update that <code>mas outdated</code> does not list. By default <code>mas</code> uses a fast check based on the App Store's public lookup data, and that data can lag or disagree with what your account is offered. Things to try:</p>
+<ul>
+<li>Run <code>mas outdated --accurate</code>. It briefly starts and cancels a download for each app to learn the real version, so it is slower and can open App Store dialogs.</li>
+<li>Look the app up directly with <code>mas lookup</code> followed by its ID, and compare the version with <code>mas list</code>.</li>
+<li>Open the App Store's Updates page once. It refreshes the store's own state.</li>
+</ul>
+<p>Apps that are no longer sold, or that were bought with a different Apple Account, can also fail to appear.</p>
+
+<h2>How Updater handles App Store apps</h2>
+<p>Updater reads <code>mas outdated</code> and then checks the App Store's lookup service itself for apps that <code>mas</code> did not report, so fewer updates slip through. When you click Update for an App Store app, macOS shows its normal administrator prompt. Background updates never show a password prompt, so an App Store update that needs one waits for you.</p>
+<p>Homebrew installs <code>mas</code> for you when you install Updater.</p>

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Meta.Title}}{{if ne .Meta.Path "/"}} · Updater{{end}}</title>
+<meta name="description" content="{{.Meta.Desc}}">
+{{if .Meta.NoIndex}}<meta name="robots" content="noindex">
+{{else}}<link rel="canonical" href="{{abs .Meta.Path}}">
+<meta property="og:url" content="{{abs .Meta.Path}}">
+{{end}}<meta property="og:type" content="{{.Meta.Type}}">
+<meta property="og:site_name" content="Updater">
+<meta property="og:title" content="{{.Meta.Title}}">
+<meta property="og:description" content="{{.Meta.Desc}}">
+<meta property="og:image" content="{{abs "/assets/og.png"}}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" type="image/png" sizes="32x32" href="{{url "/assets/icon-32.png"}}">
+<link rel="apple-touch-icon" href="{{url "/assets/icon-180.png"}}">
+<style>{{.Site.CSS}}</style>
+{{range .Meta.JSONLD}}<script type="application/ld+json">{{.}}</script>
+{{end}}</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+<div class="wrap bar">
+<a class="brand" href="{{url "/"}}"><img src="{{url "/assets/icon-64.png"}}" width="28" height="28" alt="">Updater</a>
+<nav aria-label="Main">
+<a href="{{url "/apps/"}}">Apps</a>
+<a href="{{url "/guides/"}}">Guides</a>
+<a href="{{.Site.RepoURL}}">GitHub</a>
+</nav>
+</div>
+</header>
+<main id="main">
+{{template "content" .}}
+</main>
+<footer class="foot">
+<div class="wrap">
+<div class="cols">
+<div>
+<p class="foot-h">Updater</p>
+<p>Free, open-source app updater for macOS 26 and later. MIT licensed.</p>
+<p><a href="{{.Site.RepoURL}}">Source</a> · <a href="{{.Site.ReleasesURL}}">Download</a> · <a href="{{.Site.IssuesURL}}">Report a problem</a></p>
+</div>
+<div>
+<p class="foot-h">More Mac apps from the same workshop</p>
+<ul>
+{{range .Site.Family}}<li><a href="{{.URL}}">{{.Name}}</a> — {{.Tagline}}</li>
+{{end}}</ul>
+</div>
+<div>
+<p class="foot-h">Browse</p>
+<ul>
+<li><a href="{{url "/apps/"}}">Latest versions of {{len .Site.Apps}} Mac apps</a></li>
+<li><a href="{{url "/guides/"}}">Guides</a></li>
+</ul>
+</div>
+</div>
+<p class="fine">App versions come from the <a href="https://formulae.brew.sh/cask/">Homebrew cask catalog</a> (BSD 2-Clause), last read {{.Site.CheckedHuman}}. App names and icons belong to their owners. This site is not affiliated with Apple, Homebrew, or any app listed here.</p>
+</div>
+</footer>
+<script>
+document.addEventListener("click",function(e){var b=e.target.closest("[data-copy]");if(!b||!navigator.clipboard)return;navigator.clipboard.writeText(b.getAttribute("data-copy")).then(function(){var t=b.textContent;b.textContent="Copied";setTimeout(function(){b.textContent=t},1400)})});
+</script>
+</body>
+</html>
+{{define "cmd"}}<div class="cmd"><code>{{.}}</code><button type="button" data-copy="{{.}}" aria-label="Copy command">Copy</button></div>{{end}}
+{{define "faq"}}<div class="faq">
+{{range .}}<details><summary>{{.Q}}</summary><p>{{.A}}</p></details>
+{{end}}</div>{{end}}

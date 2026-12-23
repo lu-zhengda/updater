@@ -1,0 +1,706 @@
+[
+ {
+  "token": "visual-studio-code",
+  "name": [
+   "Microsoft Visual Studio Code",
+   "VS Code"
+  ],
+  "desc": "Open-source code editor",
+  "homepage": "https://code.visualstudio.com/",
+  "url": "https://update.code.visualstudio.com/1.151.1/darwin-arm64/stable",
+  "version": "1.151.1",
+  "auto_updates": true,
+  "deprecated": false,
+  "disabled": false,
+  "depends_on": {
+   "macos": {}
+  },
+  "artifacts": [
+   {
+    "uninstall": [
+     {
+      "launchctl": "com.microsoft.VSCode.ShipIt",
+      "quit": "com.microsoft.VSCode"
+     }
+    ]
+   },
+   {
+    "app": [
+     "Visual Studio Code.app"
+    ],
+    "target": "/Applications/Visual Studio Code.app"
+   },
+   {
+    "binary": [
+     "$APPDIR/Visual Studio Code.app/Contents/Resources/app/bin/code"
+    ],
+    "target": "$HOMEBREW_PREFIX/bin/code"
+   },
+   {
+    "binary": [
+     "$APPDIR/Visual Studio Code.app/Contents/Resources/app/bin/code-tunnel"
+    ],
+    "target": "$HOMEBREW_PREFIX/bin/code-tunnel"
+   },
+   {
+    "zap": [
+     {
+      "trash": [
+       "~/.vscode",
+       "~/Library/Application Support/Code",
+       "~/Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/com.microsoft.vscode.sfl*",
+       "~/Library/Caches/com.microsoft.VSCode",
+       "~/Library/Caches/com.microsoft.VSCode.ShipIt",
+       "~/Library/HTTPStorages/com.microsoft.VSCode",
+       "~/Library/Preferences/ByHost/com.microsoft.VSCode.ShipIt.*.plist",
+       "~/Library/Preferences/com.microsoft.VSCode.helper.plist",
+       "~/Library/Preferences/com.microsoft.VSCode.plist",
+       "~/Library/Saved Application State/com.microsoft.VSCode.savedState"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "token": "firefox",
+  "name": [
+   "Mozilla Firefox"
+  ],
+  "desc": "Web browser",
+  "homepage": "https://www.mozilla.org/firefox/",
+  "url": "https://download-installer.cdn.mozilla.net/pub/firefox/releases/162.0.2/mac/en-US/Firefox%20162.0.2.dmg",
+  "version": "162.0.2",
+  "auto_updates": true,
+  "deprecated": false,
+  "disabled": false,
+  "depends_on": {
+   "macos": {}
+  },
+  "artifacts": [
+   {
+    "uninstall": [
+     {
+      "quit": "org.mozilla.firefox"
+     }
+    ]
+   },
+   {
+    "app": [
+     "Firefox.app"
+    ],
+    "target": "/Applications/Firefox.app"
+   },
+   {
+    "command_wrapper": [
+     "firefox",
+     {
+      "executable": "$APPDIR/Firefox.app/Contents/MacOS/firefox"
+     }
+    ],
+    "target": "$HOMEBREW_PREFIX/bin/firefox"
+   },
+   {
+    "zap": [
+     {
+      "trash": [
+       "/Library/Logs/DiagnosticReports/firefox_*",
+       "~/Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/org.mozilla.firefox.sfl*",
+       "~/Library/Application Support/CrashReporter/firefox_*",
+       "~/Library/Application Support/Firefox",
+       "~/Library/Caches/Firefox",
+       "~/Library/Caches/Mozilla/updates/Applications/Firefox",
+       "~/Library/Caches/org.mozilla.crashreporter",
+       "~/Library/Caches/org.mozilla.firefox",
+       "~/Library/Preferences/org.mozilla.crashreporter.plist",
+       "~/Library/Preferences/org.mozilla.firefox.plist",
+       "~/Library/Saved Application State/org.mozilla.firefox.savedState",
+       "~/Library/WebKit/org.mozilla.firefox"
+      ],
+      "rmdir": [
+       "~/Library/Application Support/Mozilla",
+       "~/Library/Caches/Mozilla",
+       "~/Library/Caches/Mozilla/updates",
+       "~/Library/Caches/Mozilla/updates/Applications"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "token": "blender",
+  "name": [
+   "Blender"
+  ],
+  "desc": "3D creation suite",
+  "homepage": "https://www.blender.org/",
+  "url": "https://download.blender.org/release/Blender5.3/blender-5.3.1-macos-arm64.dmg",
+  "version": "5.3.1",
+  "auto_updates": null,
+  "deprecated": false,
+  "disabled": false,
+  "depends_on": {
+   "macos": {
+    ">=": [
+     "13"
+    ]
+   }
+  },
+  "artifacts": [
+   {
+    "preflight_steps": [
+     {
+      "steps": [
+       {
+        "paths": [
+         {
+          "base": "staged_path",
+          "path": "*.app/**/__pycache__"
+         }
+        ],
+        "permissions": "u+w",
+        "non_recursive": true,
+        "type": "set_permissions"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "app": [
+     "Blender.app"
+    ],
+    "target": "/Applications/Blender.app"
+   },
+   {
+    "command_wrapper": [
+     "blender",
+     {
+      "executable": "$APPDIR/Blender.app/Contents/MacOS/Blender"
+     }
+    ],
+    "target": "$HOMEBREW_PREFIX/bin/blender"
+   },
+   {
+    "zap": [
+     {
+      "trash": [
+       "~/Library/Application Support/Blender",
+       "~/Library/Caches/Blender",
+       "~/Library/Saved Application State/org.blenderfoundation.blender.savedState"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "token": "zoom",
+  "name": [
+   "Zoom"
+  ],
+  "desc": "Video communication and virtual meeting platform",
+  "homepage": "https://www.zoom.us/",
+  "url": "https://cdn.zoom.us/prod/7.3.0.93366/arm64/zoomusInstallerFull.pkg",
+  "version": "7.3.0.93366",
+  "auto_updates": true,
+  "deprecated": false,
+  "disabled": false,
+  "depends_on": {},
+  "artifacts": [
+   {
+    "uninstall": [
+     {
+      "launchctl": [
+       "us.zoom.updater",
+       "us.zoom.updater.login.check",
+       "us.zoom.ZoomDaemon"
+      ],
+      "signal": [
+       "KILL",
+       "us.zoom.xos"
+      ],
+      "pkgutil": "us.zoom.pkg.videomeeting",
+      "delete": [
+       "/Applications/zoom.us.app",
+       "/Library/Internet Plug-Ins/ZoomUsPlugIn.plugin",
+       "/Library/Logs/DiagnosticReports/zoom.us*",
+       "/Library/PrivilegedHelperTools/us.zoom.ZoomDaemon"
+      ]
+     }
+    ]
+   },
+   {
+    "pkg": [
+     "zoomusInstallerFull.pkg"
+    ]
+   },
+   {
+    "postflight_steps": [
+     {
+      "steps": [
+       {
+        "name": "/Applications/zoom.us.app",
+        "match": "full",
+        "attempts": 3,
+        "notices": [
+         "The Zoom package postinstall script launches the Zoom app",
+         "Attempting to close zoom.us.app to avoid unwanted user intervention"
+        ],
+        "failure_message": "Unable to forcibly close zoom.us.app",
+        "type": "terminate_process"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "zap": [
+     {
+      "delete": "/Library/Logs/zoomusinstall.log",
+      "trash": [
+       "~/.zoomus",
+       "~/Desktop/Zoom",
+       "~/Documents/Zoom",
+       "~/Library/Application Scripts/*.ZoomClient3rd",
+       "~/Library/Application Support/CloudDocs/session/containers/iCloud.us.zoom.videomeetings",
+       "~/Library/Application Support/CloudDocs/session/containers/iCloud.us.zoom.videomeetings.plist",
+       "~/Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/us.zoom*.sfl*",
+       "~/Library/Application Support/CrashReporter/zoom.us*",
+       "~/Library/Application Support/zoom.us",
+       "~/Library/Application Support/ZoomUpdater",
+       "~/Library/Caches/us.zoom.xos",
+       "~/Library/Cookies/us.zoom.xos.binarycookies",
+       "~/Library/Group Containers/*.ZoomClient3rd",
+       "~/Library/HTTPStorages/us.zoom.xos",
+       "~/Library/HTTPStorages/us.zoom.xos.binarycookies",
+       "~/Library/Internet Plug-Ins/ZoomUsPlugIn.plugin",
+       "~/Library/Logs/zoom.us",
+       "~/Library/Logs/zoominstall.log",
+       "~/Library/Logs/ZoomPhone",
+       "~/Library/Preferences/us.zoom.*.plist",
+       "~/Library/Preferences/ZoomChat.plist",
+       "~/Library/Saved Application State/us.zoom.xos.savedState",
+       "~/Library/WebKit/us.zoom.xos"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "token": "google-chrome@beta",
+  "name": [
+   "Google Chrome Beta"
+  ],
+  "desc": "Web browser",
+  "homepage": "https://www.google.com/chrome/beta/",
+  "url": "https://dl.google.com/chrome/mac/universal/beta/googlechromebeta.dmg",
+  "version": "161.0.8219.4",
+  "auto_updates": true,
+  "deprecated": false,
+  "disabled": false,
+  "depends_on": {
+   "macos": {
+    ">=": [
+     "13"
+    ]
+   }
+  },
+  "artifacts": [
+   {
+    "app": [
+     "Google Chrome Beta.app"
+    ],
+    "target": "/Applications/Google Chrome Beta.app"
+   },
+   {
+    "zap": [
+     {
+      "launchctl": [
+       "com.google.keystone.agent",
+       "com.google.keystone.daemon"
+      ],
+      "trash": [
+       "/Library/Caches/com.google.SoftwareUpdate.*",
+       "/Library/Google/Google Chrome Brand.plist",
+       "/Library/Google/GoogleSoftwareUpdate",
+       "~/Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/com.google.chrome.app.*.sfl*",
+       "~/Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/com.google.chrome.sfl*",
+       "~/Library/Application Support/Google/Chrome Beta",
+       "~/Library/Caches/com.google.Chrome",
+       "~/Library/Caches/com.google.Chrome.helper.*",
+       "~/Library/Caches/com.google.Keystone",
+       "~/Library/Caches/com.google.Keystone.Agent",
+       "~/Library/Caches/com.google.SoftwareUpdate",
+       "~/Library/Caches/Google/Chrome Beta",
+       "~/Library/Google/Google Chrome Brand.plist",
+       "~/Library/Google/GoogleSoftwareUpdate",
+       "~/Library/LaunchAgents/com.google.keystone.agent.plist",
+       "~/Library/LaunchAgents/com.google.keystone.xpcservice.plist",
+       "~/Library/Logs/GoogleSoftwareUpdateAgent.log",
+       "~/Library/Preferences/com.google.Chrome.beta.plist",
+       "~/Library/Preferences/com.google.Chrome.plist",
+       "~/Library/Preferences/com.google.Keystone.Agent.plist",
+       "~/Library/Saved Application State/com.google.Chrome.app.*.savedState",
+       "~/Library/Saved Application State/com.google.Chrome.savedState",
+       "~/Library/WebKit/com.google.Chrome"
+      ],
+      "rmdir": [
+       "/Library/Google",
+       "~/Library/Application Support/Google",
+       "~/Library/Caches/Google",
+       "~/Library/Google"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "token": "telegram",
+  "name": [
+   "Telegram for macOS"
+  ],
+  "desc": "Messaging app with a focus on speed and security",
+  "homepage": "https://macos.telegram.org/",
+  "url": "https://osx.telegram.org/updates/Telegram-13.5.0.283726.app.zip",
+  "version": "13.5.0,283726",
+  "auto_updates": true,
+  "deprecated": false,
+  "disabled": false,
+  "depends_on": {
+   "macos": {}
+  },
+  "artifacts": [
+   {
+    "uninstall": [
+     {
+      "quit": "ru.keepcoder.Telegram"
+     }
+    ]
+   },
+   {
+    "app": [
+     "Telegram.app"
+    ],
+    "target": "/Applications/Telegram.app"
+   },
+   {
+    "zap": [
+     {
+      "trash": [
+       "~/Library/Application Scripts/*.ru.keepcoder.Telegram",
+       "~/Library/Application Scripts/*.ru.keepcoder.Telegram.TelegramShare",
+       "~/Library/Application Scripts/ru.keepcoder.Telegram*",
+       "~/Library/Application Support/ru.keepcoder.Telegram",
+       "~/Library/Application Support/Telegram*",
+       "~/Library/Caches/com.plausiblelabs.crashreporter.data/ru.keepcoder.Telegram",
+       "~/Library/Caches/ru.keepcoder.Telegram",
+       "~/Library/Containers/ru.keepcoder.Telegram*",
+       "~/Library/Cookies/ru.keepcoder.Telegram.binarycookies",
+       "~/Library/Group Containers/*.ru.keepcoder.Telegram",
+       "~/Library/Group Containers/*.ru.keepcoder.Telegram.TelegramShare",
+       "~/Library/HTTPStorages/ru.keepcoder.Telegram",
+       "~/Library/Preferences/ru.keepcoder.Telegram.plist",
+       "~/Library/Saved Application State/ru.keepcoder.Telegram.savedState"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "token": "font-fira-code",
+  "name": [
+   "Fira Code"
+  ],
+  "desc": "Monospaced coding typeface with ligatures for programming operators",
+  "homepage": "https://github.com/tonsky/FiraCode",
+  "url": "https://github.com/tonsky/FiraCode/releases/download/6.2/Fira_Code_v6.2.zip",
+  "version": "6.2",
+  "auto_updates": null,
+  "deprecated": false,
+  "disabled": false,
+  "depends_on": {},
+  "artifacts": [
+   {
+    "font": [
+     "ttf/FiraCode-Bold.ttf"
+    ],
+    "target": "/$HOME/Library/Fonts/FiraCode-Bold.ttf"
+   },
+   {
+    "font": [
+     "ttf/FiraCode-Light.ttf"
+    ],
+    "target": "/$HOME/Library/Fonts/FiraCode-Light.ttf"
+   },
+   {
+    "font": [
+     "ttf/FiraCode-Medium.ttf"
+    ],
+    "target": "/$HOME/Library/Fonts/FiraCode-Medium.ttf"
+   },
+   {
+    "font": [
+     "ttf/FiraCode-Regular.ttf"
+    ],
+    "target": "/$HOME/Library/Fonts/FiraCode-Regular.ttf"
+   },
+   {
+    "font": [
+     "ttf/FiraCode-Retina.ttf"
+    ],
+    "target": "/$HOME/Library/Fonts/FiraCode-Retina.ttf"
+   },
+   {
+    "font": [
+     "ttf/FiraCode-SemiBold.ttf"
+    ],
+    "target": "/$HOME/Library/Fonts/FiraCode-SemiBold.ttf"
+   },
+   {
+    "font": [
+     "variable_ttf/FiraCode-VF.ttf"
+    ],
+    "target": "/$HOME/Library/Fonts/FiraCode-VF.ttf"
+   },
+   {
+    "zap": []
+   }
+  ]
+ },
+ {
+  "token": "docker-desktop",
+  "name": [
+   "Docker Desktop",
+   "Docker Community Edition",
+   "Docker CE"
+  ],
+  "desc": "App to build and share containerised applications and microservices",
+  "homepage": "https://www.docker.com/products/docker-desktop",
+  "url": "https://desktop.docker.com/mac/main/arm64/249122/Docker.dmg",
+  "version": "4.103.0,249122",
+  "auto_updates": true,
+  "deprecated": false,
+  "disabled": false,
+  "depends_on": {
+   "macos": {
+    ">=": [
+     "14"
+    ]
+   }
+  },
+  "artifacts": [
+   {
+    "uninstall": [
+     {
+      "launchctl": [
+       "com.docker.helper",
+       "com.docker.socket",
+       "com.docker.vmnetd"
+      ],
+      "quit": [
+       "com.docker.docker",
+       "com.electron.dockerdesktop"
+      ],
+      "delete": [
+       "/Library/PrivilegedHelperTools/com.docker.socket",
+       "/Library/PrivilegedHelperTools/com.docker.vmnetd"
+      ],
+      "rmdir": "~/.docker/bin"
+     }
+    ]
+   },
+   {
+    "app": [
+     "Docker.app"
+    ],
+    "target": "/Applications/Docker.app"
+   },
+   {
+    "binary": [
+     "$APPDIR/Docker.app/Contents/Resources/bin/docker-credential-desktop",
+     {
+      "target": "/usr/local/bin/docker-credential-desktop"
+     }
+    ],
+    "target": "/usr/local/bin/docker-credential-desktop"
+   },
+   {
+    "binary": [
+     "$APPDIR/Docker.app/Contents/Resources/bin/docker-credential-osxkeychain",
+     {
+      "target": "/usr/local/bin/docker-credential-osxkeychain"
+     }
+    ],
+    "target": "/usr/local/bin/docker-credential-osxkeychain"
+   },
+   {
+    "binary": [
+     "$APPDIR/Docker.app/Contents/Resources/bin/kubectl",
+     {
+      "target": "/usr/local/bin/kubectl.docker"
+     }
+    ],
+    "target": "/usr/local/bin/kubectl.docker"
+   },
+   {
+    "binary": [
+     "$APPDIR/Docker.app/Contents/Resources/cli-plugins/docker-compose",
+     {
+      "target": "/usr/local/cli-plugins/docker-compose"
+     }
+    ],
+    "target": "/usr/local/cli-plugins/docker-compose"
+   },
+   {
+    "binary": [
+     "$APPDIR/Docker.app/Contents/Resources/bin/docker",
+     {
+      "target": "/usr/local/bin/docker"
+     }
+    ],
+    "target": "/usr/local/bin/docker"
+   },
+   {
+    "bash_completion": [
+     "$APPDIR/Docker.app/Contents/Resources/etc/docker.bash-completion"
+    ],
+    "target": "$HOMEBREW_PREFIX/etc/bash_completion.d/docker"
+   },
+   {
+    "bash_completion": [
+     "$APPDIR/Docker.app/Contents/Resources/etc/docker-compose.bash-completion"
+    ],
+    "target": "$HOMEBREW_PREFIX/etc/bash_completion.d/docker-compose"
+   },
+   {
+    "zsh_completion": [
+     "$APPDIR/Docker.app/Contents/Resources/etc/docker-compose.zsh-completion"
+    ],
+    "target": "$HOMEBREW_PREFIX/share/zsh/site-functions/_docker-compose"
+   },
+   {
+    "zsh_completion": [
+     "$APPDIR/Docker.app/Contents/Resources/etc/docker.zsh-completion"
+    ],
+    "target": "$HOMEBREW_PREFIX/share/zsh/site-functions/_docker"
+   },
+   {
+    "fish_completion": [
+     "$APPDIR/Docker.app/Contents/Resources/etc/docker-compose.fish-completion"
+    ],
+    "target": "$HOMEBREW_PREFIX/share/fish/vendor_completions.d/docker-compose.fish"
+   },
+   {
+    "fish_completion": [
+     "$APPDIR/Docker.app/Contents/Resources/etc/docker.fish-completion"
+    ],
+    "target": "$HOMEBREW_PREFIX/share/fish/vendor_completions.d/docker.fish"
+   },
+   {
+    "postflight_steps": [
+     {
+      "steps": [
+       {
+        "source": {
+         "path": "{{appdir}}/Docker.app/Contents/Resources/bin/kubectl"
+        },
+        "target": {
+         "path": "/usr/local/bin/kubectl"
+        },
+        "force": true,
+        "uninstall": true,
+        "sudo": "if_needed",
+        "guards": [
+         {
+          "path": "/usr/local/bin/kubectl",
+          "condition": "unless_exists",
+          "id": "1"
+         }
+        ],
+        "type": "symlink"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "zap": [
+     {
+      "trash": [
+       "/usr/local/bin/docker-compose.backup",
+       "/usr/local/bin/docker.backup",
+       "~/.docker",
+       "~/Library/Application Scripts/com.docker.helper",
+       "~/Library/Application Scripts/group.com.docker",
+       "~/Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/com.docker.helper.sfl*",
+       "~/Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/com.electron.dockerdesktop.sfl*",
+       "~/Library/Application Support/com.bugsnag.Bugsnag/com.docker.docker",
+       "~/Library/Application Support/Docker Desktop",
+       "~/Library/Application Support/docker-secrets-engine",
+       "~/Library/Caches/com.docker.docker",
+       "~/Library/Caches/com.plausiblelabs.crashreporter.data/com.docker.docker",
+       "~/Library/Caches/Docker Desktop",
+       "~/Library/Caches/docker-secrets-engine",
+       "~/Library/Caches/KSCrashReports/Docker",
+       "~/Library/Containers/com.docker.docker",
+       "~/Library/Containers/com.docker.helper",
+       "~/Library/Group Containers/group.com.docker",
+       "~/Library/HTTPStorages/com.docker.docker",
+       "~/Library/HTTPStorages/com.docker.docker.binarycookies",
+       "~/Library/Logs/Docker Desktop",
+       "~/Library/Preferences/com.docker.docker.plist",
+       "~/Library/Preferences/com.electron.docker-frontend.plist",
+       "~/Library/Preferences/com.electron.dockerdesktop.plist",
+       "~/Library/Saved Application State/com.electron.docker-frontend.savedState",
+       "~/Library/Saved Application State/com.electron.dockerdesktop.savedState"
+      ],
+      "rmdir": [
+       "~/Library/Caches/com.plausiblelabs.crashreporter.data",
+       "~/Library/Caches/KSCrashReports"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "token": "1kc-razer",
+  "name": [
+   "Razer macOS"
+  ],
+  "desc": "Open source colour effects manager for Razer devices",
+  "homepage": "https://github.com/1kc/razer-macos",
+  "url": "https://github.com/1kc/razer-macos/releases/download/v0.4.10/Razer.macOS-0.4.10-universal.dmg",
+  "version": "0.4.10",
+  "auto_updates": null,
+  "deprecated": false,
+  "disabled": true,
+  "depends_on": {
+   "macos": {}
+  },
+  "artifacts": [
+   {
+    "app": [
+     "Razer macOS.app"
+    ],
+    "target": "/Applications/Razer macOS.app"
+   },
+   {
+    "zap": [
+     {
+      "trash": [
+       "~/Library/Preferences/com.electron.razer-macos.helper.Renderer.plist",
+       "~/Library/Preferences/com.electron.razer-macos.plist",
+       "~/Library/Saved Application State/com.electron.razer-macos.savedState"
+      ]
+     }
+    ]
+   }
+  ]
+ }
+]

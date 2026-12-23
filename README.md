@@ -8,6 +8,13 @@
 
 `updater` is a macOS app + CLI/TUI that discovers installed apps, checks for updates across multiple ecosystems, and applies the right update action per app.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="site/static/panel-dark.png">
+    <img src="site/static/panel-light.png" width="340" alt="The Updater menu bar panel listing four available app updates with an Update All button, and three apps that are up to date">
+  </picture>
+</p>
+
 Installing gives you both entry points from one binary:
 
 - **Updater.app** (default) — a menu bar app in `/Applications` that checks periodically, shows an update count, notifies about new updates, and updates apps from the menu bar panel. Open it from Applications after install/upgrade.
@@ -396,6 +403,10 @@ If building from source and you want Mac App Store checks, install `mas`:
 ```sh
 brew install mas
 ```
+
+## Website
+
+`site/` holds a static site (landing page, per-app update pages, guides) rendered by `go run ./internal/tools/sitegen`. See [site/README.md](site/README.md).
 
 ## Releasing
 

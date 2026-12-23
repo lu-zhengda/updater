@@ -1,0 +1,10 @@
+{{define "content"}}
+<section class="wrap narrow page">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="{{url "/"}}">Updater</a> / Guides</nav>
+<h1>Guides to updating Mac apps</h1>
+<p class="lead">Short, specific answers about how Mac apps update and what to do when they do not.</p>
+<ul class="list">
+{{range .Site.Guides}}<li><a href="{{url .Path}}">{{.Title}}</a><span>{{.Desc}}</span></li>
+{{end}}</ul>
+</section>
+{{end}}

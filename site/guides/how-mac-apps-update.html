@@ -1,0 +1,48 @@
+title: How Mac apps update: App Store, Sparkle, Homebrew and Electron
+description: Every Mac app gets updates from one of a handful of mechanisms. Here is how each one works, how to tell which one an app uses, and why some apps quietly stop updating.
+updated: 2026-12-22
+---
+<p class="lead">Two apps sitting side by side in your Applications folder can update in completely different ways. Knowing which is which explains most "why is this app still on an old version" puzzles.</p>
+
+<h2>Mac App Store</h2>
+<p>Apps from the App Store are updated by the App Store, and only by the App Store. The app contains a receipt that ties it to your Apple Account.</p>
+<p><strong>How to tell:</strong> an App Store app has a receipt folder inside it.</p>
+<pre><code>ls "/Applications/Keynote.app/Contents/_MASReceipt"</code></pre>
+<p>If that folder exists, the app came from the App Store.</p>
+
+<h2>Sparkle</h2>
+<p>Sparkle is the open-source update framework behind a large share of independent Mac apps. The app carries the address of an "appcast", an RSS-style feed listing its releases. On launch, or on a timer while it runs, the app fetches the feed and offers anything newer.</p>
+<p><strong>How to tell:</strong> the feed address is in the app's Info.plist.</p>
+<pre><code>defaults read "/Applications/iTerm.app/Contents/Info" SUFeedURL</code></pre>
+<p>A URL means Sparkle. An error means the app does not declare a feed there, though some apps set it in code instead.</p>
+
+<h2>Electron updaters</h2>
+<p>Apps built with Electron, including many chat, notes and developer tools, usually update through Squirrel.Mac or the electron-updater library. Both poll a server the developer runs, download a new copy in the background and swap it in on the next restart.</p>
+<p><strong>How to tell:</strong> an Electron app contains the Electron framework.</p>
+<pre><code>ls "/Applications/Slack.app/Contents/Frameworks" | grep Electron</code></pre>
+
+<h2>Homebrew</h2>
+<p>Homebrew is a package manager, so it updates apps from the outside. It keeps a catalog of casks, each naming an app's current version and download, and <code>brew upgrade</code> replaces what is behind. It only manages apps it installed.</p>
+<p><strong>How to tell:</strong></p>
+<pre><code>brew list --cask</code></pre>
+<p>Many Homebrew-installed apps also have their own updater. Homebrew calls those self-updating, and how it treats them <a href="{{url "/guides/brew-upgrade-greedy/"}}">changed in Homebrew 6</a>.</p>
+
+<h2>Vendor background updaters</h2>
+<p>A few large vendors install a separate helper that updates their apps whether or not the app is open: Google's updater for Chrome, Microsoft AutoUpdate for Office, Adobe Creative Cloud, JetBrains Toolbox. These are the only apps on most Macs that stay current without being launched.</p>
+
+<h2>Nothing at all</h2>
+<p>Some apps have no update mechanism. The developer posts a new download and you find out when something breaks. Small utilities and apps distributed as a bare GitHub release are the usual cases.</p>
+
+<h2>Why apps fall behind</h2>
+<ul>
+<li><strong>The app is never open.</strong> Sparkle and Electron updaters run inside the app. No launch, no check. Of the {{len .Site.Apps}} most-installed Mac apps on Homebrew, {{.Site.SelfPercent}}% update themselves, and most do it this way.</li>
+<li><strong>The update needs a restart you keep postponing.</strong> Electron apps download quietly and then wait for a relaunch.</li>
+<li><strong>The new version needs a newer macOS.</strong> The updater sees nothing it can install and stays silent.</li>
+<li><strong>The feed moved.</strong> When a developer changes their update server, old versions keep asking the dead address.</li>
+<li><strong>The app changed hands.</strong> A different developer signature means a new download, not an in-place update.</li>
+</ul>
+
+<h2>Checking all of them at once</h2>
+<p>Updater reads these same signals for every app on your Mac: the App Store receipt, the Sparkle feed, the Electron update configuration, the Homebrew record, and GitHub releases where an app is tied to a repository. It then checks each app against its own channel on a schedule, whether or not the app is running. You can see which channel it picked for each app with:</p>
+<pre><code>updater scan</code></pre>
+<p>Current versions of {{len .Site.Apps}} popular apps, and how each one updates, are on the <a href="{{url "/apps/"}}">app pages</a>.</p>

@@ -1,0 +1,30 @@
+[
+ {
+  "q": "Is Updater free?",
+  "a": "Yes. Updater is MIT licensed and its source is on GitHub. There is no account, no subscription and no paid tier."
+ },
+ {
+  "q": "Which Macs does it run on?",
+  "a": "Updater needs macOS 26 Tahoe or later. The download is a universal build, so it runs on both Apple silicon and Intel Macs."
+ },
+ {
+  "q": "Do I need Homebrew?",
+  "a": "No. Homebrew is the easiest way to install Updater and keep it current, and Updater uses it to check Homebrew casks, formulae and (through mas) App Store apps. Without Homebrew you can install the DMG, and Sparkle, GitHub Releases and Electron apps are still checked."
+ },
+ {
+  "q": "How is this different from running brew upgrade?",
+  "a": "Homebrew only knows about apps it installed. Updater also covers App Store apps and apps you downloaded yourself, includes the self-updating casks that brew outdated hides without --greedy, and shows everything in one list before changing anything."
+ },
+ {
+  "q": "Is it safe to let it install updates?",
+  "a": "A directly downloaded update must be notarized by Apple and signed by the same Developer Team as the app it replaces, with the same bundle ID, and published checksums are verified. Homebrew and App Store apps are updated by Homebrew and the App Store themselves. Automatic updates are off until you turn them on, and --dry-run shows the plan without changing anything."
+ },
+ {
+  "q": "Does Updater collect any data?",
+  "a": "No. There is no analytics and no account. Updater talks to the update sources themselves, such as Homebrew, GitHub, the App Store and each app's own update feed, and keeps its history and settings in files on your Mac."
+ },
+ {
+  "q": "I used MacUpdater. Is this a replacement?",
+  "a": "It does the same job, finding and installing updates for apps from many sources, in a different way. MacUpdater relied on a curated database of app versions. Updater reads each app's own update channel instead, so it needs no central database, but it can only update an app that publishes a feed, a Homebrew cask, an App Store listing or a GitHub release."
+ }
+]

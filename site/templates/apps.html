@@ -1,0 +1,21 @@
+{{define "content"}}
+<section class="wrap page">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="{{url "/"}}">Updater</a> / Apps</nav>
+<h1>Latest versions of {{len .Site.Apps}} popular Mac apps</h1>
+<p class="lead">The current version of each app, whether it updates itself, and the oldest macOS it runs on. Read from the Homebrew cask catalog on <time datetime="{{.Site.CheckedISO}}">{{.Site.CheckedHuman}}</time> and ordered by installs over the last 30 days.</p>
+<p>{{.Site.SelfCount}} of these {{len .Site.Apps}} apps ({{.Site.SelfPercent}}%) update themselves. Homebrew 6 and later upgrade them without extra flags when the copy on your disk is behind. <a href="{{url "/guides/brew-upgrade-greedy/"}}">What changed, and what still needs <code>--greedy</code></a>.</p>
+<label class="filter">Find an app <input type="search" id="q" placeholder="Firefox, Slack, Obsidian…" autocomplete="off"></label>
+<div class="scroll">
+<table class="apps">
+<thead><tr><th scope="col">App</th><th scope="col">Latest version</th><th scope="col">Updates itself</th><th scope="col">Requires</th></tr></thead>
+<tbody id="rows">
+{{range .Site.Apps}}<tr><th scope="row"><a href="{{url .Path}}">{{.Name}}</a></th><td>{{.Version}}</td><td>{{if .SelfUpdates}}Yes{{else}}No{{end}}</td><td>{{if .MacOS}}{{.MacOS}}{{else}}—{{end}}</td></tr>
+{{end}}</tbody>
+</table>
+</div>
+<p id="none" hidden>No app matches. Updater still checks apps that are not on this list.</p>
+</section>
+<script>
+(function(){var q=document.getElementById("q"),rows=document.getElementById("rows").rows,none=document.getElementById("none");q.addEventListener("input",function(){var v=q.value.trim().toLowerCase(),n=0;for(var i=0;i<rows.length;i++){var hit=rows[i].cells[0].textContent.toLowerCase().indexOf(v)>=0;rows[i].hidden=!hit;if(hit)n++}none.hidden=n>0})})();
+</script>
+{{end}}

@@ -1,0 +1,103 @@
+{{define "content"}}
+<section class="hero">
+<div class="wrap hero-grid">
+<div>
+<p class="eyebrow">Free and open source · macOS 26 or later</p>
+<h1>Update every app on your Mac from one menu bar panel</h1>
+<p class="lead">Updater checks the apps you already have, wherever they came from: Homebrew, the Mac App Store, Sparkle, GitHub Releases, Electron update feeds. It shows what is out of date and installs verified updates, one app at a time or all at once.</p>
+{{template "cmd" .Site.Install}}
+<p class="hero-links"><a class="button" href="{{.Site.ReleasesURL}}">Download the DMG</a> <a href="{{.Site.RepoURL}}">Source on GitHub</a></p>
+</div>
+<picture class="shot">
+<source srcset="{{url "/assets/panel-dark.png"}}" media="(prefers-color-scheme: dark)">
+<img src="{{url "/assets/panel-light.png"}}" width="340" height="448" alt="The Updater menu bar panel listing four available app updates with an Update All button, and three apps that are up to date" fetchpriority="high">
+</picture>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap band-grid">
+<p class="stat"><span>{{.Site.SelfPercent}}%</span></p>
+<p>of the {{len .Site.Apps}} most-installed Mac apps on Homebrew update themselves, and most of them only check while they are open. The apps you rarely launch are the ones that fall behind. Updater checks every app on a schedule, running or not. <a href="{{url "/guides/how-mac-apps-update/"}}">How Mac apps update</a></p>
+</div>
+</section>
+
+<section class="wrap block">
+<h2>It looks where each app actually updates</h2>
+<p class="sub">Updater keeps every app on the channel it was installed from. An App Store app is checked against the App Store, a Homebrew cask against Homebrew, a direct download against the developer's own feed.</p>
+<div class="grid">
+<div class="card"><h3>Homebrew</h3><p>Casks and formulae, including the self-updating casks that <code>brew outdated</code> hides without <code>--greedy</code>. Homebrew performs the upgrade.</p></div>
+<div class="card"><h3>Mac App Store</h3><p>Reads <code>mas outdated</code> and asks the App Store directly about apps that <code>mas</code> misses.</p></div>
+<div class="card"><h3>Sparkle</h3><p>Reads the appcast feed named in the app itself, the same one the app's built-in updater uses.</p></div>
+<div class="card"><h3>GitHub Releases</h3><p>Finds the macOS build in a project's latest release and checks its published digest.</p></div>
+<div class="card"><h3>Electron apps</h3><p>Understands VS Code-style update services, Squirrel.Mac release indexes and generic Electron feeds.</p></div>
+<div class="card"><h3>Developer tools</h3><p>Global npm and pnpm packages, pipx apps, uv tools and cargo crates show up in the same list.</p></div>
+</div>
+</section>
+
+<section class="wrap block split">
+<div>
+<h2>What happens when you click Update</h2>
+<ul class="checks">
+<li>A direct download must be notarized by Apple and signed by the same Developer Team as the copy you already have, with the same bundle ID.</li>
+<li>Checksums and release digests are verified whenever the source publishes them.</li>
+<li>The new copy is swapped in as a single step. If macOS blocks the replacement, the app you had stays where it was.</li>
+<li>Homebrew-managed apps are upgraded by Homebrew, and App Store apps by the App Store.</li>
+</ul>
+</div>
+<div>
+<h2>Hands-off when you want it</h2>
+<ul class="checks">
+<li><strong>Update Automatically</strong> is off until you turn it on.</li>
+<li>Background updates never quit an app you are using. They wait until you close it.</li>
+<li>Pinned and ignored apps are left alone, and nothing asks for your password in the background.</li>
+<li>A failed background update sends a notification and stays in the list to retry.</li>
+</ul>
+</div>
+</section>
+
+<section class="wrap block">
+<h2>The same engine in your terminal</h2>
+<p class="sub">Installing the app also puts <code>updater</code> on your PATH. Every command takes <code>--json</code>, so scripts and coding agents can use it too.</p>
+<pre class="term"><code>updater check                      <span># what is out of date</span>
+updater update --all --dry-run     <span># show the plan, change nothing</span>
+updater update "1Password"         <span># update one app</span>
+updater pin "Google Chrome"        <span># hold an app at its current version</span>
+updater check --json               <span># machine-readable output</span></code></pre>
+</section>
+
+<section class="wrap block">
+<h2>Latest versions of popular Mac apps</h2>
+<p class="sub">Read from the Homebrew cask catalog on {{.Site.CheckedHuman}}. Each page explains how that app updates and which command works.</p>
+<ul class="chips">
+{{range .Site.Top 18}}<li><a href="{{url .Path}}">{{.Name}} <span>{{.Version}}</span></a></li>
+{{end}}</ul>
+<p><a href="{{url "/apps/"}}">All {{len .Site.Apps}} apps</a></p>
+</section>
+
+<section class="wrap block">
+<h2>Guides</h2>
+<ul class="list">
+{{range .Site.Guides}}<li><a href="{{url .Path}}">{{.Title}}</a><span>{{.Desc}}</span></li>
+{{end}}</ul>
+</section>
+
+<section class="wrap block">
+<h2>Questions</h2>
+{{template "faq" .FAQ}}
+</section>
+
+<section class="wrap block cta">
+<h2>Install Updater</h2>
+<p class="sub">Homebrew installs the menu bar app, the <code>updater</code> command and <code>mas</code> for App Store checks.</p>
+{{template "cmd" .Site.Install}}
+<p>No Homebrew? <a href="{{.Site.ReleasesURL}}">Download the signed and notarized DMG</a>.</p>
+</section>
+
+<section class="wrap block family">
+<h2>More small Mac apps</h2>
+<div class="grid two">
+{{range .Site.Family}}<div class="card"><h3><a href="{{.URL}}">{{.Name}}</a></h3><p>{{.Tagline}}</p>{{template "cmd" .Install}}</div>
+{{end}}</div>
+</section>
+{{end}}

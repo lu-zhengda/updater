@@ -1,0 +1,55 @@
+{
+ "category": "cask_install",
+ "start_date": "2026-11-23",
+ "end_date": "2026-12-23",
+ "items": [
+  {
+   "number": 4,
+   "cask": "visual-studio-code",
+   "count": "141,365",
+   "percent": "2.55"
+  },
+  {
+   "number": 9,
+   "cask": "docker-desktop",
+   "count": "80,611",
+   "percent": "1.46"
+  },
+  {
+   "number": 12,
+   "cask": "firefox",
+   "count": "68,580",
+   "percent": "1.24"
+  },
+  {
+   "number": 15,
+   "cask": "blender",
+   "count": "48,496",
+   "percent": "0.88"
+  },
+  {
+   "number": 44,
+   "cask": "telegram",
+   "count": "22,505",
+   "percent": "0.41"
+  },
+  {
+   "number": 105,
+   "cask": "zoom",
+   "count": "8,512",
+   "percent": "0.15"
+  },
+  {
+   "number": 572,
+   "cask": "font-fira-code",
+   "count": "845",
+   "percent": "0.02"
+  },
+  {
+   "number": 580,
+   "cask": "google-chrome@beta",
+   "count": "830",
+   "percent": "0.01"
+  }
+ ]
+}

@@ -11,6 +11,9 @@ cmd/updater/panelib/
 dist/
 completions/
 
+# Static site build output
+/site/dist/
+
 # Worktrees
 .worktrees/
 

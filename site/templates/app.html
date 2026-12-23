@@ -1,0 +1,54 @@
+{{define "content"}}
+<article class="wrap narrow page">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="{{url "/"}}">Updater</a> / <a href="{{url "/apps/"}}">Apps</a> / {{.App.Name}}</nav>
+<h1>How to update {{.App.Name}} on Mac</h1>
+<p class="lead"><strong>{{.App.Name}} {{.App.Version}}</strong> is the latest version, checked on {{.Site.CheckedHuman}}. {{.App.Desc}}.</p>
+{{if .App.Deprecated}}<p class="note">Homebrew has deprecated its {{.App.Name}} cask, which usually means the app is no longer maintained or no longer passes macOS security checks. Check <a href="{{.App.Homepage}}" rel="nofollow noopener">the developer's site</a> before relying on it.</p>{{end}}
+
+<dl class="facts">
+<div><dt>Latest version</dt><dd>{{.App.Version}}</dd></div>
+<div><dt>Checked</dt><dd><time datetime="{{.Site.CheckedISO}}">{{.Site.CheckedHuman}}</time></dd></div>
+{{if .App.MacOS}}<div><dt>Requires</dt><dd>{{.App.MacOS}} or later</dd></div>
+{{end}}<div><dt>Updates itself</dt><dd>{{if .App.SelfUpdates}}Yes, while it is open{{else}}Not according to Homebrew{{end}}</dd></div>
+<div><dt>Homebrew cask</dt><dd><a href="https://formulae.brew.sh/cask/{{.App.Token}}" rel="noopener"><code>{{.App.Token}}</code></a></dd></div>
+{{if .App.BundleID}}<div><dt>Bundle ID</dt><dd><code>{{.App.BundleID}}</code></dd></div>
+{{end}}{{if .App.Homepage}}<div><dt>Official site</dt><dd><a href="{{.App.Homepage}}" rel="nofollow noopener">{{.App.Homepage}}</a></dd></div>
+{{end}}{{if .App.Installs}}<div><dt>Popularity</dt><dd>No. {{.App.Rank}} among Mac apps on Homebrew, {{num .App.Installs}} installs in 30 days</dd></div>
+{{end}}</dl>
+
+<h2>Check which version you have</h2>
+<p>Open {{.App.Short}} and choose <strong>{{.App.Short}} › About {{.App.Short}}</strong>, or ask in Terminal without opening the app:</p>
+{{template "cmd" .App.VersionCommand}}
+<p>Compare the result with {{.App.Version}}. If yours is lower, an update is waiting.</p>
+
+<h2>Three ways to update {{.App.Name}}</h2>
+
+<h3>1. From inside the app</h3>
+{{if .App.SelfUpdates}}<p>{{.App.Name}} has its own updater. It normally checks when the app starts; many apps also have a <strong>Check for Updates</strong> item in the {{.App.Short}} menu. The limit is that it only runs while {{.App.Short}} is open, so a copy you rarely launch falls behind.</p>
+{{else}}<p>Homebrew does not list {{.App.Name}} as self-updating. If the {{.App.Short}} menu has no <strong>Check for Updates</strong> item, download the new version from <a href="{{.App.Homepage}}" rel="nofollow noopener">the developer's site</a>, or use one of the two methods below.</p>
+{{end}}
+<h3>2. With Homebrew</h3>
+<p>If you installed {{.App.Name}} with Homebrew, run:</p>
+{{template "cmd" .App.BrewUpgrade}}
+{{if .App.NeedsGreedy}}<p>The <code>--greedy</code> flag matters here. Homebrew marks {{.App.Name}} as self-updating and cannot read its installed version from disk, so <code>brew upgrade</code> on its own skips it and <code>brew outdated</code> does not show it. <a href="{{url "/guides/brew-upgrade-greedy/"}}">When Homebrew skips an app</a>.</p>
+{{else if .App.SelfUpdates}}<p>{{.App.Name}} is marked as self-updating. Homebrew 6 and later compare the version of the copy on your disk with the catalog and upgrade it when it is behind, so no extra flag is needed. On Homebrew 5 or older, add <code>--greedy</code>. <a href="{{url "/guides/brew-upgrade-greedy/"}}">What changed in Homebrew 6</a>.</p>
+{{else}}<p>{{.App.Name}} is not marked as self-updating, so it appears in a plain <code>brew outdated</code> and is included in <code>brew upgrade</code>.</p>
+{{end}}<p>Not sure Homebrew manages your copy? <code>brew list --cask {{.App.Token}}</code> prints its files if it does and an error if it does not. A copy you dragged into Applications yourself is invisible to Homebrew.</p>
+
+<h3>3. With Updater</h3>
+<p>Updater works out how your copy of {{.App.Name}} was installed (Homebrew, the App Store, or a direct download) and uses the matching update source. Update it from the menu bar panel, or with one command:</p>
+{{template "cmd" .App.UpdaterCommand}}
+<p>Before replacing a directly downloaded app, Updater checks that the new build is notarized by Apple and signed by the same developer as the copy you have.{{if .App.BundleID}} To be exact about which app you mean, use <code>updater update --bundle-id {{.App.BundleID}}</code>.{{end}}</p>
+<p>Install Updater with Homebrew:</p>
+{{template "cmd" .Site.Install}}
+
+<h2>Questions about updating {{.App.Name}}</h2>
+{{template "faq" .FAQ}}
+
+<h2>Other popular Mac apps</h2>
+<ul class="chips">
+{{range .App.Related}}<li><a href="{{url .Path}}">{{.Name}} <span>{{.Version}}</span></a></li>
+{{end}}</ul>
+<p><a href="{{url "/apps/"}}">All {{len .Site.Apps}} apps</a></p>
+</article>
+{{end}}

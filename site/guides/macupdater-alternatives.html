@@ -1,0 +1,55 @@
+title: MacUpdater alternatives: what to use now that it has shut down
+description: MacUpdater ended development on January 1, 2026. Here are the kinds of tools that replace it, what each one can and cannot do, and the questions to ask before picking one.
+updated: 2026-12-22
+---
+<p class="lead">MacUpdater was the app many people used to keep everything else current. Its developer, CoreCode, ended development and support on January 1, 2026, and released the final version, 3.5, for free. Nothing has replaced it one for one, so the right choice depends on how you install your apps.</p>
+
+<h2>What made MacUpdater hard to replace</h2>
+<p>MacUpdater kept its own database of app versions, maintained by people. It could tell you about an update even for an app with no update mechanism of its own. CoreCode said the product could not pay for itself without a subscription. Every alternative today works from public signals instead: an app's own update feed, a Homebrew cask, the App Store, a GitHub release.</p>
+<p>TidBITS reviewed the options when the shutdown happened and concluded that none fully replaces MacUpdater. <a href="https://tidbits.com/2026/01/09/macupdater-shuts-down-leaving-users-searching-for-alternatives/" rel="noopener">Their write-up</a> is worth reading alongside this one.</p>
+
+<h2>The options, by type</h2>
+
+<h3>Dedicated update checkers</h3>
+<p><strong>Latest</strong> is free and open source. It lists updates for App Store apps and apps that use the Sparkle framework, and newer versions also check Homebrew casks. It is a good fit if most of your apps are mainstream and you are happy to click through each update.</p>
+<p><strong>Updatest</strong> is the one TidBITS judged closest to MacUpdater for most people, particularly if you already use Homebrew.</p>
+<p><strong>Updater</strong>, the app this site is about, is free and open source. It reads each app's own channel (Homebrew, App Store, Sparkle, GitHub Releases, Electron feeds), installs the update rather than only reporting it, and verifies Apple notarization and the developer's signature before replacing anything. It has a menu bar panel and a command-line tool.</p>
+
+<h3>Commercial tools</h3>
+<p><strong>CleanMyMac</strong> includes an app updater as one module of a paid cleanup suite. It makes sense if you already pay for the suite; buying it only for updates is a lot of software for the job.</p>
+<p><strong>MacUpdate Desktop</strong> is the desktop client for the MacUpdate catalog, one of the few remaining services that tracks app versions in its own database.</p>
+
+<h3>Homebrew by itself</h3>
+<p>If you install nearly everything with <code>brew install --cask</code>, Homebrew already is your updater: <code>brew upgrade --greedy</code> covers it. The limit is strict, though. Homebrew updates only what Homebrew installed. <a href="{{url "/guides/brew-upgrade-greedy/"}}">How brew upgrade treats self-updating apps</a>.</p>
+
+<h2>Questions to ask before choosing</h2>
+<div class="scroll">
+<table>
+<thead><tr><th scope="col">Question</th><th scope="col">Why it matters</th></tr></thead>
+<tbody>
+<tr><th scope="row">Does it install updates or only list them?</th><td>A list still leaves you clicking through twenty apps.</td></tr>
+<tr><th scope="row">Does it cover apps you downloaded yourself?</th><td>Homebrew-only tools miss anything dragged into Applications.</td></tr>
+<tr><th scope="row">Does it check what it downloads?</th><td>An updater replaces programs on your Mac. It should verify notarization and that the developer has not changed.</td></tr>
+<tr><th scope="row">Can it run unattended?</th><td>And if so, does it avoid quitting an app you are using?</td></tr>
+<tr><th scope="row">What does it cost, and who maintains it?</th><td>MacUpdater ended because a one-time price could not sustain it.</td></tr>
+<tr><th scope="row">Which macOS does it need?</th><td>Some tools need a recent system. Updater needs macOS 26 or later.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Where Updater is weaker than MacUpdater was</h2>
+<ul>
+<li><strong>No curated database.</strong> An app with no feed, no cask, no App Store listing and no GitHub release cannot be checked.</li>
+<li><strong>macOS 26 or later only.</strong> If you are on an older system, look at Latest.</li>
+<li><strong>It is a young project.</strong> Coverage grows through reported cases; odd apps sometimes need a manual source mapping in the config file.</li>
+</ul>
+
+<h2>Where it is stronger</h2>
+<ul>
+<li><strong>It installs, with checks.</strong> Downloads must be notarized and signed by the same Developer Team as the app being replaced.</li>
+<li><strong>It can run hands-off.</strong> Optional automatic updates wait until you quit an app before replacing it.</li>
+<li><strong>It is free and open.</strong> MIT licensed, no account, and it keeps no central record of the apps on your Mac.</li>
+<li><strong>It works from Terminal too.</strong> The same engine is a command-line tool with JSON output.</li>
+</ul>
+
+<p class="fine">Descriptions of other products reflect public information as of December 2026 and may have changed. Check each product's own site before deciding.</p>
