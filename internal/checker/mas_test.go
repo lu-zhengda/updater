@@ -825,3 +825,39 @@ func TestMASChecker_CanceledLookupIsNotAnAnswer(t *testing.T) {
 		t.Fatalf("a canceled lookup read as current: %+v, %v", res, err)
 	}
 }
+
+func TestMASChecker_FailedOutdatedIsNotAnAnswer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"results":[{"trackId":100000001,"version":"1.0"}]}`))
+	}))
+	defer srv.Close()
+	const partial = "100000009 Listed (1.0 -> 2.0)\n"
+	for _, tc := range []struct {
+		name, id, output string
+		err              error
+		failed, update   bool
+	}{
+		{"Unlisted", "", "", errors.New("exit status 1"), true, false},
+		{"Unlisted", "", partial, &exec.ExitError{}, true, false},
+		{"Unlisted", "", partial, nil, false, false},
+		{"Listed", "", partial, &exec.ExitError{}, false, true},
+		{"In the store", "100000001", "", errors.New("exit status 1"), false, false},
+		{"Not in the store", "100000002", "", errors.New("exit status 1"), true, false},
+		{"Not in the store", "100000002", "", nil, false, false},
+		{"Not in the store", "100000002", "", exec.ErrNotFound, false, false},
+		{"Unlisted", "", "", exec.ErrNotFound, true, false},
+	} {
+		for _, batched := range []bool{true, false} {
+			c := NewMASChecker(&MultiMockCmdRunner{Responses: map[string]MockResponse{"mas outdated": {Output: []byte(tc.output), Err: tc.err}}}).
+				WithHTTPClient(srv.Client()).WithLookupURL(srv.URL)
+			a := &app.App{Name: tc.name, Version: "1.0", Source: app.SourceMAS, MASID: tc.id}
+			if batched {
+				c.PrepareApps([]*app.App{a})
+			}
+			res, err := c.Check(t.Context(), a)
+			if err != nil || res.Error != nil || res.Failed() != tc.failed || res.HasUpdate != tc.update {
+				t.Errorf("%+v batched=%t: failed=%t update=%t (%v)", tc, batched, res.Failed(), res.HasUpdate, err)
+			}
+		}
+	}
+}

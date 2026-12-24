@@ -69,16 +69,23 @@ func (m *menubarApp) retryExited(ctx context.Context) {
 	defer cancel()
 	fresh, next := retryDeferred(ctx, target, wait)
 	m.mu.Lock()
-	if m.deferred[target] != wait {
+	held := m.deferred[target] == wait
+	if held {
+		delete(m.deferred, target)
+		if next != nil && next.pid > 0 {
+			queued := target
+			if fresh != nil {
+				queued = fresh
+			}
+			m.deferred[queued] = next
+		}
+	}
+	if fresh == nil {
 		m.mu.Unlock()
 		return
 	}
-	delete(m.deferred, target)
-	if next != nil && next.pid > 0 {
-		m.deferred[target] = next
-	}
-	if fresh != nil && fresh.Failed() {
-		if ctx.Err() != nil {
+	if fresh.Failed() {
+		if !held || ctx.Err() != nil {
 			m.mu.Unlock()
 			return
 		}
@@ -94,13 +101,7 @@ func (m *menubarApp) retryExited(ctx context.Context) {
 		}
 		return
 	}
-	if fresh != nil {
-		delete(m.unchecked, keyOf(target.App))
-	}
-	if fresh == nil || fresh.HasUpdate {
-		m.mu.Unlock()
-		return
-	}
+	delete(m.unchecked, keyOf(target.App))
 	updated := false
 	for i, row := range m.results {
 		if row == target || sameDeferredApp(row.App, target.App) {

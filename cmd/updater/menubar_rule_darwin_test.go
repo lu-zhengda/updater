@@ -280,6 +280,37 @@ func TestMenubarQuietVendorFailureIsNotAnAnswer(t *testing.T) {
 	}
 }
 
+func TestMenubarFailedMASCommandKeepsTheKnownUpdate(t *testing.T) {
+	m, _, apps := newScheduleHarness(t)
+	*apps = nil
+	discover := menubarDiscover
+	menubarDiscover = func(ctx context.Context, cfg *config.Config, runner checker.CmdRunner, warn func(string, error)) ([]*app.App, error) {
+		*apps = []*app.App{{Name: "Store App", BundleID: "org.example.store", Version: "1.0", Source: app.SourceMAS, Path: "/Applications/Store App.app"}}
+		return discover(ctx, cfg, runner, warn)
+	}
+	response := checker.MockResponse{Output: []byte("100000001 Store App (1.0 -> 2.0)\n")}
+	menubarBuildCheckers = func(checker.CmdRunner, string) []checker.Checker {
+		return []checker.Checker{checker.NewMASChecker(&checker.MultiMockCmdRunner{Responses: map[string]checker.MockResponse{
+			"mas outdated": response,
+			"mdls -raw -name kMDItemAppStoreAdamID /Applications/Store App.app": {Output: []byte("(null)")},
+		}})}
+	}
+	m.refresh()
+	if got := pendingRows(menubarSnapshot(m)); got != "org.example.store=2.0" {
+		t.Fatalf("seed: %q", got)
+	}
+	response = checker.MockResponse{Err: errors.New("exit status 1")}
+	m.refresh()
+	if snap := menubarSnapshot(m); pendingRows(snap) != "org.example.store=2.0" || snap.UncheckedApps != 1 {
+		t.Fatalf("a failed command read as current: %+v", snap)
+	}
+	response = checker.MockResponse{}
+	m.refresh()
+	if snap := menubarSnapshot(m); snap.Phase != "upToDate" {
+		t.Fatalf("recovery: %+v", snap)
+	}
+}
+
 type noCaskChecker struct{ perAppChecker }
 
 func (*noCaskChecker) Check(context.Context, *app.App) (*checker.UpdateResult, error) {

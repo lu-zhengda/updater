@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -10,9 +11,11 @@ import (
 	"time"
 
 	"github.com/lu-zhengda/updater/internal/app"
+	"github.com/lu-zhengda/updater/internal/backup"
 	"github.com/lu-zhengda/updater/internal/checker"
 	"github.com/lu-zhengda/updater/internal/config"
 	"github.com/lu-zhengda/updater/internal/history"
+	"github.com/lu-zhengda/updater/internal/installer"
 )
 
 func TestDeferredQuitRecheckError(t *testing.T) {
@@ -189,6 +192,55 @@ func TestDeferredBrewFallbackRecheck(t *testing.T) {
 			}
 			if len(rows) != 1 || rows[0].Outcome != "pending" || rows[0].RecheckFailed != want {
 				t.Fatalf("want warning=%t, rows=%+v notices=%+v calls=%q", want, rows, n.notices, run.calls)
+			}
+		})
+	}
+}
+
+func TestDeferredQuitRecheckShowsWhatItFound(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		install func(h *refreshDeferredHarness) error
+		pending string
+		queued  bool
+	}{
+		{"install fails", func(*refreshDeferredHarness) error { return errors.New("installer failed") }, "com.example.running=3.0.0", false},
+		{"app opens again", func(*refreshDeferredHarness) error { return &deferredUpdate{pid: 1 << 30, cfg: &config.Config{}} }, "com.example.running=3.0.0", true},
+		{"automatic updates turned off", func(h *refreshDeferredHarness) error {
+			h.m.mutate(func(cfg *config.Config) { cfg.YOLOMode = false })
+			return errors.New("installer failed")
+		}, "com.example.running=3.0.0", false},
+		{"install succeeds", func(*refreshDeferredHarness) error { return nil }, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRefreshDeferredHarness(t, nil)
+			h.stopWatch(t, 2*time.Second)
+			panel, old := &recordingPanel{}, panelUI
+			panelUI = panel
+			t.Cleanup(func() { panelUI = old })
+			h.cat.set("", errors.New("offline"))
+			h.m.refresh()
+			if snap := menubarSnapshot(h.m); pendingRows(snap) != "com.example.running=2.0.0" || snap.UncheckedApps != 1 {
+				t.Fatalf("seed: %+v", snap)
+			}
+			h.cat.set("3.0.0", nil)
+			useExecuteUpdateFn(t, func(context.Context, *checker.UpdateResult, checker.CmdRunner, *backup.Manager, *installer.Installer) (error, bool) {
+				return tc.install(h), false
+			})
+			h.stopRunning()
+			h.m.retryExited(t.Context())
+
+			for name, snap := range map[string]panelSnapshot{"state": menubarSnapshot(h.m), "published": panel.last()} {
+				if pendingRows(snap) != tc.pending || snap.CheckFailed || snap.UncheckedApps != 0 {
+					t.Errorf("%s: pending=%q %+v, want %q and no failure", name, pendingRows(snap), snap, tc.pending)
+				}
+			}
+			if (len(h.m.deferred) == 1) != tc.queued || tc.queued && h.m.deferred[h.m.results[0]] == nil {
+				t.Errorf("queue = %v, want the shown update queued=%t", h.m.deferred, tc.queued)
+			}
+			cached, err := os.ReadFile(checkCachePath())
+			if err != nil || !strings.Contains(string(cached), "3.0.0") {
+				t.Errorf("saved check = %s, %v", cached, err)
 			}
 		})
 	}

@@ -3,8 +3,10 @@ package checker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"regexp"
 	"sort"
 	"strconv"
@@ -62,6 +64,7 @@ type MASChecker struct {
 	batchSet            map[*app.App]struct{}
 	outdatedOnce        sync.Once
 	outdatedItems       []masOutdatedItem
+	outdatedErr         error
 	outdatedByApp       map[*app.App]masOutdatedItem
 	lookupOnce          sync.Once
 	batchLookupResults  map[string]itunesAppInfo
@@ -150,6 +153,7 @@ func (m *MASChecker) PrepareApps(apps []*app.App) {
 	m.batchSet = batchSet
 	m.outdatedOnce = sync.Once{}
 	m.outdatedItems = nil
+	m.outdatedErr = nil
 	m.outdatedByApp = nil
 	m.lookupOnce = sync.Once{}
 	m.batchLookupResults = nil
@@ -221,10 +225,11 @@ func (m *MASChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, erro
 	}
 
 	masID := parseMASID(a.MASID)
-	unverified := false
+	unverified := m.outdatedErr != nil
 	if masID != "" {
 		info, answered := m.lookupApp(ctx, masID, inBatch)
-		unverified = !answered
+		unlisted := info.Version == "" && !errors.Is(m.outdatedErr, exec.ErrNotFound)
+		unverified = !answered || unverified && unlisted
 		if info.Version != "" && version.IsNewer(a.Version, info.Version) {
 			if m.isOSCompatible(ctx, info.MinimumOSVersion) {
 				return &UpdateResult{
@@ -253,7 +258,8 @@ func (m *MASChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, erro
 func (m *MASChecker) initOutdated(ctx context.Context) {
 	m.outdatedOnce.Do(func() {
 		// platform: mas 7 exits with its error count while still writing valid outdated lines to stdout.
-		output, _ := m.runner.Run(ctx, "mas", "outdated")
+		output, err := m.runner.Run(ctx, "mas", "outdated")
+		m.outdatedErr = err
 		if len(output) > 0 {
 			if items, err := parseMASOutdated(output); err == nil {
 				m.outdatedItems = items
