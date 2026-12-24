@@ -3,8 +3,10 @@ package checker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"regexp"
 	"sort"
 	"strconv"
@@ -62,6 +64,7 @@ type MASChecker struct {
 	batchSet            map[*app.App]struct{}
 	outdatedOnce        sync.Once
 	outdatedItems       []masOutdatedItem
+	outdatedErr         error
 	outdatedByApp       map[*app.App]masOutdatedItem
 	lookupOnce          sync.Once
 	batchLookupResults  map[string]itunesAppInfo
@@ -150,6 +153,7 @@ func (m *MASChecker) PrepareApps(apps []*app.App) {
 	m.batchSet = batchSet
 	m.outdatedOnce = sync.Once{}
 	m.outdatedItems = nil
+	m.outdatedErr = nil
 	m.outdatedByApp = nil
 	m.lookupOnce = sync.Once{}
 	m.batchLookupResults = nil
@@ -221,8 +225,12 @@ func (m *MASChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, erro
 	}
 
 	masID := parseMASID(a.MASID)
+	unverified := m.outdatedErr != nil
 	if masID != "" {
-		if info, found := m.lookupApp(ctx, masID, inBatch); found && info.Version != "" && version.IsNewer(a.Version, info.Version) {
+		info, answered := m.lookupApp(ctx, masID, inBatch)
+		unlisted := info.Version == "" && !errors.Is(m.outdatedErr, exec.ErrNotFound)
+		unverified = !answered || unverified && unlisted
+		if info.Version != "" && version.IsNewer(a.Version, info.Version) {
 			if m.isOSCompatible(ctx, info.MinimumOSVersion) {
 				return &UpdateResult{
 					App:            a,
@@ -243,13 +251,15 @@ func (m *MASChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, erro
 		CurrentVersion: a.Version,
 		LatestVersion:  a.Version,
 		HasUpdate:      false,
+		Unverified:     unverified,
 	}, nil
 }
 
 func (m *MASChecker) initOutdated(ctx context.Context) {
 	m.outdatedOnce.Do(func() {
 		// platform: mas 7 exits with its error count while still writing valid outdated lines to stdout.
-		output, _ := m.runner.Run(ctx, "mas", "outdated")
+		output, err := m.runner.Run(ctx, "mas", "outdated")
+		m.outdatedErr = err
 		if len(output) > 0 {
 			if items, err := parseMASOutdated(output); err == nil {
 				m.outdatedItems = items
@@ -355,8 +365,11 @@ func (m *MASChecker) fetchITunesLookup(ctx context.Context, ids []string) map[st
 			end = len(ids)
 		}
 		chunk := m.fetchITunesLookupChunk(ctx, ids[start:end], country)
-		for k, v := range chunk {
-			results[k] = v
+		if chunk == nil {
+			continue
+		}
+		for _, id := range ids[start:end] {
+			results[id] = chunk[id]
 		}
 	}
 	return results

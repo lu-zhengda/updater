@@ -2,6 +2,8 @@ package app
 
 import (
 	"encoding/binary"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -1014,5 +1016,36 @@ func TestDiscoverIntelExecutable(t *testing.T) {
 	apps, err := Discover(dir)
 	if err != nil || len(apps) != 1 || !apps[0].IntelOnly {
 		t.Fatalf("Intel app not detected: %+v, %v", apps, err)
+	}
+}
+
+func TestInstalledReadsTheAppAgain(t *testing.T) {
+	dir := t.TempDir()
+	path := createFakeApp(t, dir, "Sample", plistData{BundleID: "org.example.sample", BundleName: "Sample", ShortVersionString: "1.0", BundleVersion: "1"}, false, false)
+	found, err := Discover(dir)
+	if err != nil || len(found) != 1 {
+		t.Fatalf("Discover() = %v, %v", found, err)
+	}
+	item := found[0]
+	item.CaskName = "sample"
+	createFakeApp(t, dir, "Sample", plistData{BundleID: "org.example.sample", BundleName: "Sample", ShortVersionString: "2.0", BundleVersion: "2"}, false, false)
+	if now, err := item.Installed(); err != nil || now.Version != "2.0" || now.Build != "2" || now.CaskName != "sample" || item.Version != "1.0" {
+		t.Fatalf("upgraded: %+v, %v", now, err)
+	}
+	createFakeApp(t, dir, "Sample", plistData{BundleID: "org.example.other", BundleName: "Other", ShortVersionString: "2.0"}, false, false)
+	if _, err := item.Installed(); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("another app at the path: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "Contents", "Info.plist"), []byte("not a plist"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := item.Installed(); err == nil || errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("an unreadable app read as removed: %v", err)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := item.Installed(); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("removed: %v", err)
 	}
 }

@@ -38,6 +38,13 @@ struct PanelView: View {
             if store.snapshot.phase == .upToDate {
                 allClear
             }
+            if store.snapshot.checkFailed {
+                TimelineView(.everyMinute) { context in
+                    if let notice = store.snapshot.checkNotice(now: context.date) {
+                        checkNotice(notice)
+                    }
+                }
+            }
             if !store.snapshot.updateRows.isEmpty {
                 FlatCard(anchorID: "card-updates") {
                     ForEach(store.snapshot.updateRows) { row in
@@ -82,6 +89,19 @@ struct PanelView: View {
                     .monospacedDigit()
                     .lineLimit(1)
                     .fixedSize()
+            } else if store.snapshot.lastChecked != nil {
+                TimelineView(.everyMinute) { context in
+                    if let age = store.snapshot.checkedAge(now: context.date) {
+                        Text(age)
+                            .font(.system(size: 12))
+                            .foregroundStyle(secondaryInk(scheme))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .fixedSize()
+                            .accessibilityLabel("Last checked \(age)")
+                            .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["header-checked": $0] }
+                    }
+                }
             }
             Spacer(minLength: 8)
             HStack(spacing: 2) {
@@ -137,6 +157,23 @@ struct PanelView: View {
             .foregroundStyle(.white, Solid.green(scheme))
             .frame(maxWidth: .infinity, minHeight: 76)
             .accessibilityLabel("Up to date")
+    }
+
+    private func checkNotice(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(primaryInk(scheme))
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.system(size: 12))
+                .foregroundStyle(primaryInk(scheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 6)
+        .accessibilityElement(children: .combine)
+        .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["check-notice": $0] }
     }
 
     private func updateRow(_ row: PanelRow) -> some View {

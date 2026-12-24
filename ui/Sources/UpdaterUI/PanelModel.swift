@@ -5,6 +5,7 @@ enum PanelPhase: String, Codable, Equatable {
     case updates
     case updating
     case upToDate
+    case checkFailed
 }
 
 enum RowOutcome: String, Codable, Equatable {
@@ -87,6 +88,9 @@ struct PanelSnapshot: Equatable, Codable {
     var checkHours: Int
     var openAtLogin: Bool
     var rows: [PanelRow]
+    var checkFailed = false
+    var uncheckedApps = 0
+    var lastChecked: Date?
 
     init(
         phase: PanelPhase = .upToDate,
@@ -118,6 +122,10 @@ struct PanelSnapshot: Equatable, Codable {
         checkHours = try c.decodeIfPresent(Int.self, forKey: .checkHours) ?? 24
         openAtLogin = try c.decodeIfPresent(Bool.self, forKey: .openAtLogin) ?? false
         rows = try c.decodeIfPresent([PanelRow].self, forKey: .rows) ?? []
+        checkFailed = try c.decodeIfPresent(Bool.self, forKey: .checkFailed) ?? false
+        uncheckedApps = try c.decodeIfPresent(Int.self, forKey: .uncheckedApps) ?? 0
+        lastChecked = try c.decodeIfPresent(Double.self, forKey: .lastChecked)
+            .map(Date.init(timeIntervalSince1970:))
     }
 
     var updateRows: [PanelRow] {
@@ -159,7 +167,34 @@ struct PanelSnapshot: Equatable, Codable {
             return "Updating \(min(done + 1, total)) of \(total)"
         case .upToDate:
             return "Up to Date"
+        case .checkFailed:
+            guard uncheckedApps > 0 else { return "Couldn\u{2019}t Check" }
+            return uncheckedApps == 1 ? "Couldn\u{2019}t Check 1 App" : "Couldn\u{2019}t Check \(uncheckedApps) Apps"
         }
+    }
+
+    func checkNotice(now: Date) -> String? {
+        guard checkFailed, !isBusy else { return nil }
+        var parts: [String] = []
+        if phase != .checkFailed {
+            let count = uncheckedApps == 0 ? "some apps" : uncheckedApps == 1 ? "1 app" : "\(uncheckedApps) apps"
+            parts.append("Couldn\u{2019}t check \(count).")
+        }
+        if let age = age(now: now) { parts.append("Last checked \(age).") }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    func checkedAge(now: Date) -> String? {
+        checkFailed || isBusy ? nil : age(now: now)
+    }
+
+    private func age(now: Date) -> String? {
+        guard let lastChecked else { return nil }
+        if now.timeIntervalSince(lastChecked) < 60 { return "just now" }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: lastChecked, relativeTo: now).replacingOccurrences(of: ".", with: "")
     }
 
     var liveValue: String? {
@@ -170,7 +205,7 @@ struct PanelSnapshot: Equatable, Codable {
         case .updating:
             guard let minutesLeft else { return nil }
             return minutesLeft == 1 ? "1 min left" : "\(minutesLeft) min left"
-        case .updates, .upToDate:
+        case .updates, .upToDate, .checkFailed:
             return nil
         }
     }
@@ -186,19 +221,19 @@ struct PanelSnapshot: Equatable, Codable {
             let done = batch.filter { $0.outcome == .done }.count
             let active = batch.first { $0.outcome == .active }?.progress ?? 0
             return min(1, (Double(done) + active) / Double(batch.count))
-        case .updates, .upToDate:
+        case .updates, .upToDate, .checkFailed:
             return nil
         }
     }
 
-    var sectionTitle: String { phase == .upToDate ? "APPS" : "UP TO DATE" }
+    var sectionTitle: String { phase == .upToDate || checkFailed ? "APPS" : "UP TO DATE" }
 
     var showsUpdateAll: Bool { phase == .updates && badgeCount > 0 }
 
     var isBusy: Bool {
         switch phase {
         case .checking, .updating: true
-        case .updates, .upToDate: false
+        case .updates, .upToDate, .checkFailed: false
         }
     }
 

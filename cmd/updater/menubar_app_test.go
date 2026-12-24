@@ -31,16 +31,16 @@ func (c *menubarPackageChecker) Check(_ context.Context, a *app.App) (*checker.U
 
 func TestMenubarRunCheckIncludesPnpmAndPipx(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	originalDiscoverAll := discoverAll
+	originalDiscoverAll := menubarDiscover
 	originalNewRunner := newRunner
 	originalBuildCheckers := menubarBuildCheckers
 	t.Cleanup(func() {
-		discoverAll = originalDiscoverAll
+		menubarDiscover = originalDiscoverAll
 		newRunner = originalNewRunner
 		menubarBuildCheckers = originalBuildCheckers
 	})
 
-	discoverAll = func(_ context.Context, _ *config.Config, _ checker.CmdRunner) ([]*app.App, error) {
+	menubarDiscover = func(_ context.Context, _ *config.Config, _ checker.CmdRunner, _ func(string, error)) ([]*app.App, error) {
 		return []*app.App{
 			{Name: "typescript", BundleID: "pnpm.global.typescript", Version: "1.0.0", Source: app.SourcePnpm, PnpmPackage: "typescript"},
 			{Name: "black", BundleID: "pipx.venv.black", Version: "1.0.0", Source: app.SourcePipx, PipxEnvironment: "black", PipxPackage: "black"},

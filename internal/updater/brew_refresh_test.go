@@ -162,7 +162,7 @@ func TestNewCaskInStaleTap(t *testing.T) {
 	t.Setenv("HOMEBREW_NO_AUTO_UPDATE", "")
 	r := &newCaskRunner{}
 	a := &app.App{Name: "NewTool", BundleID: "com.example.newtool", Source: app.SourceUnknown, Version: "1.0.0"}
-	apps, err := enrichApps(t.Context(), []*app.App{a}, &config.Config{}, r, true)
+	apps, err := enrichApps(t.Context(), []*app.App{a}, &config.Config{}, r, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestMissingCaskRemainsAbsent(t *testing.T) {
 	t.Setenv("HOMEBREW_NO_AUTO_UPDATE", "")
 	r := &newCaskRunner{}
 	a := &app.App{Name: "NoCask", Source: app.SourceUnknown, Version: "1.0.0"}
-	apps, err := enrichApps(t.Context(), []*app.App{a}, &config.Config{}, r, true)
+	apps, err := enrichApps(t.Context(), []*app.App{a}, &config.Config{}, r, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

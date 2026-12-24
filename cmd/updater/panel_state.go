@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"time"
 
 	"github.com/lu-zhengda/updater/internal/app"
 	"github.com/lu-zhengda/updater/internal/checker"
@@ -60,6 +62,9 @@ type panelSnapshot struct {
 	CheckHours          int        `json:"checkHours"`
 	OpenAtLogin         bool       `json:"openAtLogin"`
 	Rows                []panelRow `json:"rows"`
+	CheckFailed         bool       `json:"checkFailed,omitempty"`
+	UncheckedApps       int        `json:"uncheckedApps,omitempty"`
+	LastChecked         int64      `json:"lastChecked,omitempty"`
 }
 
 type panelRow struct {
@@ -91,6 +96,9 @@ type panelBuild struct {
 	openAtLogin bool
 	visuals     map[string]panelVisual
 	minutesLeft *int
+	unchecked   map[itemKey]bool
+	failed      map[string]bool
+	lastChecked time.Time
 }
 
 func panelRowID(item *app.App) string {
@@ -104,13 +112,8 @@ func panelRowID(item *app.App) string {
 }
 
 func buildPanelSnapshot(in panelBuild) panelSnapshot {
-	byID := map[string]*checker.UpdateResult{}
-	for _, result := range in.results {
-		if result == nil || result.App == nil {
-			continue
-		}
-		byID[panelRowID(result.App)] = result
-	}
+	byItem := resultsByItem(in.results)
+	unchecked, uncounted := 0, maps.Clone(in.failed)
 	rows := make([]panelRow, 0, len(in.discovered))
 	total := 0
 	for _, item := range in.discovered {
@@ -124,6 +127,10 @@ func buildPanelSnapshot(in panelBuild) panelSnapshot {
 		ignored := in.cfg != nil && in.cfg.IsIgnored(id)
 		if !ignored {
 			total++
+			if in.unchecked[keyOf(item)] {
+				unchecked++
+				delete(uncounted, inventorySource(item))
+			}
 		}
 		var visual *panelVisual
 		if in.visuals != nil {
@@ -131,11 +138,15 @@ func buildPanelSnapshot(in panelBuild) panelSnapshot {
 				visual = &found
 			}
 		}
-		rows = append(rows, classifyPanelRow(item, byID[id], in.cfg, visual))
+		rows = append(rows, classifyPanelRow(item, byItem[keyOf(item)], in.cfg, visual))
+	}
+	checkFailed := unchecked > 0 || len(uncounted) > 0
+	if len(uncounted) > 0 {
+		unchecked = 0
 	}
 	phase := in.phase
 	if phase == "" {
-		phase = derivePanelPhase(rows)
+		phase = derivePanelPhase(rows, checkFailed)
 	}
 	hours := 24
 	auto := false
@@ -143,7 +154,7 @@ func buildPanelSnapshot(in panelBuild) panelSnapshot {
 		hours = in.cfg.ScheduleIntervalOrDefault()
 		auto = in.cfg.YOLOMode
 	}
-	return panelSnapshot{
+	snap := panelSnapshot{
 		Phase:               phase,
 		Checked:             in.checked,
 		Total:               total,
@@ -152,7 +163,13 @@ func buildPanelSnapshot(in panelBuild) panelSnapshot {
 		CheckHours:          hours,
 		OpenAtLogin:         in.openAtLogin,
 		Rows:                rows,
+		CheckFailed:         checkFailed,
+		UncheckedApps:       unchecked,
 	}
+	if !in.lastChecked.IsZero() {
+		snap.LastChecked = in.lastChecked.Unix()
+	}
+	return snap
 }
 
 func classifyPanelRow(item *app.App, result *checker.UpdateResult, cfg *config.Config, visual *panelVisual) panelRow {
@@ -197,7 +214,7 @@ func classifyPanelRow(item *app.App, result *checker.UpdateResult, cfg *config.C
 	return row
 }
 
-func derivePanelPhase(rows []panelRow) string {
+func derivePanelPhase(rows []panelRow, checkFailed bool) string {
 	pending := false
 	for _, row := range rows {
 		switch row.Outcome {
@@ -209,6 +226,9 @@ func derivePanelPhase(rows []panelRow) string {
 	}
 	if pending {
 		return "updates"
+	}
+	if checkFailed {
+		return "checkFailed"
 	}
 	return "upToDate"
 }

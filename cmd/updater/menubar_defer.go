@@ -62,22 +62,30 @@ func (m *menubarApp) retryExited(ctx context.Context) {
 		m.retryDone = nil
 		m.refreshing = false
 		m.mu.Unlock()
+		m.runWantedRecheck()
 	}()
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 	fresh, next := retryDeferred(ctx, target, wait)
 	m.mu.Lock()
-	if m.deferred[target] != wait {
+	held := m.deferred[target] == wait
+	if held {
+		delete(m.deferred, target)
+		if next != nil && next.pid > 0 {
+			queued := target
+			if fresh != nil {
+				queued = fresh
+			}
+			m.deferred[queued] = next
+		}
+	}
+	if fresh == nil {
 		m.mu.Unlock()
 		return
 	}
-	delete(m.deferred, target)
-	if next != nil && next.pid > 0 {
-		m.deferred[target] = next
-	}
-	if fresh != nil && fresh.Error != nil {
-		if ctx.Err() != nil {
+	if fresh.Failed() {
+		if !held || ctx.Err() != nil {
 			m.mu.Unlock()
 			return
 		}
@@ -85,6 +93,7 @@ func (m *menubarApp) retryExited(ctx context.Context) {
 			m.visuals = make(map[string]panelVisual)
 		}
 		m.visuals[panelRowID(target.App)] = panelVisual{recheckFailed: true}
+		m.unchecked[keyOf(target.App)] = true
 		m.mu.Unlock()
 		m.publish("", 0)
 		if ctx.Err() == nil {
@@ -92,10 +101,7 @@ func (m *menubarApp) retryExited(ctx context.Context) {
 		}
 		return
 	}
-	if fresh == nil || fresh.HasUpdate {
-		m.mu.Unlock()
-		return
-	}
+	delete(m.unchecked, keyOf(target.App))
 	updated := false
 	for i, row := range m.results {
 		if row == target || sameDeferredApp(row.App, target.App) {
@@ -142,7 +148,7 @@ func retryDeferred(ctx context.Context, target *checker.UpdateResult, wait *defe
 	if cfg == nil || ctx.Err() != nil {
 		return nil, nil
 	}
-	if fresh.Error != nil {
+	if fresh.Failed() {
 		return fresh, nil
 	}
 	waiting := make(deferredUpdates)
@@ -165,7 +171,7 @@ func preservedDeferredAfterRefresh(prev, waiting deferredUpdates, results []*che
 		if !deferredStillValid(oldRes, oldWait, cfg) || hasDeferredMatch(waiting, oldRes.App) {
 			continue
 		}
-		if match := findDeferredResult(results, oldRes.App); match != nil && match.Error == nil {
+		if match := findDeferredResult(results, oldRes.App); match != nil && !match.Failed() {
 			continue
 		}
 		kept[oldRes] = oldWait
