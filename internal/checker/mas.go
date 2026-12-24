@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/lu-zhengda/updater/internal/app"
@@ -68,7 +67,6 @@ type MASChecker struct {
 	batchLookupResults  map[string]itunesAppInfo
 	singleLookupResults map[string]itunesAppInfo
 	lookedUpIDs         map[string]struct{}
-	lookupFailed        atomic.Bool
 	osVersionOnce       sync.Once
 	osVersion           string
 	countryOnce         sync.Once
@@ -157,7 +155,6 @@ func (m *MASChecker) PrepareApps(apps []*app.App) {
 	m.batchLookupResults = nil
 	m.singleLookupResults = nil
 	m.lookedUpIDs = nil
-	m.lookupFailed.Store(false)
 	m.osVersionOnce = sync.Once{}
 	m.osVersion = ""
 	m.countryOnce = sync.Once{}
@@ -224,8 +221,11 @@ func (m *MASChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, erro
 	}
 
 	masID := parseMASID(a.MASID)
+	unverified := false
 	if masID != "" {
-		if info, found := m.lookupApp(ctx, masID, inBatch); found && info.Version != "" && version.IsNewer(a.Version, info.Version) {
+		info, answered := m.lookupApp(ctx, masID, inBatch)
+		unverified = !answered
+		if info.Version != "" && version.IsNewer(a.Version, info.Version) {
 			if m.isOSCompatible(ctx, info.MinimumOSVersion) {
 				return &UpdateResult{
 					App:            a,
@@ -246,7 +246,7 @@ func (m *MASChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, erro
 		CurrentVersion: a.Version,
 		LatestVersion:  a.Version,
 		HasUpdate:      false,
-		Unverified:     masID != "" && m.lookupFailed.Load(),
+		Unverified:     unverified,
 	}, nil
 }
 
@@ -360,10 +360,10 @@ func (m *MASChecker) fetchITunesLookup(ctx context.Context, ids []string) map[st
 		}
 		chunk := m.fetchITunesLookupChunk(ctx, ids[start:end], country)
 		if chunk == nil {
-			m.lookupFailed.Store(true)
+			continue
 		}
-		for k, v := range chunk {
-			results[k] = v
+		for _, id := range ids[start:end] {
+			results[id] = chunk[id]
 		}
 	}
 	return results

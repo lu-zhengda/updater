@@ -62,6 +62,7 @@ func (m *menubarApp) retryExited(ctx context.Context) {
 		m.retryDone = nil
 		m.refreshing = false
 		m.mu.Unlock()
+		m.runWantedRecheck()
 	}()
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)

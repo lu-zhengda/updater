@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -324,6 +325,110 @@ func TestMenubarIgnoringAndUnignoringFollowsTheRule(t *testing.T) {
 	}
 }
 
+func TestMenubarAppEnabledDuringACheckIsNotUpToDate(t *testing.T) {
+	m, source := newFleet(t, 2)
+	clear(source.latest)
+	m.mutate(func(cfg *config.Config) { cfg.Ignore("org.example.app1") })
+	discover := menubarDiscover
+	menubarDiscover = func(ctx context.Context, cfg *config.Config, runner checker.CmdRunner, warn func(string, error)) ([]*app.App, error) {
+		m.mutate(func(cfg *config.Config) { cfg.Unignore("org.example.app1") })
+		return discover(ctx, cfg, runner, warn)
+	}
+	m.refresh()
+	if snap := menubarSnapshot(m); snap.Phase != "checkFailed" || snap.UncheckedApps != 1 || snap.LastChecked != 0 {
+		t.Fatalf("an app the check skipped read as current: %+v", snap)
+	}
+	m.refresh()
+	if snap := menubarSnapshot(m); snap.Phase != "upToDate" {
+		t.Fatalf("next check: %+v", snap)
+	}
+}
+
+func TestMenubarChecksAnAppEnabledWhileBusy(t *testing.T) {
+	const enabled = "org.example.app0"
+	start := func(t *testing.T) *menubarApp {
+		m, _ := newFleet(t, 2)
+		m.mutate(func(cfg *config.Config) { cfg.Ignore(enabled) })
+		return m
+	}
+	unignore := func(t *testing.T, m *menubarApp) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() { defer close(done); m.handleActions() }()
+		panelActions <- panelAction{kind: "unignore", arg: enabled}
+		waitCondition(t, 5*time.Second, func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return m.recheckWanted
+		})
+		t.Cleanup(func() {
+			enqueuePanelAction("quit", "")
+			<-done
+			menubarStopRequested.Store(false)
+		})
+	}
+	checked := func(t *testing.T, m *menubarApp) {
+		t.Helper()
+		if snap := menubarSnapshot(m); pendingRows(snap) != enabled+"=2.0" || snap.CheckFailed {
+			t.Fatalf("the enabled app was not checked: %+v", snap)
+		}
+	}
+	t.Run("check", func(t *testing.T) {
+		m := start(t)
+		discover, scans := menubarDiscover, 0
+		menubarDiscover = func(ctx context.Context, cfg *config.Config, runner checker.CmdRunner, warn func(string, error)) ([]*app.App, error) {
+			if scans++; scans == 1 {
+				unignore(t, m)
+			}
+			return discover(ctx, cfg, runner, warn)
+		}
+		m.refresh()
+		checked(t, m)
+		if scans != 2 {
+			t.Fatalf("scans = %d, want the running check and one more", scans)
+		}
+	})
+	t.Run("update that cannot start", func(t *testing.T) {
+		m := start(t)
+		if err := os.Mkdir(filepath.Join(filepath.Dir(config.DefaultPath()), "update.lock"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		m.retryID, m.retryDone = "org.example.app1", make(chan struct{})
+		finished := make(chan struct{})
+		go func() { defer close(finished); m.runUpdates([]string{m.retryID}) }()
+		waitCondition(t, 5*time.Second, func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return m.updating
+		})
+		unignore(t, m)
+		close(m.retryDone)
+		<-finished
+		checked(t, m)
+	})
+	t.Run("deferred update", func(t *testing.T) {
+		m := start(t)
+		m.mutate(func(cfg *config.Config) { cfg.YOLOMode = true })
+		path := filepath.Join(t.TempDir(), "Waiting.app")
+		writeFakeAppPlist(t, path, "org.example.waiting", "1.0")
+		waiting := &app.App{Name: "Waiting", BundleID: "org.example.waiting", Path: path, Version: "1.0"}
+		m.deferred = deferredUpdates{{App: waiting, Source: "github"}: {pid: 1 << 30, cfg: m.cfg}}
+		build, builds := menubarBuildCheckers, 0
+		menubarBuildCheckers = func(runner checker.CmdRunner, token string) []checker.Checker {
+			if builds++; builds == 1 {
+				m.mutate(func(cfg *config.Config) { cfg.YOLOMode = false })
+				unignore(t, m)
+			}
+			return build(runner, token)
+		}
+		m.retryExited(t.Context())
+		checked(t, m)
+		if builds != 2 {
+			t.Fatalf("checker builds = %d, want the retry and one check", builds)
+		}
+	})
+}
+
 type worldItem struct {
 	id, kind  string
 	path      string
@@ -375,7 +480,9 @@ func TestMenubarRuleHoldsOverRandomSequences(t *testing.T) {
 
 		broken := map[string]bool{}
 		scanBroken, nothingListed, linkBroken, macOSMissing := false, false, false, false
+		duringCheck := func() {}
 		menubarDiscover = func(_ context.Context, _ *config.Config, _ checker.CmdRunner, warn func(string, error)) ([]*app.App, error) {
+			duringCheck()
 			if scanBroken {
 				return nil, errors.New("applications folder unavailable")
 			}
@@ -487,6 +594,17 @@ func TestMenubarRuleHoldsOverRandomSequences(t *testing.T) {
 			return failed
 		}
 
+		toggle := func(step int, item *worldItem, when string) {
+			ignored[item.id] = !ignored[item.id]
+			m.mutate(func(cfg *config.Config) {
+				cfg.Unignore(item.id)
+				if ignored[item.id] {
+					cfg.Ignore(item.id)
+				}
+			})
+			history = append(history, fmt.Sprintf("step %d: %s ignored=%t %s", step, item.id, ignored[item.id], when))
+		}
+
 		for step := range 40 {
 			for range 1 + random.IntN(3) {
 				item := world[random.IntN(len(world))]
@@ -500,14 +618,7 @@ func TestMenubarRuleHoldsOverRandomSequences(t *testing.T) {
 				case 3, 4:
 					item.failing = !item.failing
 				case 5:
-					ignored[item.id] = !ignored[item.id]
-					m.mutate(func(cfg *config.Config) {
-						cfg.Unignore(item.id)
-						if ignored[item.id] {
-							cfg.Ignore(item.id)
-						}
-					})
-					history = append(history, fmt.Sprintf("step %d: %s ignored=%t", step, item.id, ignored[item.id]))
+					toggle(step, item, "before the check")
 					verify()
 				}
 				write(item)
@@ -527,6 +638,12 @@ func TestMenubarRuleHoldsOverRandomSequences(t *testing.T) {
 				history = append(history, fmt.Sprintf("  %+v", *item))
 			}
 			nothingListed = false
+			skipped := maps.Clone(ignored)
+			duringCheck = func() {
+				if random.IntN(3) == 0 {
+					toggle(step, world[random.IntN(len(world))], "during the check")
+				}
+			}
 			m.refreshAs(kind)
 
 			failedKinds = map[string]bool{}
@@ -562,7 +679,7 @@ func TestMenubarRuleHoldsOverRandomSequences(t *testing.T) {
 				if item.kind == "cask" && !scanBroken && !broken["cask"] && !linkBroken {
 					next.owned = true
 				}
-				next.unchecked = unlisted || item.failing || ignored[item.id] || next.owned && broken["cask"]
+				next.unchecked = unlisted || item.failing || skipped[item.id] || next.owned && broken["cask"]
 				if !next.unchecked {
 					next.known = 0
 					if item.latest != version {

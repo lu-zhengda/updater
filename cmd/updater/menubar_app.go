@@ -132,6 +132,7 @@ type menubarApp struct {
 	unchecked     map[itemKey]bool
 	failedSources map[string]bool
 	lastComplete  time.Time
+	recheckWanted bool
 }
 
 func menubarCheckInterval() time.Duration {
@@ -144,19 +145,36 @@ func menubarCheckInterval() time.Duration {
 
 func (m *menubarApp) refresh() { m.refreshAs(fullCheck) }
 
+func (m *menubarApp) recheck() {
+	m.mu.Lock()
+	m.recheckWanted = true
+	m.mu.Unlock()
+	m.runWantedRecheck()
+}
+
+func (m *menubarApp) runWantedRecheck() {
+	m.mu.Lock()
+	ready := m.recheckWanted && !m.refreshing && !m.updating
+	m.mu.Unlock()
+	if ready {
+		m.refresh()
+	}
+}
+
 func (m *menubarApp) refreshAs(kind checkKind) {
 	m.mu.Lock()
 	if m.refreshing || m.updating {
 		m.mu.Unlock()
 		return
 	}
-	m.refreshing = true
+	m.refreshing, m.recheckWanted = true, false
 	m.openAtLogin = loginItemInstalled()
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
 		m.refreshing = false
 		m.mu.Unlock()
+		m.runWantedRecheck()
 	}()
 
 	if err := reclaimOrYieldMenubar(); err != nil {
@@ -222,7 +240,7 @@ func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.Up
 	if err != nil {
 		found.items, found.failed[appScan] = nil, true
 		found.merge(m.discovered)
-		m.settle(kind, found, nil, true)
+		m.settle(kind, found, nil, checkedWith, true)
 		m.mu.Unlock()
 		return nil, err
 	}
@@ -268,7 +286,7 @@ func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.Up
 	preserved := preservedDeferredAfterRefresh(prev, waiting, actOn, cfg)
 	m.mu.Lock()
 	m.cfg = cfg
-	m.settle(kind, found, fresh, retry)
+	m.settle(kind, found, fresh, checkedWith, retry)
 	cacheEntries := cacheEntriesFromResults(m.results, cfg.IsPinned)
 	for oldRes, oldWait := range preserved {
 		if m.deferred[oldRes] == oldWait && !hasDeferredMatch(waiting, oldRes.App) {
@@ -355,7 +373,7 @@ func (m *menubarApp) handleActions() {
 			m.mutate(func(cfg *config.Config) { cfg.Ignore(action.arg) })
 		case "unignore":
 			m.mutate(func(cfg *config.Config) { cfg.Unignore(action.arg) })
-			go m.refresh()
+			go m.recheck()
 		case "auto":
 			enable := action.arg == "1"
 			m.mutate(func(cfg *config.Config) { cfg.YOLOMode = enable })
@@ -442,6 +460,7 @@ func (m *menubarApp) runUpdates(ids []string) {
 	defer func() {
 		if !finished {
 			m.finishUpdate()
+			m.runWantedRecheck()
 		}
 	}()
 

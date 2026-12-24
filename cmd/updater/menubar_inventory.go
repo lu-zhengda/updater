@@ -110,7 +110,7 @@ func (l *listing) needsRetry(fresh []*checker.UpdateResult, cfg *config.Config) 
 	return unchecked*2 > attempted
 }
 
-func (m *menubarApp) settle(kind checkKind, l *listing, fresh []*checker.UpdateResult, retry bool) {
+func (m *menubarApp) settle(kind checkKind, l *listing, fresh []*checker.UpdateResult, checkedWith *config.Config, retry bool) {
 	known, checked := resultsByItem(m.results), resultsByItem(fresh)
 	m.discovered, m.failedSources = l.items, l.failed
 	m.results, m.unchecked = nil, make(map[itemKey]bool)
@@ -121,7 +121,7 @@ func (m *menubarApp) settle(kind checkKind, l *listing, fresh []*checker.UpdateR
 			old = nil
 		}
 		hadUpdate := old != nil && old.HasUpdate
-		skipped := l.unlisted[key] || hadUpdate || m.cfg != nil && m.cfg.IsIgnored(key.id)
+		skipped := l.unlisted[key] || hadUpdate || checkedWith != nil && checkedWith.IsIgnored(key.id)
 		if result == nil && skipped || result != nil && result.Failed() {
 			m.unchecked[key] = true
 			if hadUpdate || result == nil {

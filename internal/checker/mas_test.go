@@ -2,12 +2,15 @@ package checker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os/exec"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -745,5 +748,80 @@ func TestMASChecker_InjectableHelpersAndCountryOmittedWhenUnavailable(t *testing
 	}
 	if capturedQuery.Has("country") {
 		t.Errorf("country should be omitted when unavailable, got %q", capturedQuery.Get("country"))
+	}
+}
+
+func TestMASChecker_FailedBatchLeavesOtherBatchesChecked(t *testing.T) {
+	const answered, delisted, unanswered = "100000000", "100000001", "100000200"
+	apps := make([]*app.App, maxITunesLookupBatchSize+1)
+	for i := range apps {
+		apps[i] = &app.App{Name: fmt.Sprintf("App %d", i), Version: "1.0", Source: app.SourceMAS, MASID: strconv.Itoa(100000000 + i)}
+	}
+	for _, failing := range []string{answered, unanswered} {
+		t.Run("batch with "+failing, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ids := strings.Split(r.URL.Query().Get("id"), ",")
+				if slices.Contains(ids, failing) {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				var payload itunesLookupResponse
+				for _, id := range ids {
+					if id == delisted {
+						continue
+					}
+					n, err := strconv.ParseInt(id, 10, 64)
+					if err != nil {
+						t.Error(err)
+					}
+					payload.Results = append(payload.Results, itunesAppInfo{TrackID: n, Version: "1.0"})
+				}
+				if err := json.NewEncoder(w).Encode(payload); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer srv.Close()
+			c := NewMASChecker(&MultiMockCmdRunner{Responses: map[string]MockResponse{"mas outdated": {}}}).WithHTTPClient(srv.Client()).WithLookupURL(srv.URL)
+			c.PrepareApps(apps)
+			for _, a := range apps {
+				res, err := c.Check(t.Context(), a)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := (a.MASID == unanswered) == (failing == unanswered)
+				if res.Failed() != want || res.HasUpdate {
+					t.Fatalf("%s: failed=%t update=%t, want failed=%t", a.MASID, res.Failed(), res.HasUpdate, want)
+				}
+			}
+		})
+	}
+}
+
+func TestMASChecker_SingleLookupFailureIsPerApp(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("id") == "100000001" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"results":[{"trackId":100000002,"version":"1.0"}]}`))
+	}))
+	defer srv.Close()
+	c := NewMASChecker(&MultiMockCmdRunner{Responses: map[string]MockResponse{"mas outdated": {}}}).WithHTTPClient(srv.Client()).WithLookupURL(srv.URL)
+	for _, id := range []string{"100000001", "100000002", "100000001"} {
+		res, err := c.Check(t.Context(), &app.App{Name: id, Version: "1.0", Source: app.SourceMAS, MASID: id})
+		if err != nil || res.Failed() != (id == "100000001") {
+			t.Fatalf("%s: %+v, %v", id, res, err)
+		}
+	}
+}
+
+func TestMASChecker_CanceledLookupIsNotAnAnswer(t *testing.T) {
+	srv := emptyLookupServer(t)
+	c := NewMASChecker(&MultiMockCmdRunner{Responses: map[string]MockResponse{"mas outdated": {}}}).WithHTTPClient(srv.Client()).WithLookupURL(srv.URL)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	res, err := c.Check(ctx, &app.App{Name: "Sample", Version: "1.0", Source: app.SourceMAS, MASID: "100000001"})
+	if err != nil || !res.Failed() {
+		t.Fatalf("a canceled lookup read as current: %+v, %v", res, err)
 	}
 }
