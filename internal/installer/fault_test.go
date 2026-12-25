@@ -1,6 +1,8 @@
 package installer
 
 import (
+	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"howett.net/plist"
 )
 
 const (
@@ -471,41 +475,78 @@ func TestFaultCaskLinkedOutOfCaskroom(t *testing.T) {
 	s.wantClean()
 }
 
-func attachVolume(t *testing.T, format string) string {
+type faultVolume struct {
+	image, mount, device string
+	attached             bool
+}
+
+func attachVolume(t *testing.T, format string) *faultVolume {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	image, mount := filepath.Join(dir, "disk.dmg"), filepath.Join(dir, "volume")
-	hdiutil(t, "create", "-size", "48m", "-fs", format, "-volname", "UpdaterFault", image)
-	attachImage(t, image, mount)
-	return mount
-}
-
-func attachImage(t *testing.T, image, mount string) {
-	t.Helper()
-	hdiutil(t, "attach", "-nobrowse", "-owners", "on", "-mountpoint", mount, image)
+	v := &faultVolume{image: filepath.Join(dir, "disk.dmg"), mount: filepath.Join(dir, "volume")}
+	hdiutil(t, "create", "-size", "48m", "-fs", format, "-volname", "UpdaterFault", v.image)
 	t.Cleanup(func() {
-		if _, err := os.Stat(filepath.Join(mount, "Applications")); err == nil {
-			hdiutil(t, "detach", "-force", mount)
+		if v.attached {
+			hdiutil(t, "detach", "-force", v.detachTarget())
 		}
 	})
+	v.attach(t)
+	return v
 }
 
-func hdiutil(t *testing.T, args ...string) {
+func (v *faultVolume) attach(t *testing.T) {
 	t.Helper()
+	out := hdiutil(t, "attach", "-plist", "-nobrowse", "-owners", "on", "-mountpoint", v.mount, v.image)
+	v.attached = true
+	v.device = ""
+	var info struct {
+		Entities []struct {
+			Device  string `plist:"dev-entry"`
+			Content string `plist:"content-hint"`
+		} `plist:"system-entities"`
+	}
+	if _, err := plist.Unmarshal(out, &info); err != nil {
+		t.Fatalf("decode hdiutil attach: %v", err)
+	}
+	for _, entity := range info.Entities {
+		if strings.HasSuffix(entity.Content, "_partition_scheme") {
+			v.device = entity.Device
+			break
+		}
+	}
+}
+
+func (v *faultVolume) detachTarget() string {
+	return cmp.Or(v.device, v.mount)
+}
+
+func (v *faultVolume) detach(t *testing.T) {
+	t.Helper()
+	hdiutil(t, "detach", v.detachTarget())
+	v.attached = false
+}
+
+func hdiutil(t *testing.T, args ...string) []byte {
+	t.Helper()
+	var stderr bytes.Buffer
 	var out []byte
 	var err error
 	for attempt := range 6 {
-		if out, err = exec.Command("/usr/bin/hdiutil", args...).CombinedOutput(); err == nil || !strings.Contains(string(out), "busy") {
+		stderr.Reset()
+		cmd := exec.Command("/usr/bin/hdiutil", args...)
+		cmd.Stderr = &stderr
+		if out, err = cmd.Output(); err == nil || !strings.Contains(stderr.String(), "busy") {
 			break
 		}
 		time.Sleep(time.Duration(attempt+1) * time.Second)
 	}
 	if err != nil {
-		t.Fatalf("hdiutil %s: %s: %v", args[0], out, err)
+		t.Fatalf("hdiutil %s: %s: %v", args[0], stderr.String(), err)
 	}
+	return out
 }
 
 const (
@@ -574,7 +615,7 @@ func TestFillImageOnlyFillsImages(t *testing.T) {
 
 func TestFaultDiskFull(t *testing.T) {
 	t.Parallel()
-	volume := attachVolume(t, "APFS")
+	volume := attachVolume(t, "APFS").mount
 	s := newSandboxIn(t, "tool", "new", volume)
 	full, ran := filepath.Join(s.plan.Root, "full"), filepath.Join(s.plan.Root, "ran")
 	run := func(name string, leave uint64, test func(t *testing.T)) {
@@ -653,10 +694,18 @@ func TestFaultDiskFull(t *testing.T) {
 		})
 	}
 }
+
+func TestFaultCleanupAfterUnmount(t *testing.T) {
+	v := attachVolume(t, "APFS")
+	if out, err := exec.Command("/usr/sbin/diskutil", "unmount", v.mount).CombinedOutput(); err != nil {
+		t.Fatalf("unmount: %s: %v", out, err)
+	}
+}
+
 func TestFaultOtherVolume(t *testing.T) {
 	t.Parallel()
 	volume := attachVolume(t, "APFS")
-	s := newSandboxIn(t, "direct", "new", volume)
+	s := newSandboxIn(t, "direct", "new", volume.mount)
 	target := s.plan.App
 	s.plan.App = filepath.Join(s.plan.Root, "Applications", "Fixture.app")
 	if err := os.MkdirAll(filepath.Dir(s.plan.App), 0o755); err != nil {
@@ -673,12 +722,12 @@ func TestFaultOtherVolume(t *testing.T) {
 	s.plan.App = target
 	s.wantApp("right after the kill", "new")
 
-	hdiutil(t, "detach", volume)
+	volume.detach(t)
 	s.nextStart()
 	if len(mustGlob(t, filepath.Join(s.plan.Root, "state", "installs", "*.json"))) != 1 {
 		t.Error("recovery forgot an app on an ejected volume")
 	}
-	attachImage(t, filepath.Join(filepath.Dir(volume), "disk.dmg"), volume)
+	volume.attach(t)
 	s.nextStart()
 	s.wantApp("after the volume came back", "new")
 	s.wantClean()
@@ -686,7 +735,7 @@ func TestFaultOtherVolume(t *testing.T) {
 
 func TestFaultVolumeWithoutAtomicSwap(t *testing.T) {
 	t.Parallel()
-	s := newSandboxIn(t, "direct", "new", attachVolume(t, "HFS+"))
+	s := newSandboxIn(t, "direct", "new", attachVolume(t, "HFS+").mount)
 	if r := runFault(t, s.plan); !strings.Contains(r.Err, "failed to swap") {
 		t.Errorf("got %+v, want a refused swap", r)
 	}
