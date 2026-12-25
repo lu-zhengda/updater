@@ -13,7 +13,7 @@ while IFS= read -r -d '' path; do
 
 	# Use the same comma-separated labels as plan-release-tag.sh.
 	count=$(printf '%s' "${PR_LABELS:-}" | awk -v RS=, '
-		/^semver:(patch|minor|major)$/ { n++ }
+		/^[[:space:]]*semver:(patch|minor|major)[[:space:]]*$/ { n++ }
 		END { print n+0 }
 	')
 	if [ "$count" -ne 1 ]; then

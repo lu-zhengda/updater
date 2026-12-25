@@ -21,7 +21,7 @@ Verify published releases on a real Mac. A green job alone proves neither instal
 4. Blast-radius check with the pstack `blast-radius` skill. Prove the one fact the change depends on by running code.
 5. CI must pass. The required check is `.github/workflows/ci.yml`.
 6. Ship in a pull request. Record what was run and the result in the PR body. The title is `type(scope): subject` with type `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, or `revert`. The body is at most 40 lines and contains `## Why`, `## What changed`, `## Blast Radius`, `## Verification`, and a line `Fixes ZHE-<n>`. `dependabot[bot]` is exempt.
-7. Before merging, the merger must verify every PR changing the shipped app has exactly one of `semver:patch`, `semver:minor`, or `semver:major`. Leave docs/CI-only PRs unlabeled. Without a label, Release on merge stays green and publishes nothing. See [RELEASING.md](docs/RELEASING.md) for recovery via a `v*` tag push.
+7. If you merge a PR that changes the shipped app, first verify it has exactly one of `semver:patch`, `semver:minor`, or `semver:major`. Leave docs/CI-only PRs unlabeled. Without a label, Release on merge stays green and publishes nothing. See [RELEASING.md](docs/RELEASING.md) for recovery via a `v*` tag push.
 8. After publish, on a real Mac, run `.cursor/skills/verify-updater/` against the version that just published. Paste the PASS/FAIL transcript into a comment on the merged PR.
 
 ## When verify-updater fails

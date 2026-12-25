@@ -20,6 +20,7 @@ check 1 '' README.md cmd/updater/main.go
 check 1 bug ui/Sources/Panel/View.swift
 check 1 semver:other internal/app/app.go
 check 1 semver:minor,bug,semver:major packaging/Info.plist
+check 1 'semver:minor, semver:patch' cmd/updater/main.go
 check 0 bug,semver:patch cmd/updater/main.go
 check 0 semver:minor ui/Sources/Panel/View.swift
 check 0 semver:major go.mod
