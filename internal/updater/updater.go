@@ -73,6 +73,10 @@ func MacOSSystemApp() *app.App {
 }
 
 const (
+	BrewFormulaeInventory = "brew formulae"
+	BrewCLICaskInventory  = "brew CLI casks"
+	BrewAppCaskInventory  = "brew app casks"
+
 	formulaIDPrefix = "homebrew.formula."
 	uvIDPrefix      = "uv.tool."
 	npmIDPrefix     = "npm.global."
@@ -81,14 +85,33 @@ const (
 	cargoIDPrefix   = "cargo.crate."
 )
 
-// IsPackageID reports whether an ID belongs to a package manager's inventory.
-func IsPackageID(id string) bool {
-	for _, prefix := range []string{formulaIDPrefix, app.BrewCaskIDPrefix, uvIDPrefix, npmIDPrefix, pnpmIDPrefix, pipxIDPrefix, cargoIDPrefix} {
-		if strings.HasPrefix(id, prefix) {
-			return true
+var packageInventories = []struct {
+	name, idPrefix string
+	list           func(context.Context, checker.CmdRunner) ([]*app.App, error)
+}{
+	{BrewFormulaeInventory, formulaIDPrefix, DiscoverBrewFormulae},
+	{BrewCLICaskInventory, app.BrewCaskIDPrefix, discoverBrewCLICasks},
+	{"npm packages", npmIDPrefix, DiscoverNpmPackages},
+	{"pnpm packages", pnpmIDPrefix, DiscoverPnpmPackages},
+	{"pipx applications", pipxIDPrefix, DiscoverPipxPackages},
+	{"uv tools", uvIDPrefix, DiscoverUvTools},
+	{"cargo crates", cargoIDPrefix, DiscoverCargoCrates},
+}
+
+// PackageInventory names the inventory that lists a package ID, as passed to a
+// discovery warning. It is empty for apps.
+func PackageInventory(id string) string {
+	for _, inventory := range packageInventories {
+		if strings.HasPrefix(id, inventory.idPrefix) {
+			return inventory.name
 		}
 	}
-	return false
+	return ""
+}
+
+// IsPackageID reports whether an ID belongs to a package manager's inventory.
+func IsPackageID(id string) bool {
+	return PackageInventory(id) != ""
 }
 
 // DiscoverBrewFormulae creates synthetic App entries for each installed Homebrew formula.
@@ -298,7 +321,13 @@ func DiscoverForCheck(ctx context.Context, cfg *config.Config, runner checker.Cm
 	if err != nil {
 		return nil, err
 	}
-	return enrichApps(ctx, apps, cfg, runner, true)
+	return EnrichForCheck(ctx, apps, cfg, runner, warn)
+}
+
+// EnrichForCheck applies enrichment for an update check, deferring heuristic
+// cask probes and reporting non-optional Homebrew Caskroom failures to warn.
+func EnrichForCheck(ctx context.Context, apps []*app.App, cfg *config.Config, runner checker.CmdRunner, warn func(string, error)) ([]*app.App, error) {
+	return enrichApps(ctx, apps, cfg, runner, true, warn)
 }
 
 // DiscoverInstalled lists installed apps and packages without probing update sources.
@@ -312,20 +341,8 @@ func DiscoverInstalled(ctx context.Context, runner checker.CmdRunner, warn func(
 		return nil, err
 	}
 
-	sources := []struct {
-		name string
-		fn   func(context.Context, checker.CmdRunner) ([]*app.App, error)
-	}{
-		{"brew formulae", DiscoverBrewFormulae},
-		{"brew CLI casks", discoverBrewCLICasks},
-		{"npm packages", DiscoverNpmPackages},
-		{"pnpm packages", DiscoverPnpmPackages},
-		{"pipx applications", DiscoverPipxPackages},
-		{"uv tools", DiscoverUvTools},
-		{"cargo crates", DiscoverCargoCrates},
-	}
-	for _, s := range sources {
-		extra, err := s.fn(ctx, runner)
+	for _, s := range packageInventories {
+		extra, err := s.list(ctx, runner)
 		if err != nil {
 			if !errors.Is(err, exec.ErrNotFound) {
 				warn(s.name, err)
@@ -343,10 +360,10 @@ func DiscoverInstalled(ctx context.Context, runner checker.CmdRunner, warn func(
 // InstalledViaBrew, and probes brew info for eligible apps to discover
 // available casks.
 func EnrichApps(ctx context.Context, apps []*app.App, cfg *config.Config, runner checker.CmdRunner) ([]*app.App, error) {
-	return enrichApps(ctx, apps, cfg, runner, false)
+	return enrichApps(ctx, apps, cfg, runner, false, nil)
 }
 
-func enrichApps(ctx context.Context, apps []*app.App, cfg *config.Config, runner checker.CmdRunner, deferCaskProbes bool) ([]*app.App, error) {
+func enrichApps(ctx context.Context, apps []*app.App, cfg *config.Config, runner checker.CmdRunner, deferCaskProbes bool, warn func(string, error)) ([]*app.App, error) {
 	// Phase 0: Apply explicit source overrides before legacy mappings or brew heuristics.
 	applyExplicitSourceOverrides(apps, cfg)
 	if runner != nil {
@@ -391,18 +408,25 @@ func enrichApps(ctx context.Context, apps []*app.App, cfg *config.Config, runner
 	}
 
 	// Phase 3: Match bundles owned by Homebrew before probing for cask metadata.
+	warnCaskroom := func(err error) {
+		if warn != nil {
+			warn(BrewAppCaskInventory, err)
+			return
+		}
+		fmt.Fprintf(os.Stderr, "warning: could not inspect Homebrew app ownership: %v\n", err)
+	}
 	casks, err := checker.InstalledCaskApps(ctx, runner)
 	if err != nil && !errors.Is(err, checker.ErrCaskroomIncomplete) {
 		// Non-fatal: brew may not be installed. A failed lookup leaves ownership
 		// unknown, so later phases must not guess a cask from the app's name.
 		if !errors.Is(err, exec.ErrNotFound) {
-			fmt.Fprintf(os.Stderr, "warning: could not inspect Homebrew app ownership: %v\n", err)
+			warnCaskroom(err)
 		}
 		return apps, nil
 	}
 	if errors.Is(err, checker.ErrCaskroomIncomplete) {
 		// Keep the apps that were resolved. An unread entry is not a name match.
-		fmt.Fprintf(os.Stderr, "warning: could not inspect Homebrew app ownership: %v\n", err)
+		warnCaskroom(err)
 	}
 	if casks == nil {
 		casks = map[string]string{}

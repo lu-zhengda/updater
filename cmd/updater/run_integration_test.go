@@ -33,8 +33,11 @@ const integrationAppcastXML = `<?xml version="1.0" encoding="utf-8"?>
 // result and mock command runner, restoring the real ones on cleanup.
 func withStubbedPipeline(t *testing.T, apps []*app.App) {
 	t.Helper()
-	origDiscover, origRunner := discoverAll, newRunner
-	t.Cleanup(func() { discoverAll, newRunner = origDiscover, origRunner })
+	origDiscover, origMenu, origRunner := discoverAll, menubarDiscover, newRunner
+	t.Cleanup(func() { discoverAll, menubarDiscover, newRunner = origDiscover, origMenu, origRunner })
+	menubarDiscover = func(ctx context.Context, cfg *config.Config, runner checker.CmdRunner, _ func(string, error)) ([]*app.App, error) {
+		return discoverAll(ctx, cfg, runner)
+	}
 	discoverAll = func(_ context.Context, _ *config.Config, _ checker.CmdRunner) ([]*app.App, error) {
 		return apps, nil
 	}

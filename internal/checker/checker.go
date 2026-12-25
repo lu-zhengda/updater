@@ -32,9 +32,15 @@ type UpdateResult struct {
 	IsMajorUpdate    bool // true when latest has a higher major version
 	StaleSource      bool // true when the source's latest is older than installed
 	Error            error
+	Unverified       bool // the source failed; HasUpdate false is not an answer
 	// Explicit override provenance is copied from the checked app when present.
 	SourceOverrideActive bool
 	SourceOverrideKind   string
+}
+
+// Failed reports that the check did not learn whether an update exists.
+func (r *UpdateResult) Failed() bool {
+	return r.Error != nil || r.Unverified
 }
 
 // Checker is implemented by each update source (Sparkle, Brew, MAS, GitHub).

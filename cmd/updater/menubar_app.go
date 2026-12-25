@@ -48,12 +48,9 @@ func runMenubarApp() error {
 		go menu.watchDeferred(ctx, 2*time.Second)
 		go menu.handleActions()
 		go menu.refresh()
-		go func() {
-			for {
-				time.Sleep(menubarCheckInterval())
-				menu.refresh()
-			}
-		}()
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		go menu.runSchedule(ctx, ticker.C)
 		startErr = panelUI.start()
 	})
 	return startErr
@@ -110,6 +107,7 @@ func ensurePath() {
 }
 
 var (
+	menubarDiscover      = updater.DiscoverForCheck
 	menubarBuildCheckers = updater.BuildCheckers
 	menubarExecUpdate    = (*menubarApp).execUpdate
 )
@@ -129,6 +127,12 @@ type menubarApp struct {
 	quitWake    chan struct{}
 	retryID     string
 	retryDone   chan struct{}
+	schedule    checkSchedule
+
+	unchecked     map[itemKey]bool
+	failedSources map[string]bool
+	lastComplete  time.Time
+	recheckWanted bool
 }
 
 func menubarCheckInterval() time.Duration {
@@ -139,19 +143,38 @@ func menubarCheckInterval() time.Duration {
 	return time.Duration(cfg.ScheduleIntervalOrDefault()) * time.Hour
 }
 
-func (m *menubarApp) refresh() {
+func (m *menubarApp) refresh() { m.refreshAs(fullCheck) }
+
+func (m *menubarApp) recheck() {
+	m.mu.Lock()
+	m.recheckWanted = true
+	m.mu.Unlock()
+	m.runWantedRecheck()
+}
+
+func (m *menubarApp) runWantedRecheck() {
+	m.mu.Lock()
+	ready := m.recheckWanted && !m.refreshing && !m.updating
+	m.mu.Unlock()
+	if ready {
+		m.refresh()
+	}
+}
+
+func (m *menubarApp) refreshAs(kind checkKind) {
 	m.mu.Lock()
 	if m.refreshing || m.updating {
 		m.mu.Unlock()
 		return
 	}
-	m.refreshing = true
+	m.refreshing, m.recheckWanted = true, false
 	m.openAtLogin = loginItemInstalled()
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
 		m.refreshing = false
 		m.mu.Unlock()
+		m.runWantedRecheck()
 	}()
 
 	if err := reclaimOrYieldMenubar(); err != nil {
@@ -166,13 +189,12 @@ func (m *menubarApp) refresh() {
 	m.publish("checking", 0)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	updatable, err := m.runCheck(ctx)
+	updatable, err := m.checkAs(ctx, kind)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "check: %v\n", err)
 		prev := m.snapshotDeferred()
 		kept := pruneDeferredOnCheckError(prev)
 		m.mu.Lock()
-		m.results = nil
 		nextDeferred := make(deferredUpdates, len(kept))
 		for oldRes, oldWait := range kept {
 			if m.deferred[oldRes] == oldWait {
@@ -189,7 +211,7 @@ func (m *menubarApp) refresh() {
 			}
 		}
 		m.mu.Unlock()
-		m.publish("upToDate", 0)
+		m.publish("", 0)
 		return
 	}
 	m.mu.Lock()
@@ -203,64 +225,70 @@ func (m *menubarApp) refresh() {
 }
 
 func (m *menubarApp) runCheck(ctx context.Context) ([]*checker.UpdateResult, error) {
-	cfg, err := config.Load(config.DefaultPath())
-	if err != nil {
-		return nil, fmt.Errorf("failed to load config: %w", err)
-	}
+	return m.checkAs(ctx, fullCheck)
+}
+
+func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.UpdateResult, error) {
 	runner := newRunner()
-	discovered, err := discoverAll(ctx, cfg, runner)
+	found := &listing{failed: map[string]bool{}}
+	checkedWith, err := config.Load(config.DefaultPath())
 	if err != nil {
+		err = fmt.Errorf("failed to load config: %w", err)
+	} else if found.items, err = menubarDiscover(ctx, checkedWith, runner, found.warn); err == nil && len(found.items) == 0 {
+		err = errors.New("no installed apps found")
+	}
+	m.mu.Lock()
+	if err != nil {
+		found.items, found.failed[appScan] = nil, true
+		found.merge(m.discovered)
+		m.settle(kind, found, nil, checkedWith, true)
+		m.mu.Unlock()
 		return nil, err
 	}
-	m.mu.Lock()
-	m.cfg = cfg
-	m.discovered = discovered
+	found.merge(m.discovered)
+	apps := updater.FilterIgnored(found.items, checkedWith)
+	m.cfg, m.discovered, m.appCount = checkedWith, found.items, len(apps)
 	m.openAtLogin = loginItemInstalled()
-	m.mu.Unlock()
-
-	apps := updater.FilterIgnored(discovered, cfg)
-	m.mu.Lock()
-	m.appCount = len(apps)
 	m.mu.Unlock()
 	m.publish("checking", 0)
 
-	checkers := menubarBuildCheckers(runner, cfg.ResolveGitHubToken())
+	apps = slices.DeleteFunc(apps, func(item *app.App) bool { return found.unlisted[keyOf(item)] })
+	checkers := menubarBuildCheckers(runner, checkedWith.ResolveGitHubToken())
 	var done int
-	results := updater.CheckAllProgress(ctx, apps, checkers, cfg.MaxConcurrentOrDefault(), func(*checker.UpdateResult) {
+	fresh := updater.CheckAllProgress(ctx, apps, checkers, checkedWith.MaxConcurrentOrDefault(), func(*checker.UpdateResult) {
 		done++
 		if done%5 == 0 || done == len(apps) {
 			m.publish("checking", done)
 		}
 	})
+	retry := found.needsRetry(fresh, checkedWith)
 
-	checkedWith := cfg
-	cfg, err = config.Load(config.DefaultPath())
+	actOn := fresh
+	if retry && kind == retryCheck {
+		actOn = nil
+	}
+	cfg, err := config.Load(config.DefaultPath())
 	if err != nil {
-		return nil, fmt.Errorf("failed to load config: %w", err)
+		_, _ = fmt.Fprintf(os.Stderr, "config: %v\n", err)
+		cfg, actOn = checkedWith, nil
 	}
 	waiting := make(deferredUpdates)
 	if cfg.YOLOMode {
-		backgroundBatch{waiting: waiting, checkedWith: checkedWith}.apply(ctx, cfg, results)
+		backgroundBatch{waiting: waiting, checkedWith: checkedWith}.apply(ctx, cfg, actOn)
 	}
-	writeCheckCache(cacheEntriesFromResults(results, cfg.IsPinned))
 
 	var updatable []*checker.UpdateResult
-	for _, result := range results {
-		result.ReleaseVendorFailure()
+	for _, result := range actOn {
 		if result.HasUpdate && result.Error == nil && !cfg.IsPinned(result.App.BundleID) && !cfg.IsIgnored(result.App.BundleID) {
 			updatable = append(updatable, result)
 		}
 	}
 	prev := m.snapshotDeferred()
-	preserved := preservedDeferredAfterRefresh(prev, waiting, results, cfg)
+	preserved := preservedDeferredAfterRefresh(prev, waiting, actOn, cfg)
 	m.mu.Lock()
 	m.cfg = cfg
-	m.results = results
-	for id, visual := range m.visuals {
-		if visual.recheckFailed {
-			delete(m.visuals, id)
-		}
-	}
+	m.settle(kind, found, fresh, checkedWith, retry)
+	cacheEntries := cacheEntriesFromResults(m.results, cfg.IsPinned)
 	for oldRes, oldWait := range preserved {
 		if m.deferred[oldRes] == oldWait && !hasDeferredMatch(waiting, oldRes.App) {
 			waiting[oldRes] = oldWait
@@ -274,6 +302,7 @@ func (m *menubarApp) runCheck(ctx context.Context) ([]*checker.UpdateResult, err
 		}
 	}
 	m.mu.Unlock()
+	writeCheckCache(cacheEntries)
 	return updatable, nil
 }
 
@@ -320,6 +349,9 @@ func (m *menubarApp) panelBuild(phase string, checked int) panelBuild {
 		checked:     checked,
 		openAtLogin: m.openAtLogin,
 		visuals:     m.visuals,
+		unchecked:   m.unchecked,
+		failed:      m.failedSources,
+		lastChecked: m.lastComplete,
 	}
 }
 
@@ -342,6 +374,7 @@ func (m *menubarApp) handleActions() {
 			m.mutate(func(cfg *config.Config) { cfg.Ignore(action.arg) })
 		case "unignore":
 			m.mutate(func(cfg *config.Config) { cfg.Unignore(action.arg) })
+			go m.recheck()
 		case "auto":
 			enable := action.arg == "1"
 			m.mutate(func(cfg *config.Config) { cfg.YOLOMode = enable })
@@ -428,6 +461,7 @@ func (m *menubarApp) runUpdates(ids []string) {
 	defer func() {
 		if !finished {
 			m.finishUpdate()
+			m.runWantedRecheck()
 		}
 	}()
 

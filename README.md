@@ -233,6 +233,19 @@ updater menubar run       # run the menu bar app in the foreground (debugging)
 
 The check interval follows `schedule_interval` from the config (same setting
 used by `updater schedule`).
+Time spent asleep counts toward it, and a new interval applies within a minute.
+
+A known update stays in the panel until that app or package is checked again, is
+removed, or is at another version. The panel says **Up to Date** only when every
+latest check succeeded and nothing has an update. Otherwise it says how many
+could not be checked, and when everything was last checked. If a package manager
+is installed but cannot list its packages, the ones it listed before count as
+not checked. A Mac without Homebrew skips those sources.
+
+If more than half the checks fail, or the apps or Homebrew packages cannot be
+listed, Updater retries after 2, 10 and 30 minutes, then hourly. A retry that
+fails the same way installs nothing.
+Use `updater check` to see individual errors.
 
 Updater appears in the same update list as other apps. Use its **Update** action,
 **Update All**, or **YOLO Mode** to install a new version. Internally, a helper waits
