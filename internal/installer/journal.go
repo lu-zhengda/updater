@@ -128,6 +128,7 @@ type install struct {
 
 func (in *install) incoming() string { return filepath.Join(in.Stage, "new", in.Bundle) }
 func (in *install) ready() string    { return filepath.Join(in.Stage, "ready", in.Bundle) }
+func (in *install) toolLock() string { return in.record + ".tool" }
 
 func inode(path string) (uint64, error) {
 	var stat unix.Stat_t
@@ -174,6 +175,7 @@ func unlockRecord(lock *os.File) {
 type claim struct {
 	app        string
 	resolveErr error
+	apps       []string
 	locks      []*os.File
 }
 
@@ -206,7 +208,7 @@ func (c *claim) lock(app string) error {
 	if err != nil {
 		return fmt.Errorf("could not record the update: %w", err)
 	}
-	c.locks = append(c.locks, lock)
+	c.apps, c.locks = append(c.apps, app), append(c.locks, lock)
 	return nil
 }
 
@@ -283,8 +285,9 @@ func loadInstall(record string) (*install, error) {
 	if err := json.Unmarshal(data, in); err != nil {
 		return nil, err
 	}
-	if recordPath(in.App) != record || filepath.Dir(in.Stage) != filepath.Dir(in.App) ||
-		!strings.HasPrefix(filepath.Base(in.Stage), stagePrefix) || !filepath.IsAbs(in.App) || filepath.Clean(in.App) != in.App ||
+	staged := filepath.Dir(in.Stage) == filepath.Dir(in.App) && strings.HasPrefix(filepath.Base(in.Stage), stagePrefix)
+	withoutCopy := in.Stage == "" && in.Tool && in.Ready == 0
+	if recordPath(in.App) != record || !staged && !withoutCopy || !filepath.IsAbs(in.App) || filepath.Clean(in.App) != in.App ||
 		filepath.Base(in.Bundle) != in.Bundle || in.Bundle == "." || in.Bundle == ".." || in.Health < healthMissing || in.Health > healthSigned {
 		return nil, fmt.Errorf("invalid install record %s", record)
 	}
@@ -475,22 +478,26 @@ func (in *install) putBack(ctx context.Context, now health, seen uint64) (bool, 
 	return true, nil
 }
 
-func (in *install) finish() error {
-	err := os.Rename(filepath.Join(in.Stage, "ready"), filepath.Join(in.Stage, "old"))
-	if err == nil || errors.Is(err, os.ErrNotExist) {
-		checkpoint("discarding")
-		err = removeStage(in.Stage)
-		checkpoint("discarded")
+func (in *install) finish() (err error) {
+	if in.Stage != "" {
+		err = os.Rename(filepath.Join(in.Stage, "ready"), filepath.Join(in.Stage, "old"))
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			checkpoint("discarding")
+			err = removeStage(in.Stage)
+			checkpoint("discarded")
+		}
 	}
-	if recordErr := os.Remove(in.record); recordErr != nil && !errors.Is(recordErr, os.ErrNotExist) {
-		err = errors.Join(err, recordErr)
+	for _, name := range []string{in.toolLock(), in.record} {
+		if removeErr := os.Remove(name); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			err = errors.Join(err, removeErr)
+		}
 	}
 	return err
 }
 
 func (in *install) cleanUp() {
 	if err := in.finish(); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "  could not remove app staging directory %s: %v\n", in.Stage, err)
+		_, _ = fmt.Fprintf(os.Stderr, "  could not clean up the update of %s: %v\n", in.Name, err)
 	}
 }
 
@@ -526,7 +533,8 @@ type AppBundle struct {
 // copy also survives a crash, and Recover finishes the job. An unattended
 // update does not start when no copy can be made. The installer must run with
 // the context that run receives, so that it holds the lock Recover looks for.
-// The app stays locked while run works, also when there is no copy.
+// The app stays locked until that installer exits, also when there is no copy
+// or Updater dies first.
 func (inst *Installer) KeepCopy(ctx context.Context, target AppBundle, run func(context.Context) error) error {
 	if inst == nil || target.Path == "" {
 		return run(ctx)
@@ -537,8 +545,8 @@ func (inst *Installer) KeepCopy(ctx context.Context, target AppBundle, run func(
 	}
 	defer claim.release()
 	err = claim.settleEarlier(ctx, inst.runner)
-	if errors.Is(err, ErrInstallBusy) || errors.Is(err, ErrAppDamaged) {
-		return err
+	if err != nil && !errors.Is(err, claim.resolveErr) {
+		return errors.Join(err, ctx.Err())
 	}
 	link := false
 	if err == nil {
@@ -548,7 +556,7 @@ func (inst *Installer) KeepCopy(ctx context.Context, target AppBundle, run func(
 		err = requireFreeSpace(target.Path)
 	}
 	if err == nil && link {
-		return runWithoutCopy(ctx, inst.runner, target, run)
+		return claim.runWithoutCopy(ctx, inst.runner, target, run)
 	}
 	var in *install
 	if err == nil {
@@ -568,19 +576,11 @@ func (inst *Installer) KeepCopy(ctx context.Context, target AppBundle, run func(
 			return fmt.Errorf("could not keep a copy of %s, so it was not updated: %w", target.Name, err)
 		}
 		_, _ = fmt.Fprintf(os.Stderr, "  warning: could not keep a copy of %s: %v\n", target.Name, err)
-		return runWithoutCopy(ctx, inst.runner, target, run)
+		return claim.runWithoutCopy(ctx, inst.runner, target, run)
 	}
-	defer func() { _ = tool.Close() }()
-	checkpoint("tool")
-	runErr := run(checker.WithInheritedFile(ctx, tool))
-	_ = tool.Close()
-	checkpoint("tool done")
-	if runErr != nil {
-		for deadline := time.Now().Add(toolExitWait); in.toolRunning(); time.Sleep(50 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				return fmt.Errorf("%w; its installer is still running", runErr)
-			}
-		}
+	runErr, running := in.runTool(ctx, tool, run)
+	if running {
+		return runErr
 	}
 	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
 	defer cancel()
@@ -595,6 +595,22 @@ func (inst *Installer) KeepCopy(ctx context.Context, target AppBundle, run func(
 	default:
 		return runErr
 	}
+}
+
+func (in *install) runTool(ctx context.Context, tool *os.File, run func(context.Context) error) (err error, running bool) {
+	defer func() { _ = tool.Close() }()
+	checkpoint("tool")
+	err = run(checker.WithInheritedFile(ctx, tool))
+	_ = tool.Close()
+	checkpoint("tool done")
+	if err != nil {
+		for deadline := time.Now().Add(toolExitWait); in.toolRunning(); time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				return fmt.Errorf("%w; its installer is still running", err), true
+			}
+		}
+	}
+	return err, false
 }
 
 func caskLink(target AppBundle) (bool, error) {
@@ -612,9 +628,22 @@ func caskLink(target AppBundle) (bool, error) {
 	return false, fmt.Errorf("%s is a link to %s", target.Path, app)
 }
 
-func runWithoutCopy(ctx context.Context, runner checker.CmdRunner, target AppBundle, run func(context.Context) error) error {
+func (c *claim) runWithoutCopy(ctx context.Context, runner checker.CmdRunner, target AppBundle, run func(context.Context) error) error {
 	before, beforeErr := bundleHealth(ctx, target.Path)
-	err := run(ctx)
+	records, tool, err := c.recordTool(target)
+	defer func() {
+		for _, in := range records {
+			in.cleanUp()
+		}
+	}()
+	if err != nil {
+		return err
+	}
+	err, running := records[0].runTool(ctx, tool, run)
+	if running {
+		records = nil
+		return err
+	}
 	ctx = context.WithoutCancel(ctx)
 	now, nowErr := bundleHealth(ctx, target.Path)
 	in := &install{App: target.Path, Cask: target.Cask}
@@ -622,6 +651,26 @@ func runWithoutCopy(ctx context.Context, runner checker.CmdRunner, target AppBun
 		return errors.Join(err, ErrAppDamaged)
 	}
 	return err
+}
+
+func (c *claim) recordTool(target AppBundle) (records []*install, tool *os.File, err error) {
+	for _, app := range c.apps {
+		in := &install{App: app, Name: target.Name, Cask: target.Cask, Bundle: filepath.Base(app), Tool: true, record: recordPath(app)}
+		if err := in.save(); err != nil {
+			return records, nil, fmt.Errorf("could not record the update: %w", err)
+		}
+		records = append(records, in)
+	}
+	if tool, err = records[0].lockTool(); err != nil {
+		return records, nil, err
+	}
+	for _, in := range records[1:] {
+		if err := os.Link(tool.Name(), in.toolLock()); err != nil {
+			_ = tool.Close()
+			return records, nil, fmt.Errorf("could not lock the update: %w", err)
+		}
+	}
+	return records, tool, nil
 }
 
 func requireFreeSpace(path string) error {
@@ -666,13 +715,17 @@ func (in *install) copyInstalled(ctx context.Context) (*os.File, error) {
 	if err := in.markReady(in.Health); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(in.Stage, "tool"), os.O_CREATE|os.O_RDWR, 0o600)
+	return in.lockTool()
+}
+
+func (in *install) lockTool() (*os.File, error) {
+	f, err := os.OpenFile(in.toolLock(), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("could not lock the update: %w", err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
-		return nil, err
+		return nil, fmt.Errorf("could not lock the update: %w", err)
 	}
 	return f, nil
 }
@@ -683,19 +736,26 @@ func (in *install) toolRunning() bool {
 			return true
 		}
 	}
-	f, err := os.Open(filepath.Join(in.Stage, "tool"))
+	f, err := os.Open(in.toolLock())
 	if err != nil {
 		return false
 	}
 	defer func() { _ = f.Close() }()
-	return errors.Is(syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB), syscall.EWOULDBLOCK)
+	return errors.Is(syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB), syscall.EWOULDBLOCK)
 }
 
 func (in *install) resume(ctx context.Context, runner checker.CmdRunner) (bool, error) {
+	if in.Tool && in.toolRunning() {
+		return false, ErrInstallBusy
+	}
+	if in.Stage == "" {
+		_ = in.finish()
+		return false, nil
+	}
 	if _, err := os.Stat(filepath.Dir(in.App)); err != nil {
 		return false, err
 	}
-	if in.Tool && in.toolRunning() || procs.InBundle(in.ready(), 0) > 0 {
+	if procs.InBundle(in.ready(), 0) > 0 {
 		return false, ErrInstallBusy
 	}
 	seen, err := inode(in.App)
@@ -790,6 +850,11 @@ func RestoreCopy(ctx context.Context, runner checker.CmdRunner, backup, path str
 	if err := claim.settleEarlier(ctx, runner); err != nil {
 		return err
 	}
+	original, err := os.Lstat(claim.app)
+	missing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !missing {
+		return err
+	}
 	in, err := claim.beginInstall(ctx, AppBundle{Path: path, Name: strings.TrimSuffix(filepath.Base(path), ".app")}, "", false)
 	if err != nil {
 		return err
@@ -813,13 +878,12 @@ func RestoreCopy(ctx context.Context, runner checker.CmdRunner, backup, path str
 	if err := in.markReady(saved); err != nil {
 		return err
 	}
-	original, err := os.Lstat(in.App)
-	if errors.Is(err, os.ErrNotExist) {
+	if missing {
 		checkpoint("swap")
-		return in.exchange(unix.RENAME_EXCL)
-	}
-	if err != nil {
-		return err
+		if err := in.exchange(unix.RENAME_EXCL); !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		return errAppChanged
 	}
 	keep, err = in.commit(ctx, original)
 	return err

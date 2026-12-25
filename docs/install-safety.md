@@ -20,11 +20,15 @@ and bundle ID, run on this Mac's processor and macOS version, have a main
 executable that can be run, and not be older. If the app is opened during the
 swap, the swap is undone. An undo or a restore checks first that the app at the
 path is still the one Updater saw there. If another installer has replaced it,
-that app stays.
+that app stays. A restore from backup looks before it copies anything, so an app
+that arrives, changes, or goes away while the copy is made also stops it.
 
 One lock per app covers every path in the table except the last two. It is held
 until the installer is done, also when the app is missing or is a link and no copy
-is made. A second update of the same app stops, and no update runs without the lock.
+is made. `brew`, `mas`, and PKG updates also write a record that leads to a lock the
+installer holds itself, so it stays in force when Updater is killed first. A second
+update of the same app stops, and no update runs without the lock or while an
+earlier record cannot be settled.
 
 An unattended update does not start when the disk has less free space than the
 size of the app plus 1 GB, or when no copy can be made. A manual one prints a
@@ -42,6 +46,7 @@ menu bar app reads them at each check, and every minute while one has to wait.
 | Direct update or rollback, not swapped yet | Deletes the staged app. The installed app is not touched. |
 | Direct update or rollback, swapped | Puts the old app back only when the app it placed is still there and broken. |
 | `brew`, `mas`, or PKG, app works | Deletes the copy. |
+| `brew`, `mas`, or PKG that ran without a copy | Waits for the installer, then deletes the record. It has nothing to put back. |
 | `brew`, `mas`, or PKG, app missing or cannot run | Puts the copy back. |
 | Same, but only the signature is broken | Leaves the app, which may be another version by now, and says to reinstall it. |
 | Missing, and Homebrew does not list the cask as installed | Leaves it missing and says so. |
@@ -72,6 +77,6 @@ on alone when `mas` is killed.
 - The check before an undo or a restore and the swap after it are two steps. Another installer that writes in the instant between them is not seen.
 - Two macOS users who update the same app at the same time are not kept apart.
 
-`internal/installer/fault_test.go` and `recovery_test.go` inject a fault at every
+`fault_test.go`, `recovery_test.go`, `blockers_test.go`, and `races_test.go` in `internal/installer` inject a fault at every
 step of these paths. They use fixture apps and stand in for `brew`, `mas`, and
 `installer` with fakes.
