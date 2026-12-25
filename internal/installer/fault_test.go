@@ -1,6 +1,8 @@
 package installer
 
 import (
+	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"howett.net/plist"
 )
 
 const (
@@ -472,8 +476,8 @@ func TestFaultCaskLinkedOutOfCaskroom(t *testing.T) {
 }
 
 type faultVolume struct {
-	image, mount string
-	attached     bool
+	image, mount, device string
+	attached             bool
 }
 
 func attachVolume(t *testing.T, format string) *faultVolume {
@@ -484,40 +488,65 @@ func attachVolume(t *testing.T, format string) *faultVolume {
 	}
 	v := &faultVolume{image: filepath.Join(dir, "disk.dmg"), mount: filepath.Join(dir, "volume")}
 	hdiutil(t, "create", "-size", "48m", "-fs", format, "-volname", "UpdaterFault", v.image)
-	v.attach(t)
 	t.Cleanup(func() {
 		if v.attached {
-			hdiutil(t, "detach", "-force", v.mount)
+			hdiutil(t, "detach", "-force", v.detachTarget())
 		}
 	})
+	v.attach(t)
 	return v
 }
 
 func (v *faultVolume) attach(t *testing.T) {
 	t.Helper()
-	hdiutil(t, "attach", "-nobrowse", "-owners", "on", "-mountpoint", v.mount, v.image)
+	out := hdiutil(t, "attach", "-plist", "-nobrowse", "-owners", "on", "-mountpoint", v.mount, v.image)
 	v.attached = true
+	v.device = ""
+	var info struct {
+		Entities []struct {
+			Device  string `plist:"dev-entry"`
+			Content string `plist:"content-hint"`
+		} `plist:"system-entities"`
+	}
+	if _, err := plist.Unmarshal(out, &info); err != nil {
+		t.Fatalf("decode hdiutil attach: %v", err)
+	}
+	for _, entity := range info.Entities {
+		if strings.HasSuffix(entity.Content, "_partition_scheme") {
+			v.device = entity.Device
+			break
+		}
+	}
+}
+
+func (v *faultVolume) detachTarget() string {
+	return cmp.Or(v.device, v.mount)
 }
 
 func (v *faultVolume) detach(t *testing.T) {
 	t.Helper()
-	hdiutil(t, "detach", v.mount)
+	hdiutil(t, "detach", v.detachTarget())
 	v.attached = false
 }
 
-func hdiutil(t *testing.T, args ...string) {
+func hdiutil(t *testing.T, args ...string) []byte {
 	t.Helper()
+	var stderr bytes.Buffer
 	var out []byte
 	var err error
 	for attempt := range 6 {
-		if out, err = exec.Command("/usr/bin/hdiutil", args...).CombinedOutput(); err == nil || !strings.Contains(string(out), "busy") {
+		stderr.Reset()
+		cmd := exec.Command("/usr/bin/hdiutil", args...)
+		cmd.Stderr = &stderr
+		if out, err = cmd.Output(); err == nil || !strings.Contains(stderr.String(), "busy") {
 			break
 		}
 		time.Sleep(time.Duration(attempt+1) * time.Second)
 	}
 	if err != nil {
-		t.Fatalf("hdiutil %s: %s: %v", args[0], out, err)
+		t.Fatalf("hdiutil %s: %s: %v", args[0], stderr.String(), err)
 	}
+	return out
 }
 
 const (
@@ -665,6 +694,14 @@ func TestFaultDiskFull(t *testing.T) {
 		})
 	}
 }
+
+func TestFaultCleanupAfterUnmount(t *testing.T) {
+	v := attachVolume(t, "APFS")
+	if out, err := exec.Command("/usr/sbin/diskutil", "unmount", v.mount).CombinedOutput(); err != nil {
+		t.Fatalf("unmount: %s: %v", out, err)
+	}
+}
+
 func TestFaultOtherVolume(t *testing.T) {
 	t.Parallel()
 	volume := attachVolume(t, "APFS")
