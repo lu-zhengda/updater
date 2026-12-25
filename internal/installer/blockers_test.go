@@ -90,7 +90,7 @@ func TestFaultRollbackRefusesUnexecutableBackup(t *testing.T) {
 
 func TestFaultUndoLeavesOtherInstallAlone(t *testing.T) {
 	t.Parallel()
-	const other = "install another version"
+	const other, inPlace = "install another version", "update in place"
 	for name, tt := range map[string]struct {
 		actions map[string]string
 		want    string
@@ -99,6 +99,8 @@ func TestFaultUndoLeavesOtherInstallAlone(t *testing.T) {
 		"replaced after a failed check":       {map[string]string{"swapped": "corrupt app", "undo": other}, "macos"},
 		"replaced while the old version runs": {map[string]string{"swap": "open app", "swapped": other}, "macos"},
 		"replaced before the undo":            {map[string]string{"swap": "open app", "undo": other}, "macos"},
+		"updated after a failed check":        {map[string]string{"swapped": "corrupt app", "undo": inPlace}, "macos"},
+		"updated before the undo":             {map[string]string{"swap": "open app", "undo": inPlace}, "macos"},
 		"deleted after the swap":              {map[string]string{"swapped": "delete app"}, "missing"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -121,16 +123,20 @@ func TestFaultUndoLeavesOtherInstallAlone(t *testing.T) {
 
 func TestFaultPutBackLeavesOtherInstallAlone(t *testing.T) {
 	t.Parallel()
-	for name, brew := range map[string]string{"broken": brewFailsHalf, "missing": brewFailsMissing} {
+	for name, tt := range map[string]struct{ brew, action string }{
+		"broken":           {brewFailsHalf, "install another version"},
+		"missing":          {brewFailsMissing, "install another version"},
+		"updated in place": {brewFailsHalf, "update in place"},
+	} {
 		for _, crashed := range []bool{false, true} {
 			s := newSandbox(t, "tool", "new")
-			s.plan.Brew = brew
+			s.plan.Brew = tt.brew
 			if crashed {
 				s.plan.Kill = "tool done"
 				runFault(t, s.plan)
 				s.plan.Mode, s.plan.Kill = "recover", ""
 			}
-			s.plan.Action["put back"] = "install another version"
+			s.plan.Action["put back"] = tt.action
 			if r := runFault(t, s.plan); !r.Busy || r.Restored {
 				t.Errorf("%s, crashed=%v: got %+v, want busy", name, crashed, r)
 			}

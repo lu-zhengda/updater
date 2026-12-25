@@ -21,12 +21,16 @@ executable that can be run, and not be older. If the app is opened during the
 swap, the swap is undone. An undo or a restore checks first that the app at the
 path is still the one Updater saw there. If another installer has replaced it,
 that app stays. A restore from backup looks before it copies anything, so an app
-that arrives, changes, or goes away while the copy is made also stops it.
+that arrives, changes, or goes away while the copy is made also stops it. Each of
+these checks, and the one before a direct swap, compares every file in the app by
+identity, mode, size, and change time, so an update written into the same app
+folder counts as a change.
 
 One lock per app covers every path in the table except the last two. It is held
 until the installer is done, also when the app is missing or is a link and no copy
 is made. `brew`, `mas`, and PKG updates also write a record that leads to a lock the
-installer holds itself, so it stays in force when Updater is killed first. A second
+installer holds itself, so it stays in force when Updater is killed first, and when
+the command ends, with or without an error, while a child it started still works. A second
 update of the same app stops, and no update runs without the lock or while an
 earlier record cannot be settled.
 
@@ -51,6 +55,7 @@ menu bar app reads them at each check, and every minute while one has to wait.
 | Same, but only the signature is broken | Leaves the app, which may be another version by now, and says to reinstall it. |
 | Missing, and Homebrew does not list the cask as installed | Leaves it missing and says so. |
 | Missing, and Homebrew does not answer | Leaves it missing, says so, and keeps the copy for the next try. |
+| The record cannot be read | Keeps the record and the copy, and says so. No update or rollback of that app starts until it can be read. |
 | The broken app is open, its installer is still running, or the two minutes for all records are over | Waits. |
 
 "Cannot run" means `Info.plist`, the bundle ID, or the main executable is missing, or the main
@@ -74,6 +79,8 @@ on alone when `mas` is killed.
 - HFS+ and other volumes without an atomic swap refuse direct updates, unattended `brew`, `mas`, and PKG updates, and a rollback over an installed app.
 - A rollback killed before its swap leaves the app as it was, also when it was missing. Run it again.
 - A killed update can leave its disk image mounted.
+- An app that writes into its own bundle while it is updated stops the update. Try again.
+- A process that `brew` starts and leaves running can hold the lock. The app then counts as busy until that process ends.
 - The check before an undo or a restore and the swap after it are two steps. Another installer that writes in the instant between them is not seen.
 - Two macOS users who update the same app at the same time are not kept apart.
 

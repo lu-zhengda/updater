@@ -340,6 +340,7 @@ func TestFaultToolBreaksApp(t *testing.T) {
 		{"fails with the app half written", brewFailsHalf, "old", true},
 		{"fails with an empty app", `rm -rf "$1"; mkdir "$1"; exit 1`, "old", true},
 		{"reports success with the app missing", `rm -rf "$1"`, "old", true},
+		{"reports success before its child is done", `rm -rf "$1"; (sleep 1; cp -R "$2" "$1") >/dev/null 2>&1 & exit 0`, "new", false},
 		{"reports success without execute access", brewWorks + `; chmod 644 "$1/Contents/MacOS/Fixture"`, "old", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

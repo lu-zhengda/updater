@@ -1,6 +1,7 @@
 package installer
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,7 +49,7 @@ func TestFaultRollbackLeavesOtherInstallAlone(t *testing.T) {
 	}
 }
 
-func TestFaultToolOutlivesUpdaterWithoutCopy(t *testing.T) {
+func TestFaultToolOutlivesCommand(t *testing.T) {
 	t.Parallel()
 	const (
 		hold    = `while [ ! -e "$3/go" ]; do sleep 0.05; done; `
@@ -75,6 +76,10 @@ func TestFaultToolOutlivesUpdaterWithoutCopy(t *testing.T) {
 		"other link":                  {func(s *sandbox) { s.linkApp(filepath.Join(s.plan.Root, "Real", "Fixture.app")) }, `mv "$1" "$3/Aside.app"; kill -9 $PPID; ` + hold + restore + done, true, false},
 		"cask link, old version gone": {link, `mv "$1" "$3/Aside.app"; mv "$3/Caskroom/fixture/1.0" "$3/Caskroom/fixture/2.0"; kill -9 $PPID; ` + hold + `ln -s "$3/Caskroom/fixture/2.0/Fixture.app" "$1"` + done, true, true},
 		"brew fails, its child works": {link, `mv "$1" "$3/Aside.app"; (` + hold + restore + done + `) >/dev/null 2>&1 & exit 1`, false, true},
+		"brew works, its child too":   {link, `mv "$1" "$3/Aside.app"; (` + hold + restore + done + `) >/dev/null 2>&1 & exit 0`, false, true},
+		"missing app, brew works":     {remove, `(` + hold + `cp -R "$2" "$1"` + done + `) >/dev/null 2>&1 & exit 0`, false, false},
+		"copied app, brew works":      {func(*sandbox) {}, `rm -rf "$1"; (` + hold + `cp -R "$2" "$1"` + done + `) >/dev/null 2>&1 & exit 0`, false, false},
+		"copied app, brew fails":      {func(*sandbox) {}, `rm -rf "$1"; (` + hold + `cp -R "$2" "$1"` + done + `) >/dev/null 2>&1 & exit 1`, false, false},
 		"system installer":            {remove, `"$3/installer" wait >/dev/null 2>&1 3>&- & echo $! > "$3/installer.pid"; (` + hold + `kill -9 $(cat "$3/installer.pid"); cp -R "$2" "$1"` + done + `) >/dev/null 2>&1 3>&- & kill -9 $PPID`, true, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -150,4 +155,121 @@ func TestFaultManualUpdateKeepsEarlierCopy(t *testing.T) {
 	}
 	s.wantApp("after the next start", "old")
 	s.wantClean()
+}
+
+func TestFaultInPlaceUpdateStopsSwap(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"restore", "direct"} {
+		for _, step := range []string{"copied", "ready", "swap"} {
+			t.Run(mode+" "+step, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t, mode, "new")
+				s.plan.Action[step] = "update in place"
+				if r := runFault(t, s.plan); !strings.Contains(r.Err, "changed during the update") || r.Restored || r.Rollback {
+					t.Errorf("got %+v, want a refused swap", r)
+				}
+				s.wantApp("after the refused swap", "macos")
+				if r := s.nextStart(); r.Recovered != 0 {
+					t.Errorf("recovery = %+v", r)
+				}
+				s.wantApp("after the next start", "macos")
+				s.wantClean()
+			})
+		}
+	}
+}
+
+func TestObserveSeesRewrittenFile(t *testing.T) {
+	app := filepath.Join(t.TempDir(), "Fixture.app")
+	name := filepath.Join(app, "Contents", "Info.plist")
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(data []byte) snapshot {
+		date := time.Unix(1, 0)
+		if err := os.WriteFile(name, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(name, date, date); err != nil {
+			t.Fatal(err)
+		}
+		seen, err := observe(app)
+		if err != nil || seen.inode == 0 {
+			t.Fatalf("observe = %v, %v", seen, err)
+		}
+		return seen
+	}
+	before := write([]byte("1.0"))
+	if data, err := os.ReadFile(name); err != nil || !bytes.Equal(data, []byte("1.0")) {
+		t.Fatalf("read %q, %v", data, err)
+	}
+	if again, err := observe(app); err != nil || again != before {
+		t.Errorf("an untouched app looks changed: %v", err)
+	}
+	if write([]byte("2.0")) == before {
+		t.Error("a file rewritten with the same size and date was not seen")
+	}
+}
+
+func TestFaultFinishedToolIgnoresOtherSystemInstaller(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t, "tool", "new")
+	if out, err := exec.Command("/bin/cp", filepath.Join(s.plan.New, "Contents", "MacOS", "Fixture"), filepath.Join(s.plan.Root, "installer")).CombinedOutput(); err != nil {
+		t.Fatalf("cp: %s: %v", out, err)
+	}
+	s.plan.Brew = `"$3/installer" wait >/dev/null 2>&1 3>&- & echo $! > "$3/installer.pid"; ` + brewWorks
+	if r := runFault(t, s.plan); r.Err != "" {
+		t.Errorf("got %+v, want success while another app is being installed", r)
+	}
+	s.wantApp("after the update", "new")
+	s.wantClean()
+}
+
+func TestFaultUnreadableRecordKeepsCopy(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("requires an unprivileged account")
+	}
+	for _, mode := range []string{"tool", "direct", "restore", "recover"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t, "tool", "new")
+			s.plan.Attend, s.plan.Kill, s.plan.Brew = true, "tool done", brewFailsMissing
+			runFault(t, s.plan)
+			records := mustGlob(t, filepath.Join(s.plan.Root, "state", "installs", "*.json"))
+			if len(records) != 1 {
+				t.Fatalf("records = %v", records)
+			}
+			before, err := os.ReadFile(records[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(records[0], 0); err != nil {
+				t.Fatal(err)
+			}
+			second := s.plan
+			second.Mode, second.Kill, second.Brew = mode, "", `touch "$3/ran"`
+			for range 2 {
+				r := runFault(t, second)
+				if refused := strings.Contains(r.Err, "cannot be read"); refused == (mode == "recover") || r.Busy != (mode == "recover") {
+					t.Errorf("got %+v, want nothing done while the record cannot be read", r)
+				}
+			}
+			if exists(filepath.Join(s.plan.Root, "ran")) {
+				t.Error("the installer ran over an unreadable record")
+			}
+			s.wantApp("while the record cannot be read", "missing")
+			if err := os.Chmod(records[0], 0o600); err != nil {
+				t.Fatalf("the record is gone: %v", err)
+			}
+			if after, err := os.ReadFile(records[0]); err != nil || !bytes.Equal(before, after) {
+				t.Errorf("the record changed: %v", err)
+			}
+			if r := s.nextStart(); !r.Restored {
+				t.Errorf("recovery = %+v, want the saved copy back", r)
+			}
+			s.wantApp("after the record can be read", "old")
+			s.wantClean()
+		})
+	}
 }

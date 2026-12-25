@@ -129,6 +129,9 @@ func (p *faultPlan) at(step string) {
 	case "install another version":
 		must(os.RemoveAll(p.App))
 		must(exec.Command("/bin/cp", "-ac", filepath.Join(filepath.Dir(filepath.Dir(p.New)), "macos", "Fixture.app"), p.App).Run())
+	case "update in place":
+		must(os.RemoveAll(filepath.Join(p.App, "Contents")))
+		must(exec.Command("/bin/cp", "-ac", filepath.Join(filepath.Dir(filepath.Dir(p.New)), "macos", "Fixture.app", "Contents"), p.App).Run())
 	case "remove execute access":
 		must(os.Chmod(filepath.Join(p.App, "Contents", "MacOS", "Fixture"), 0o644))
 	case "corrupt app", "corrupt app and lock folder":

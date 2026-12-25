@@ -362,7 +362,7 @@ func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string
 			in.cleanUp()
 		}
 	}()
-	original, statErr := os.Lstat(in.App)
+	original, statErr := observe(in.App)
 	staging := in.incoming()
 
 	if _, err := inst.runner.Run(ctx, "cp", "-a", srcBundle, staging); err != nil {
