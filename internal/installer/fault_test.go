@@ -485,7 +485,6 @@ func attachVolume(t *testing.T, format string) *faultVolume {
 	v := &faultVolume{image: filepath.Join(dir, "disk.dmg"), mount: filepath.Join(dir, "volume")}
 	hdiutil(t, "create", "-size", "48m", "-fs", format, "-volname", "UpdaterFault", v.image)
 	v.attach(t)
-	// One cleanup owns the image across eject and reattach.
 	t.Cleanup(func() {
 		if v.attached {
 			hdiutil(t, "detach", "-force", v.mount)
