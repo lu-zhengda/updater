@@ -98,6 +98,7 @@ func TestFaultUndoLeavesOtherInstallAlone(t *testing.T) {
 		"replaced after the swap":             {map[string]string{"swapped": other}, "macos"},
 		"replaced after a failed check":       {map[string]string{"swapped": "corrupt app", "undo": other}, "macos"},
 		"replaced while the old version runs": {map[string]string{"swap": "open app", "swapped": other}, "macos"},
+		"updated while the old version runs":  {map[string]string{"swap": "open app", "swapped": inPlace}, "macos"},
 		"replaced before the undo":            {map[string]string{"swap": "open app", "undo": other}, "macos"},
 		"updated after a failed check":        {map[string]string{"swapped": "corrupt app", "undo": inPlace}, "macos"},
 		"updated before the undo":             {map[string]string{"swap": "open app", "undo": inPlace}, "macos"},

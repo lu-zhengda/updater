@@ -415,6 +415,10 @@ func (in *install) exchangeBack(flags uint32, seen snapshot) (err error) {
 func (in *install) commit(ctx context.Context, original snapshot) (keep bool, err error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
 	defer cancel()
+	staged, err := observe(in.ready())
+	if err != nil {
+		return false, fmt.Errorf("failed to inspect the staged app: %w", err)
+	}
 	checkpoint("swap")
 	current, err := observe(in.App)
 	if err != nil {
@@ -437,8 +441,9 @@ func (in *install) commit(ctx context.Context, original snapshot) (keep bool, er
 	if err != nil {
 		return true, &installError{err: fmt.Errorf("could not inspect the new version: %w", err), mayHaveModified: true}
 	}
-	if procs.InBundle(in.ready(), 0) > 0 && procs.InBundle(in.App, 0) == 0 {
-		return in.undo(seen, "the app was opened during the update", ErrAppOpened)
+	opened := procs.InBundle(in.ready(), 0) > 0 && procs.InBundle(in.App, 0) == 0
+	if opened && seen == staged {
+		return in.undo(staged, "the app was opened during the update", ErrAppOpened)
 	}
 	got, err := bundleHealth(ctx, in.App)
 	var placed uint64
@@ -450,6 +455,9 @@ func (in *install) commit(ctx context.Context, original snapshot) (keep bool, er
 	}
 	if err != nil {
 		return in.undo(seen, fmt.Sprintf("the new version failed its check: %v", err), fmt.Errorf("the new version failed its check and %w: %w", ErrRestored, err))
+	}
+	if opened {
+		return procs.InBundle(in.ready(), 0) > 0, errAppChanged
 	}
 	checkpoint("verified")
 	return procs.InBundle(in.ready(), 0) > 0, nil

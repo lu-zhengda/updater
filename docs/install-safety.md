@@ -18,9 +18,10 @@ Manual and unattended updates use the same steps unless a row says otherwise.
 Before a direct swap the new app must match the installed one in signature, team,
 and bundle ID, run on this Mac's processor and macOS version, have a main
 executable that can be run, and not be older. If the app is opened during the
-swap, the swap is undone. An undo or a restore checks first that the app at the
-path is still the one Updater saw there. If another installer has replaced it,
-that app stays. A restore from backup looks before it copies anything, so an app
+swap, the swap is undone, but only while the app at the path still matches the
+verified copy as it was before the swap. Any other undo or restore checks first
+that the app at the path is still the one Updater saw there. If another installer
+has replaced it, that app stays. A restore from backup looks before it copies anything, so an app
 that arrives, changes, or goes away while the copy is made also stops it. Each of
 these checks, and the one before a direct swap, compares every file in the app by
 identity, mode, size, and change time, so an update written into the same app

@@ -170,6 +170,14 @@ func TestFaultNewVersionDamagedInPlace(t *testing.T) {
 			s.wantClean()
 
 			s = newSandbox(t, "direct", "new")
+			s.plan.Action["swap"], s.plan.Action["swapped"] = "open app", action
+			if r := runFault(t, s.plan); !r.Restored {
+				t.Errorf("got %+v, want the previous version back while it runs", r)
+			}
+			s.wantApp("after the failed check while the old version runs", "old")
+			s.wantClean()
+
+			s = newSandbox(t, "direct", "new")
 			s.plan.Action["swapped"] = action
 			s.plan.Kill = "swapped"
 			runFault(t, s.plan)
