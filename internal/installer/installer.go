@@ -24,7 +24,6 @@ import (
 	"github.com/lu-zhengda/updater/internal/checker"
 	"github.com/lu-zhengda/updater/internal/signing"
 	"github.com/lu-zhengda/updater/internal/useragent"
-	"golang.org/x/sys/unix"
 )
 
 const maxDownloadSize int64 = 4 << 30 // 4 GiB
@@ -86,6 +85,11 @@ func (inst *Installer) Install(ctx context.Context, downloadURL, appPath, appNam
 // InstallWithPackageHint downloads the update from downloadURL and installs it,
 // preferring pkgHint when a mounted DMG contains a macOS installer package.
 func (inst *Installer) InstallWithPackageHint(ctx context.Context, downloadURL, appPath, appName, expectedDigest, pkgHint string, beforeReplace func()) error {
+	if !inst.AllowAuthorizationPrompt {
+		if err := requireFreeSpace(appPath); err != nil {
+			return err
+		}
+	}
 	tmpDir, err := os.MkdirTemp("", "updater-install-*")
 	if err != nil {
 		return fmt.Errorf("failed to create temp dir: %w", err)
@@ -337,21 +341,29 @@ func rejectSymlinkOrSpecial(path string) error {
 
 // replaceApp swaps the verified staged copy and the installed bundle atomically.
 func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string, beforeReplace func()) error {
-	stagingDir, err := os.MkdirTemp(filepath.Dir(appPath), ".updater-staging-*")
+	claim, err := claimApp(appPath)
 	if err != nil {
-		if errors.Is(err, os.ErrPermission) {
-			return fmt.Errorf("%w: %w", ErrAppManagement, err)
-		}
-		return fmt.Errorf("failed to create app staging directory: %w", err)
+		return err
 	}
-	defer func() {
-		if err := os.RemoveAll(stagingDir); err != nil {
-			fmt.Fprintf(os.Stderr, "  could not remove app staging directory %s: %v\n", stagingDir, err)
-		}
-	}()
+	defer claim.release()
+	if err := claim.settleEarlier(ctx, inst.runner); err != nil {
+		return err
+	}
+	target := AppBundle{Path: appPath, Name: strings.TrimSuffix(filepath.Base(appPath), ".app")}
 	// Preserve the bundle's name: macOS uses it to resolve the executable in
 	// signed apps such as Muse that omit CFBundleExecutable.
-	staging := filepath.Join(stagingDir, filepath.Base(srcBundle))
+	in, err := claim.beginInstall(ctx, target, filepath.Base(srcBundle), false)
+	if err != nil {
+		return err
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			in.cleanUp()
+		}
+	}()
+	original, statErr := observe(in.App)
+	staging := in.incoming()
 
 	if _, err := inst.runner.Run(ctx, "cp", "-a", srcBundle, staging); err != nil {
 		return fmt.Errorf("failed to stage new app: %w", err)
@@ -368,6 +380,15 @@ func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string
 	if err := inst.verifier.VerifyReplacementApp(ctx, appPath, staging); err != nil {
 		return fmt.Errorf("downloaded app failed security verification: %w", err)
 	}
+	if statErr != nil {
+		return fmt.Errorf("failed to inspect installed app: %w", statErr)
+	}
+	if !runnableBundle(staging) {
+		return errors.New("the downloaded app cannot be opened: its main executable is missing or not executable")
+	}
+	if err := in.markReady(healthSigned); err != nil {
+		return err
+	}
 	if inst.BeforeInstall != nil {
 		if err := inst.BeforeInstall(); err != nil {
 			return err
@@ -378,13 +399,13 @@ func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := unix.RenamexNp(staging, appPath, unix.RENAME_SWAP); err != nil {
-		if errors.Is(err, os.ErrPermission) {
-			return fmt.Errorf("%w: %w", ErrAppManagement, err)
+	keep, err = in.commit(ctx, original)
+	if errors.Is(err, ErrAppOpened) && inst.BeforeInstall != nil {
+		if deferred := inst.BeforeInstall(); deferred != nil {
+			return deferred
 		}
-		return fmt.Errorf("failed to swap app bundle: %w", err)
 	}
-	return nil
+	return err
 }
 
 // extractMountPoint finds the /Volumes/... path in hdiutil output.
@@ -630,6 +651,17 @@ func (inst *Installer) installPKG(ctx context.Context, pkgPath, appPath string) 
 	if err := inst.verifier.VerifyInstallerPackage(ctx, appPath, pkgPath); err != nil {
 		return fmt.Errorf("downloaded package failed security verification: %w", err)
 	}
+	if !inst.AllowAuthorizationPrompt {
+		// platform: sudo -l only reports whether sudo would run the command.
+		if out, err := inst.runner.Run(ctx, "/usr/bin/sudo", "-n", "-l", "/usr/sbin/installer", "-pkg", pkgPath, "-target", "/"); isSudoAuthFailure(out, err) {
+			return fmt.Errorf("%w; run the update manually", ErrPackageAuthorization)
+		}
+	}
+	target := AppBundle{Path: appPath, Name: strings.TrimSuffix(filepath.Base(appPath), ".app")}
+	return inst.KeepCopy(ctx, target, func(ctx context.Context) error { return inst.runPKG(ctx, pkgPath) })
+}
+
+func (inst *Installer) runPKG(ctx context.Context, pkgPath string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -658,8 +690,7 @@ func (inst *Installer) installPKG(ctx context.Context, pkgPath, appPath string) 
 	}
 	out, err := inst.runner.Run(ctx, "/usr/bin/sudo", "-n", "/usr/sbin/installer", "-pkg", pkgPath, "-target", "/")
 	if err != nil {
-		var exit *exec.ExitError
-		if len(out) == 0 && errors.As(err, &exit) && isSudoAuthError(string(exit.Stderr)) {
+		if isSudoAuthFailure(out, err) {
 			return fmt.Errorf("%w; run the update manually", ErrPackageAuthorization)
 		}
 		return &installError{err: fmt.Errorf("failed to install PKG: %w", err), mayHaveModified: true}
@@ -667,7 +698,12 @@ func (inst *Installer) installPKG(ctx context.Context, pkgPath, appPath string) 
 	return nil
 }
 
-func isSudoAuthError(stderr string) bool {
+func isSudoAuthFailure(out []byte, err error) bool {
+	var exit *exec.ExitError
+	if len(out) != 0 || !errors.As(err, &exit) {
+		return false
+	}
+	stderr := string(exit.Stderr)
 	return strings.Contains(stderr, "sudo: a password is required") ||
 		strings.Contains(stderr, "sudo: a terminal is required") ||
 		strings.Contains(stderr, "sudo: no askpass program specified") ||

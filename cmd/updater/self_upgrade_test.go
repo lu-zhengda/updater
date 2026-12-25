@@ -24,6 +24,7 @@ import (
 	"github.com/lu-zhengda/updater/internal/checker"
 	"github.com/lu-zhengda/updater/internal/config"
 	"github.com/lu-zhengda/updater/internal/history"
+	"github.com/lu-zhengda/updater/internal/installer"
 	"github.com/lu-zhengda/updater/internal/updater"
 	versionpkg "github.com/lu-zhengda/updater/internal/version"
 	"howett.net/plist"
@@ -100,7 +101,14 @@ func TestMain(m *testing.M) {
 		time.Sleep(time.Minute)
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	dir, err := os.MkdirTemp("", "updater-installs-*")
+	if err != nil {
+		os.Exit(2)
+	}
+	installer.InstallsDir = func() string { return dir }
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }
 
 func probeUpdateLockHeld(t *testing.T) {

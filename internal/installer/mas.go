@@ -70,7 +70,9 @@ func (inst *Installer) UpdateAppStoreApp(ctx context.Context, target *app.App, l
 		return "", fmt.Errorf("could not extract mas: %w", err)
 	}
 	binary := filepath.Join(expanded, "mas.pkg/Payload/usr/local/opt/mas/libexec/bin/mas")
-	updateErr := inst.authorizeMASUpdate(ctx, target, binary, artifact)
+	updateErr := inst.KeepCopy(ctx, AppBundle{Path: target.Path, Name: target.Name}, func(ctx context.Context) error {
+		return inst.authorizeMASUpdate(ctx, target, binary, artifact)
+	})
 	after, err := target.InstalledVersion()
 	if updateErr != nil {
 		if err == nil && version.IsNewer(before, after) {

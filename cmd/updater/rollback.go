@@ -37,11 +37,13 @@ func runRollback(cmd *cobra.Command, args []string) error {
 		if len(args) > 0 {
 			return errors.New("cannot specify app name with --all")
 		}
+		recoverInstalls(cmd.Context())
 		return rollbackAll(cmd, useJSON)
 	}
 	if len(args) == 0 {
 		return errors.New("app name required (or use --all)")
 	}
+	recoverInstalls(cmd.Context())
 	return rollbackSingle(cmd, joinAppNameArgs(args), useJSON)
 }
 

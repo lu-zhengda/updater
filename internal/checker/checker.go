@@ -3,6 +3,7 @@ package checker
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -59,7 +60,19 @@ type RealCmdRunner struct{}
 
 // Run returns stdout and captures stderr in ExitError without displaying it.
 func (r *RealCmdRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).Output()
+	cmd := exec.CommandContext(ctx, name, args...)
+	if f, ok := ctx.Value(inheritedFile{}).(*os.File); ok {
+		cmd.ExtraFiles = []*os.File{f}
+	}
+	return cmd.Output()
+}
+
+type inheritedFile struct{}
+
+// WithInheritedFile returns a context whose commands inherit f. A lock on f then
+// lasts until they, and the children that keep the descriptor, exit.
+func WithInheritedFile(ctx context.Context, f *os.File) context.Context {
+	return context.WithValue(ctx, inheritedFile{}, f)
 }
 
 // MockCmdRunner returns canned responses for testing.

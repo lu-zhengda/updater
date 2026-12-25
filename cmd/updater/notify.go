@@ -37,6 +37,7 @@ func init() {
 
 func runNotify(cmd *cobra.Command, _ []string) error {
 	ctx := cmd.Context()
+	recoverInstalls(ctx)
 	useJSON := jsonOutputEnabled(flagNotifyJSON)
 
 	cfg, err := config.Load(config.DefaultPath())

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/lu-zhengda/updater/internal/architecture"
+	"howett.net/plist"
 )
 
 // lipoVerifyArchArgs is the argv lipo must receive. The executable is the
@@ -20,6 +21,42 @@ func lipoVerifyArchArgs(binary string) []string {
 		arch = "x86_64"
 	}
 	return []string{binary, "-verify_arch", arch}
+}
+
+func writeInfoPlist(t *testing.T, bundle, id, version, minimum string) {
+	t.Helper()
+	data, err := plist.Marshal(map[string]string{
+		"CFBundleIdentifier": id, "CFBundleShortVersionString": version, "LSMinimumSystemVersion": minimum,
+	}, plist.XMLFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(bundle, "Contents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "Contents", "Info.plist"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReplacementInfo(t *testing.T) {
+	for _, tt := range []struct{ name, id, version, minimum, want string }{
+		{"newer", "com.example.app", "2.0", "11.0", ""},
+		{"same version", "com.example.app", "1.5", "", ""},
+		{"older", "com.example.app", "1.4", "", "older than installed"},
+		{"other bundle ID", "com.example.other", "2.0", "", "does not match installed bundle ID"},
+		{"newer macOS", "com.example.app", "2.0", "99.0", "needs macOS 99.0"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			installed, candidate := filepath.Join(t.TempDir(), "A.app"), filepath.Join(t.TempDir(), "A.app")
+			writeInfoPlist(t, installed, "com.example.app", "1.5", "")
+			writeInfoPlist(t, candidate, tt.id, tt.version, tt.minimum)
+			err := checkReplacementInfo(installed, candidate)
+			if (tt.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tt.want)) {
+				t.Fatalf("got %v, want %q", err, tt.want)
+			}
+		})
+	}
 }
 
 func TestParseCodeIdentity(t *testing.T) {
@@ -45,6 +82,7 @@ func TestVerifyReplacementAppWithoutBundleExecutable(t *testing.T) {
 			if err := os.WriteFile(binary, nil, 0o755); err != nil {
 				t.Fatal(err)
 			}
+			writeInfoPlist(t, candidate, "com.meta.endo", "2.0", "")
 			resolved, err := filepath.EvalSymlinks(binary)
 			if err != nil {
 				t.Fatal(err)
@@ -78,7 +116,7 @@ func TestVerifyReplacementAppWithoutBundleExecutable(t *testing.T) {
 					return nil, fmt.Errorf("unexpected command %s", name)
 				}
 			}}
-			err = v.VerifyReplacementApp(context.Background(), "/Applications/Muse.app", candidate)
+			err = v.VerifyReplacementApp(context.Background(), "/nonexistent/Applications/Muse.app", candidate)
 			if (err != nil) != (failAt != "") {
 				t.Fatalf("unexpected verification result: %v", err)
 			}
@@ -142,7 +180,7 @@ func TestVerifyReplacementAppRejectsDifferentTeam(t *testing.T) {
 			return nil, nil
 		}
 		path := args[len(args)-1]
-		if path == "/Applications/Installed.app" {
+		if path == "/nonexistent/Applications/Installed.app" {
 			return []byte("Identifier=com.example.app\nTeamIdentifier=AB12CD34EF\n"), nil
 		}
 		if path == candidate {
@@ -151,7 +189,7 @@ func TestVerifyReplacementAppRejectsDifferentTeam(t *testing.T) {
 		return nil, fmt.Errorf("unexpected command: %s %v", name, args)
 	}}
 
-	err := verifier.VerifyReplacementApp(context.Background(), "/Applications/Installed.app", candidate)
+	err := verifier.VerifyReplacementApp(context.Background(), "/nonexistent/Applications/Installed.app", candidate)
 	if err == nil || !strings.Contains(err.Error(), "does not match installed Team ID") {
 		t.Fatalf("expected Team ID mismatch, got %v", err)
 	}
@@ -159,9 +197,7 @@ func TestVerifyReplacementAppRejectsDifferentTeam(t *testing.T) {
 
 func TestVerifyReplacementAppAcceptsMatchingNotarizedIdentity(t *testing.T) {
 	candidate := filepath.Join(t.TempDir(), "Candidate.app")
-	if err := os.Mkdir(candidate, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeInfoPlist(t, candidate, "com.example.app", "2.0", "")
 	verifier := &Verifier{run: func(_ context.Context, name string, args ...string) ([]byte, error) {
 		switch name {
 		case "/usr/bin/codesign":
@@ -180,7 +216,7 @@ func TestVerifyReplacementAppAcceptsMatchingNotarizedIdentity(t *testing.T) {
 		}
 	}}
 
-	if err := verifier.VerifyReplacementApp(context.Background(), "/Applications/Installed.app", candidate); err != nil {
+	if err := verifier.VerifyReplacementApp(context.Background(), "/nonexistent/Applications/Installed.app", candidate); err != nil {
 		t.Fatalf("expected matching notarized app to pass: %v", err)
 	}
 }
@@ -209,7 +245,7 @@ func TestVerifyReplacementAppRejectsWrongArchitecture(t *testing.T) {
 			return nil, nil
 		}
 	}}
-	err := verifier.VerifyReplacementApp(context.Background(), "/Applications/Installed.app", candidate)
+	err := verifier.VerifyReplacementApp(context.Background(), "/nonexistent/Applications/Installed.app", candidate)
 	if !checked || err == nil || !strings.Contains(err.Error(), "does not support native architecture") {
 		t.Fatalf("wrong architecture must be rejected: %v", err)
 	}
@@ -217,9 +253,7 @@ func TestVerifyReplacementAppRejectsWrongArchitecture(t *testing.T) {
 
 func TestVerifyReplacementAppLipoVerifyArchArgumentOrder(t *testing.T) {
 	candidate := filepath.Join(t.TempDir(), "Candidate.app")
-	if err := os.Mkdir(candidate, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeInfoPlist(t, candidate, "com.example.app", "2.0", "")
 	binary := filepath.Join(candidate, "Contents", "MacOS", "Candidate")
 	var got []string
 	verifier := &Verifier{run: func(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -241,7 +275,7 @@ func TestVerifyReplacementAppLipoVerifyArchArgumentOrder(t *testing.T) {
 		}
 	}}
 
-	if err := verifier.VerifyReplacementApp(context.Background(), "/Applications/Installed.app", candidate); err != nil {
+	if err := verifier.VerifyReplacementApp(context.Background(), "/nonexistent/Applications/Installed.app", candidate); err != nil {
 		t.Fatalf("VerifyReplacementApp: %v", err)
 	}
 	arch := architecture.Native()

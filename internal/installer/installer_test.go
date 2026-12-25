@@ -287,7 +287,7 @@ func TestInstallFormatDetection(t *testing.T) {
 	inst := New(runner, ts.Client())
 
 	// Unsupported format should error.
-	err := inst.Install(context.Background(), ts.URL+"/app.exe", "/Applications/Test.app", "Test", "", nil)
+	err := inst.Install(context.Background(), ts.URL+"/app.exe", "/nonexistent/Applications/Test.app", "Test", "", nil)
 	if err == nil {
 		t.Fatal("expected error for unsupported format")
 	}
@@ -311,7 +311,7 @@ func TestInstallDMG_MountFails(t *testing.T) {
 	}
 
 	inst := New(runner, nil)
-	err := inst.installDMG(context.Background(), dmgPath, "/Applications/Test.app", "Test", "", nil)
+	err := inst.installDMG(context.Background(), dmgPath, "/nonexistent/Applications/Test.app", "Test", "", nil)
 	if err == nil {
 		t.Fatal("expected error when mount fails")
 	}
@@ -335,7 +335,7 @@ func TestInstallDMG_NoMountPoint(t *testing.T) {
 	}
 
 	inst := New(runner, nil)
-	err := inst.installDMG(context.Background(), dmgPath, "/Applications/Test.app", "Test", "", nil)
+	err := inst.installDMG(context.Background(), dmgPath, "/nonexistent/Applications/Test.app", "Test", "", nil)
 	if err == nil {
 		t.Fatal("expected error when no mount point found")
 	}
@@ -364,7 +364,7 @@ func TestInstallDMG_NoAppInVolume(t *testing.T) {
 	}
 
 	inst := New(runner, nil)
-	err := inst.installDMG(context.Background(), dmgPath, "/Applications/Test.app", "Test", "", nil)
+	err := inst.installDMG(context.Background(), dmgPath, "/nonexistent/Applications/Test.app", "Test", "", nil)
 	if err == nil {
 		t.Fatal("expected error when no .app found in volume")
 	}
@@ -381,7 +381,7 @@ func TestInstallZIP_DittoFails(t *testing.T) {
 
 	runner := &dittoFailRunner{}
 	inst := New(runner, nil)
-	err := inst.installZIP(context.Background(), zipPath, "/Applications/Test.app", "Test", nil)
+	err := inst.installZIP(context.Background(), zipPath, "/nonexistent/Applications/Test.app", "Test", nil)
 	if err == nil {
 		t.Fatal("expected error when ditto fails")
 	}
@@ -398,7 +398,7 @@ func TestInstallZIP_NoAppFound(t *testing.T) {
 
 	runner := &noAppZIPRunner{}
 	inst := New(runner, nil)
-	err := inst.installZIP(context.Background(), zipPath, "/Applications/Test.app", "Test", nil)
+	err := inst.installZIP(context.Background(), zipPath, "/nonexistent/Applications/Test.app", "Test", nil)
 	if err == nil {
 		t.Fatal("expected error when no .app found")
 	}
@@ -413,6 +413,10 @@ func TestInstallPKGAuthorization(t *testing.T) {
 		_, _ = w.Write([]byte("fake package"))
 	}))
 	defer srv.Close()
+	app := filepath.Join(t.TempDir(), "Test.app")
+	if err := os.Mkdir(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name       string
 		prompt     bool
@@ -433,6 +437,9 @@ func TestInstallPKGAuthorization(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			runner := bundleVersionRunner(func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if len(args) > 1 && args[1] == "-l" {
+					return []byte(tc.output), nil
+				}
 				calls++
 				if tc.reject {
 					t.Fatal("untrusted package reached authorization")
@@ -452,7 +459,7 @@ func TestInstallPKGAuthorization(t *testing.T) {
 			if tc.reject {
 				inst.verifier = rejectVerifier{}
 			}
-			err := inst.Install(t.Context(), srv.URL+"/latest", "/Applications/Test.app", "Test", "", func() {
+			err := inst.Install(t.Context(), srv.URL+"/latest", app, "Test", "", func() {
 				t.Fatal("package update must leave the app running until the vendor installer takes over")
 			})
 			if (err == nil) != (tc.wantErr == "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) ||
@@ -497,6 +504,25 @@ func (r *noAppZIPRunner) Run(_ context.Context, name string, args ...string) ([]
 	return nil, nil
 }
 
+func signTestApp(t *testing.T, app string) {
+	t.Helper()
+	fix, err := buildFixtures()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(app, "Contents", "MacOS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Contents/Info.plist", "Contents/MacOS/Fixture"} {
+		if out, err := exec.Command("/bin/cp", filepath.Join(fix.dir, "new", "Fixture.app", name), filepath.Join(app, name)).CombinedOutput(); err != nil {
+			t.Fatalf("cp: %s: %v", out, err)
+		}
+	}
+	if out, err := exec.Command("/usr/bin/codesign", "--force", "--sign", "-", app).CombinedOutput(); err != nil {
+		t.Fatalf("codesign: %s: %v", out, err)
+	}
+}
+
 func readFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
@@ -508,10 +534,10 @@ func TestReplaceAppReplacesExistingBundle(t *testing.T) {
 	tmp := t.TempDir()
 
 	writeBundle := func(path, version string) {
-		if err := os.MkdirAll(filepath.Join(path, "Contents"), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(path, "Contents", "Resources"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(path, "Contents", "version.txt"), []byte(version), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(path, "Contents", "Resources", "version.txt"), []byte(version), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -520,6 +546,7 @@ func TestReplaceAppReplacesExistingBundle(t *testing.T) {
 	dst := filepath.Join(tmp, "Applications", "Test.app")
 	writeBundle(src, "2.0")
 	writeBundle(dst, "1.0")
+	signTestApp(t, src)
 
 	inst := New(&checker.RealCmdRunner{}, nil)
 	inst.verifier = allowVerifier{}
@@ -527,7 +554,7 @@ func TestReplaceAppReplacesExistingBundle(t *testing.T) {
 		t.Fatalf("replaceApp failed: %v", err)
 	}
 
-	got, err := os.ReadFile(filepath.Join(dst, "Contents", "version.txt"))
+	got, err := os.ReadFile(filepath.Join(dst, "Contents", "Resources", "version.txt"))
 	if err != nil {
 		t.Fatalf("failed to read installed version: %v", err)
 	}
@@ -554,6 +581,7 @@ func TestReplaceAppPermissionDeniedLeavesOriginalIntact(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	signTestApp(t, src)
 	original := filepath.Join(dst, "original")
 	if err := os.WriteFile(original, []byte("keep me"), 0o644); err != nil {
 		t.Fatal(err)
@@ -608,25 +636,30 @@ func TestReplaceAppNormalizesStagedMetadataBeforeVerification(t *testing.T) {
 				}
 				return string(out)
 			}
-			run("-wx", "com.apple.FinderInfo", "0000000000000000000000000000000000000000000000000000000000000001", src)
-			payload := filepath.Join(src, "payload")
+			resources := filepath.Join(src, "Contents", "Resources")
+			if err := os.MkdirAll(resources, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			payload := filepath.Join(resources, "payload")
 			if err := os.WriteFile(payload, []byte("new"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			run("-w", "com.apple.ResourceFork", "metadata", payload)
-			if err := os.WriteFile(filepath.Join(src, "readonly"), []byte("signed code"), 0o444); err != nil {
+			if err := os.WriteFile(filepath.Join(resources, "readonly"), []byte("signed code"), 0o444); err != nil {
 				t.Fatal(err)
 			}
-			run("-w", "com.apple.quarantine", "0083;12345678;Updater;", src)
 			// Recursive cleanup must not follow a bundle link to an external file.
 			outside := filepath.Join(root, "external")
 			if err := os.WriteFile(outside, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			run("-w", "com.apple.ResourceFork", "external metadata", outside)
-			if err := os.Symlink(outside, filepath.Join(src, "link")); err != nil {
+			if err := os.Symlink(outside, filepath.Join(resources, "link")); err != nil {
 				t.Fatal(err)
 			}
+			signTestApp(t, src)
+			run("-wx", "com.apple.FinderInfo", "0000000000000000000000000000000000000000000000000000000000000001", src)
+			run("-w", "com.apple.ResourceFork", "metadata", payload)
+			run("-w", "com.apple.quarantine", "0083;12345678;Updater;", src)
+			run("-w", "com.apple.ResourceFork", "external metadata", outside)
 			verified := false
 			inst := New(runner, nil)
 			inst.verifier = appVerifierFunc(func(_ context.Context, installed, candidate string) error {
@@ -634,7 +667,7 @@ func TestReplaceAppNormalizesStagedMetadataBeforeVerification(t *testing.T) {
 				if installed != dst || candidate == src || filepath.Base(candidate) != "Muse.app" {
 					t.Fatalf("must verify the staged bundle with its original name: %s", candidate)
 				}
-				attrs := run(candidate) + run(filepath.Join(candidate, "payload"))
+				attrs := run(candidate) + run(filepath.Join(candidate, "Contents", "Resources", "payload"))
 				if strings.Contains(attrs, "com.apple.FinderInfo") || strings.Contains(attrs, "com.apple.ResourceFork") || !strings.Contains(attrs, "com.apple.quarantine") {
 					t.Fatalf("unexpected staged attributes: %s", attrs)
 				}
@@ -748,6 +781,10 @@ func TestInstallDMG_PkgOnly(t *testing.T) {
 			}
 			mountPoint := "/Volumes/Datadog Agent 7.86.1"
 			pkgName := "Datadog Agent Installer-7.86.1.pkg"
+			app := filepath.Join(t.TempDir(), "Datadog Agent.app")
+			if err := os.Mkdir(app, 0o755); err != nil {
+				t.Fatal(err)
+			}
 			var steps []string
 			var copiedDst string
 			var verifiedPkg string
@@ -798,6 +835,10 @@ func TestInstallDMG_PkgOnly(t *testing.T) {
 					if tc.prompt {
 						t.Fatal("unexpected sudo call when prompt is enabled")
 					}
+					if args[1] == "-l" {
+						steps = steps[:len(steps)-1]
+						return nil, nil
+					}
 					wantArgs := []string{"-n", "/usr/sbin/installer", "-pkg", copiedDst, "-target", "/"}
 					if !slices.Equal(args, wantArgs) {
 						t.Fatalf("sudo args = %q, want %q", args, wantArgs)
@@ -813,13 +854,13 @@ func TestInstallDMG_PkgOnly(t *testing.T) {
 			inst.verifier = pkgVerifierFunc(func(_ context.Context, installed, pkgPath string) error {
 				steps = append(steps, "verify")
 				verifiedPkg = pkgPath
-				if installed != "/Applications/Datadog Agent.app" {
+				if installed != app {
 					t.Fatalf("verified installed path = %q", installed)
 				}
 				return nil
 			})
 
-			err := inst.installDMG(t.Context(), dmgPath, "/Applications/Datadog Agent.app", "Datadog Agent", pkgName, func() {
+			err := inst.installDMG(t.Context(), dmgPath, app, "Datadog Agent", pkgName, func() {
 				t.Fatal("package install from DMG must not invoke beforeReplace")
 			})
 
@@ -997,7 +1038,7 @@ func TestInstallDMG_PkgSelection(t *testing.T) {
 			inst.AllowAuthorizationPrompt = true
 			inst.verifier = allowVerifier{}
 
-			err := inst.installDMG(t.Context(), dmgPath, "/Applications/Test.app", tt.appName, tt.pkgHint, nil)
+			err := inst.installDMG(t.Context(), dmgPath, "/nonexistent/Applications/Test.app", tt.appName, tt.pkgHint, nil)
 			if !detached {
 				t.Fatal("expected DMG to be detached")
 			}
@@ -1029,20 +1070,21 @@ func TestInstallDMG_AppStillPreferredOverPkg(t *testing.T) {
 	realMount := filepath.Join(root, "mount")
 	mountPoint := "/Volumes/DualApp"
 	srcApp := filepath.Join(realMount, "Test.app")
-	if err := os.MkdirAll(filepath.Join(srcApp, "Contents"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(srcApp, "Contents", "Resources"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(srcApp, "Contents", "version.txt"), []byte("2.0"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(srcApp, "Contents", "Resources", "version.txt"), []byte("2.0"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	signTestApp(t, srcApp)
 	if err := os.WriteFile(filepath.Join(realMount, "Extra.pkg"), []byte("pkg"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dstApp := filepath.Join(root, "Applications", "Test.app")
-	if err := os.MkdirAll(filepath.Join(dstApp, "Contents"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dstApp, "Contents", "Resources"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dstApp, "Contents", "version.txt"), []byte("1.0"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dstApp, "Contents", "Resources", "version.txt"), []byte("1.0"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dmgPath := filepath.Join(root, "test.dmg")
@@ -1078,7 +1120,7 @@ func TestInstallDMG_AppStillPreferredOverPkg(t *testing.T) {
 	if !detached || !beforeCalled {
 		t.Fatalf("detached=%v beforeCalled=%v, want both true", detached, beforeCalled)
 	}
-	got, err := os.ReadFile(filepath.Join(dstApp, "Contents", "version.txt"))
+	got, err := os.ReadFile(filepath.Join(dstApp, "Contents", "Resources", "version.txt"))
 	if err != nil || string(got) != "2.0" {
 		t.Fatalf("installed version = %q (%v), want 2.0", got, err)
 	}
@@ -1120,7 +1162,7 @@ func TestInstallDMG_PkgCopyAndInstallFailureCleanup(t *testing.T) {
 			verifyCalled = true
 			return nil
 		})
-		err := inst.installDMG(t.Context(), dmgPath, "/Applications/App.app", "App", "", nil)
+		err := inst.installDMG(t.Context(), dmgPath, "/nonexistent/Applications/App.app", "App", "", nil)
 		if err == nil || !strings.Contains(err.Error(), "failed to copy DMG package") {
 			t.Fatalf("error = %v, want copy failure", err)
 		}
@@ -1166,7 +1208,7 @@ func TestInstallDMG_PkgCopyAndInstallFailureCleanup(t *testing.T) {
 		inst := New(runner, nil)
 		inst.AllowAuthorizationPrompt = true
 		inst.verifier = rejectVerifier{}
-		err := inst.installDMG(t.Context(), dmgPath, "/Applications/App.app", "App", "", nil)
+		err := inst.installDMG(t.Context(), dmgPath, "/nonexistent/Applications/App.app", "App", "", nil)
 		if err == nil || !strings.Contains(err.Error(), "security verification") {
 			t.Fatalf("error = %v, want security verification failure", err)
 		}
@@ -1209,7 +1251,7 @@ func TestInstallDMG_PkgCopyAndInstallFailureCleanup(t *testing.T) {
 		inst := New(runner, nil)
 		inst.AllowAuthorizationPrompt = true
 		inst.verifier = allowVerifier{}
-		err := inst.installDMG(t.Context(), dmgPath, "/Applications/App.app", "App", "", nil)
+		err := inst.installDMG(t.Context(), dmgPath, "/nonexistent/Applications/App.app", "App", "", nil)
 		if err == nil || !strings.Contains(err.Error(), "installer script failed") {
 			t.Fatalf("error = %v, want installer failure", err)
 		}
@@ -1281,7 +1323,7 @@ func TestInstallDMG_RealFilesRejectsSymlinkAndCleansTempDir(t *testing.T) {
 			}
 			return nil
 		})
-		if err := inst.installDMG(t.Context(), dmgPath, "/Applications/Datadog Agent.app", "Datadog Agent", pkgName, nil); err != nil {
+		if err := inst.installDMG(t.Context(), dmgPath, "/nonexistent/Applications/Datadog Agent.app", "Datadog Agent", pkgName, nil); err != nil {
 			t.Fatalf("installDMG() error: %v", err)
 		}
 		if stagedPath == "" {
@@ -1368,7 +1410,7 @@ func TestInstallDMG_RealFilesRejectsSymlinkAndCleansTempDir(t *testing.T) {
 		inst := New(runner, nil)
 		inst.AllowAuthorizationPrompt = true
 		inst.verifier = allowVerifier{}
-		err := inst.installDMG(t.Context(), dmgPath, "/Applications/Evil.app", "Evil", "Evil.pkg", nil)
+		err := inst.installDMG(t.Context(), dmgPath, "/nonexistent/Applications/Evil.app", "Evil", "Evil.pkg", nil)
 		if err == nil || !strings.Contains(err.Error(), "symbolic link") {
 			t.Fatalf("error = %v, want symbolic link rejection", err)
 		}
@@ -1416,7 +1458,7 @@ func TestInstallDMG_DetachRetryAndForceFallback(t *testing.T) {
 		inst := New(runner, nil)
 		inst.AllowAuthorizationPrompt = true
 		inst.verifier = allowVerifier{}
-		if err := inst.installDMG(t.Context(), dmgPath, "/Applications/App.app", "App", "", nil); err != nil {
+		if err := inst.installDMG(t.Context(), dmgPath, "/nonexistent/Applications/App.app", "App", "", nil); err != nil {
 			t.Fatalf("installDMG() error: %v", err)
 		}
 		if len(detachCalls) != 2 {
@@ -1457,7 +1499,7 @@ func TestInstallDMG_DetachRetryAndForceFallback(t *testing.T) {
 		inst := New(runner, nil)
 		inst.AllowAuthorizationPrompt = true
 		inst.verifier = allowVerifier{}
-		if err := inst.installDMG(t.Context(), dmgPath, "/Applications/App.app", "App", "", nil); err != nil {
+		if err := inst.installDMG(t.Context(), dmgPath, "/nonexistent/Applications/App.app", "App", "", nil); err != nil {
 			t.Fatalf("installDMG() error: %v", err)
 		}
 		if len(detachCalls) != 4 || !slices.Equal(detachCalls[3], []string{"detach", mountPoint, "-force", "-quiet"}) {
@@ -1501,6 +1543,7 @@ func TestBeforeInstallDefersAfterVerification(t *testing.T) {
 				if err := os.Mkdir(src, 0o755); err != nil {
 					t.Fatal(err)
 				}
+				signTestApp(t, src)
 				err = inst.replaceApp(t.Context(), src, dst, func() { t.Fatal("asked a running app to quit") })
 			}
 			if !errors.Is(err, deferred) || MayRequireRollback(err) {

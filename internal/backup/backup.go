@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/lu-zhengda/updater/internal/checker"
+	"github.com/lu-zhengda/updater/internal/installer"
 )
 
 // Metadata describes a backup.
@@ -58,6 +59,10 @@ func (m *Manager) Backup(ctx context.Context, appName, bundleID, version, appPat
 	timestamp := time.Now().Format("20060102-150405")
 	safeName := sanitizeName(appName)
 	backupDir := filepath.Join(m.baseDir, safeName, timestamp)
+	bundle, err := filepath.EvalSymlinks(appPath)
+	if err != nil {
+		return fmt.Errorf("failed to find app for backup: %w", err)
+	}
 
 	if err := os.MkdirAll(backupDir, 0o755); err != nil {
 		return fmt.Errorf("failed to create backup dir: %w", err)
@@ -65,8 +70,7 @@ func (m *Manager) Backup(ctx context.Context, appName, bundleID, version, appPat
 
 	// Copy app bundle preserving code signatures.
 	dest := filepath.Join(backupDir, filepath.Base(appPath))
-	_, err := m.runner.Run(ctx, "cp", "-a", appPath, dest)
-	if err != nil {
+	if _, err := m.runner.Run(ctx, "cp", "-a", bundle, dest); err != nil {
 		return fmt.Errorf("failed to copy app for backup: %w", err)
 	}
 
@@ -107,19 +111,8 @@ func (m *Manager) Restore(ctx context.Context, appName string) error {
 		return fmt.Errorf("backup file missing: %s", meta.BackupPath)
 	}
 
-	// Stage beside the original so cp cannot nest the backup inside an existing
-	// bundle. The original is removed only after the complete backup is staged.
-	staging := meta.OrigPath + ".updater-rollback-staging"
-	_, _ = m.runner.Run(ctx, "rm", "-rf", staging)
-	if _, err = m.runner.Run(ctx, "cp", "-a", meta.BackupPath, staging); err != nil {
+	if err := installer.RestoreCopy(ctx, m.runner, meta.BackupPath, meta.OrigPath); err != nil {
 		return fmt.Errorf("failed to restore backup: %w", err)
-	}
-	if _, err = m.runner.Run(ctx, "rm", "-rf", meta.OrigPath); err != nil {
-		_, _ = m.runner.Run(ctx, "rm", "-rf", staging)
-		return fmt.Errorf("failed to remove damaged app during rollback: %w", err)
-	}
-	if _, err = m.runner.Run(ctx, "mv", staging, meta.OrigPath); err != nil {
-		return fmt.Errorf("failed to move restored app into place: %w", err)
 	}
 
 	return nil

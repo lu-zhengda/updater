@@ -5,7 +5,10 @@ import (
 	"github.com/lu-zhengda/updater/internal/checker"
 	"github.com/lu-zhengda/updater/internal/config"
 	"github.com/lu-zhengda/updater/internal/installer"
+	"github.com/lu-zhengda/updater/internal/procs"
 )
+
+var runningBundlePID = procs.InBundle
 
 type deferredUpdate struct {
 	pid int

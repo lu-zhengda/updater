@@ -184,6 +184,7 @@ func (m *menubarApp) refreshAs(kind checkKind) {
 		}
 		_, _ = fmt.Fprintf(os.Stderr, "menubar reclaim: %v\n", err)
 	}
+	recoverUntilIdle()
 
 	m.publish("checking", 0)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
