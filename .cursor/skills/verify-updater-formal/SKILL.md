@@ -102,20 +102,24 @@ Not in the model, and not claimed:
 - `FuzzParseBrewInfo` in `internal/checker`
 - `FuzzChecksumForAsset` in `cmd/updater`
 
-Job `Test` runs `go test -race`, which includes the fuzz seeds and the regression tests. This script is CI job `formal` in `.github/workflows/ci.yml`. It runs on pull requests and on pushes to `main`, on `macos-latest`, with `timeout-minutes: 15`. TLC finishes in seconds, and fuzz is four targets at 10 seconds.
+Job `Test` runs `go test -race`, which includes the fuzz seeds and the regression tests. This script is CI job `formal` in `.github/workflows/ci.yml`. It runs on pull requests and on pushes to `main`, on `macos-latest`, with `timeout-minutes: 30`. TLC finishes in seconds, and fuzz is four targets at 10 seconds.
 
 ```yaml
 formal:
   runs-on: macos-latest
-  timeout-minutes: 15
+  timeout-minutes: 30
   steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
         go-version: "1.27.x"
+    - name: Locate preinstalled Java 21
+      id: java
+      run: ... # prefers JAVA_HOME_21_arm64 / JAVA_HOME_21_X64 / java_home -F -v 21.0
     - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+      if: steps.java.outputs.found != 'true'
       with:
-        distribution: temurin
+        distribution: corretto
         java-version: "21"
     - name: Formal check
       run: sh .cursor/skills/verify-updater-formal/scripts/run.sh
