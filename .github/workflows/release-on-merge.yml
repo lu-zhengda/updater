@@ -48,8 +48,10 @@ jobs:
         id: plan
         env:
           MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
-          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
-        run: sh scripts/plan-release-tag.sh
+        run: |
+          PR_LABELS=$(sh scripts/semver-labels.sh)
+          export PR_LABELS
+          sh scripts/plan-release-tag.sh
 
   release:
     needs: plan

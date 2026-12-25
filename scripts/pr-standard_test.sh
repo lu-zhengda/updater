@@ -79,7 +79,7 @@ if PR_AUTHOR= PR_TITLE='ci(lint): add the gates' PR_BODY="$long" run_check; then
 fi
 ok "long body fails"
 
-grep -q 'types: \[opened, synchronize, reopened, edited\]' "$ci" || fail "pull_request types drifted"
+grep -q 'types: \[opened, synchronize, reopened, edited, labeled, unlabeled\]' "$ci" || fail "pull_request types drifted"
 grep -q 'branches: \[main\]' "$ci" || fail "CI branches are not main"
 if grep -Eq '^[[:space:]]*(schedule|cron):' "$ci"; then
 	fail "CI must not declare a schedule"

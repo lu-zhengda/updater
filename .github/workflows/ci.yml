@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -27,11 +27,20 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: sh scripts/pr-standard.sh
 
+      - name: Check shipped app label
+        if: github.event_name == 'pull_request'
+        run: |
+          # Compare the checked-out PR merge with its base parent.
+          git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/changed-files"
+          bash scripts/check-shipped-label.sh < "$RUNNER_TEMP/changed-files"
+
       - name: Test release tag planner
         run: sh scripts/plan-release-tag_test.sh
 
       - name: Test pull request standard
-        run: sh scripts/pr-standard_test.sh
+        run: |
+          sh scripts/pr-standard_test.sh
+          bash scripts/check-shipped-label_test.sh
 
       - name: Test DMG packaging
         run: sh scripts/mkdmg_test.sh
