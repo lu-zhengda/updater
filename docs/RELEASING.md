@@ -17,7 +17,7 @@ A branch push, a closed pull request that was not merged, and a push straight to
 
 ## Pull request text
 
-CI checks the title and body on every pull request event, including opened, synchronized, reopened, and edited (`scripts/pr-standard.sh` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)). The title matches `type(scope): subject` with one of `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, or `revert`. The body is at most 40 lines and includes `## Why`, `## What changed`, `## Blast Radius`, and `## Verification`, plus a line `Fixes ZHE-<n>`. Pull requests from `dependabot[bot]` skip this check. The check does not choose a semver label. A merge with no semver label still publishes nothing.
+CI checks the title and body on every pull request event, including label changes (`scripts/pr-standard.sh` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)). The title matches `type(scope): subject` with one of `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, or `revert`. The body is at most 40 lines and includes `## Why`, `## What changed`, `## Blast Radius`, and `## Verification`, plus a line `Fixes ZHE-<n>`. Pull requests from `dependabot[bot]` skip this check. Separately, `scripts/check-shipped-label.sh` requires exactly one semver label when the PR changes the shipped app, regardless of author. A merge with no semver label still publishes nothing.
 
 Merge publishes and manual tag publishes share one concurrency group. A second publish waits. It does not cancel a run that is already signing, and it does not replace a tag.
 
@@ -99,7 +99,7 @@ After `gh secret set` succeeds, delete the local password file and the `.p8` fro
 
 ## Cut a release
 
-Add exactly one of these labels to the pull request before it is merged to `main`. The bump is standard SemVer from the latest stable `vX.Y.Z` tag in the repository at merge time. Pre-release tags are not a base version. The source tree is not edited; GoReleaser reads the version from the tag.
+For shipped app changes, add exactly one of these labels to the pull request before it is merged to `main`. The bump is standard SemVer from the latest stable `vX.Y.Z` tag in the repository at merge time. Pre-release tags are not a base version. The source tree is not edited; GoReleaser reads the version from the tag.
 
 | Label | Bump | From `v0.23.0` |
 | --- | --- | --- |
