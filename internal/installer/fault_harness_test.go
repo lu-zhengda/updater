@@ -65,6 +65,9 @@ type faultResult struct {
 
 type faultRunner struct{ plan *faultPlan }
 
+// BackupManager runs backup.Manager, which this package cannot import.
+var BackupManager func(ctx context.Context, runner checker.CmdRunner, dir, app string, restore bool) error
+
 func (r faultRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	real := &checker.RealCmdRunner{}
 	switch name {
@@ -123,6 +126,11 @@ func (p *faultPlan) at(step string) {
 	case "replace app":
 		must(os.RemoveAll(p.App))
 		must(exec.Command("/bin/cp", "-ac", p.New, p.App).Run())
+	case "install another version":
+		must(os.RemoveAll(p.App))
+		must(exec.Command("/bin/cp", "-ac", filepath.Join(filepath.Dir(filepath.Dir(p.New)), "macos", "Fixture.app"), p.App).Run())
+	case "remove execute access":
+		must(os.Chmod(filepath.Join(p.App, "Contents", "MacOS", "Fixture"), 0o644))
 	case "corrupt app", "corrupt app and lock folder":
 		must(os.WriteFile(filepath.Join(p.App, "Contents", "Resources", "data-1"), []byte("damaged"), 0o600))
 		if action != "corrupt app" {
@@ -235,6 +243,8 @@ func runFaultChild() {
 		})
 	case "restore":
 		err = RestoreCopy(ctx, inst.runner, plan.Copy, plan.App)
+	case "back up", "roll back":
+		err = BackupManager(ctx, inst.runner, filepath.Join(plan.Root, "backups"), plan.App, plan.Mode == "roll back")
 	case "recover":
 		recovered, busy := Recover(ctx, inst.runner)
 		result.Busy = busy
@@ -340,6 +350,7 @@ var buildFixtures = sync.OnceValues(func() (*fixtures, error) {
 		{"macos", fixtureID, "2.0", fixtureTeam, "99.0", native},
 		{"arch", fixtureID, "2.0", fixtureTeam, "", other},
 		{"tampered", fixtureID, "2.0", fixtureTeam, "", native},
+		{"locked", fixtureID, "2.0", fixtureTeam, "10.15", native},
 	} {
 		app := filepath.Join(dir, v.name, "Fixture.app")
 		if err := writeFixture(app, filepath.Join(dir, v.arch), v.id, v.version, v.team, v.minimum); err != nil {
@@ -347,6 +358,11 @@ var buildFixtures = sync.OnceValues(func() (*fixtures, error) {
 		}
 		if v.name == "tampered" {
 			if err := os.WriteFile(filepath.Join(app, "Contents", "Resources", "data-1"), []byte("changed after signing"), 0o600); err != nil {
+				return nil, err
+			}
+		}
+		if v.name == "locked" {
+			if err := os.Chmod(filepath.Join(app, "Contents", "MacOS", "Fixture"), 0o644); err != nil {
 				return nil, err
 			}
 		}

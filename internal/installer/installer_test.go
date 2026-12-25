@@ -504,6 +504,25 @@ func (r *noAppZIPRunner) Run(_ context.Context, name string, args ...string) ([]
 	return nil, nil
 }
 
+func signTestApp(t *testing.T, app string) {
+	t.Helper()
+	fix, err := buildFixtures()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(app, "Contents", "MacOS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Contents/Info.plist", "Contents/MacOS/Fixture"} {
+		if out, err := exec.Command("/bin/cp", filepath.Join(fix.dir, "new", "Fixture.app", name), filepath.Join(app, name)).CombinedOutput(); err != nil {
+			t.Fatalf("cp: %s: %v", out, err)
+		}
+	}
+	if out, err := exec.Command("/usr/bin/codesign", "--force", "--sign", "-", app).CombinedOutput(); err != nil {
+		t.Fatalf("codesign: %s: %v", out, err)
+	}
+}
+
 func readFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
@@ -515,10 +534,10 @@ func TestReplaceAppReplacesExistingBundle(t *testing.T) {
 	tmp := t.TempDir()
 
 	writeBundle := func(path, version string) {
-		if err := os.MkdirAll(filepath.Join(path, "Contents"), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(path, "Contents", "Resources"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(path, "Contents", "version.txt"), []byte(version), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(path, "Contents", "Resources", "version.txt"), []byte(version), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -527,6 +546,7 @@ func TestReplaceAppReplacesExistingBundle(t *testing.T) {
 	dst := filepath.Join(tmp, "Applications", "Test.app")
 	writeBundle(src, "2.0")
 	writeBundle(dst, "1.0")
+	signTestApp(t, src)
 
 	inst := New(&checker.RealCmdRunner{}, nil)
 	inst.verifier = allowVerifier{}
@@ -534,7 +554,7 @@ func TestReplaceAppReplacesExistingBundle(t *testing.T) {
 		t.Fatalf("replaceApp failed: %v", err)
 	}
 
-	got, err := os.ReadFile(filepath.Join(dst, "Contents", "version.txt"))
+	got, err := os.ReadFile(filepath.Join(dst, "Contents", "Resources", "version.txt"))
 	if err != nil {
 		t.Fatalf("failed to read installed version: %v", err)
 	}
@@ -561,6 +581,7 @@ func TestReplaceAppPermissionDeniedLeavesOriginalIntact(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	signTestApp(t, src)
 	original := filepath.Join(dst, "original")
 	if err := os.WriteFile(original, []byte("keep me"), 0o644); err != nil {
 		t.Fatal(err)
@@ -615,25 +636,30 @@ func TestReplaceAppNormalizesStagedMetadataBeforeVerification(t *testing.T) {
 				}
 				return string(out)
 			}
-			run("-wx", "com.apple.FinderInfo", "0000000000000000000000000000000000000000000000000000000000000001", src)
-			payload := filepath.Join(src, "payload")
+			resources := filepath.Join(src, "Contents", "Resources")
+			if err := os.MkdirAll(resources, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			payload := filepath.Join(resources, "payload")
 			if err := os.WriteFile(payload, []byte("new"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			run("-w", "com.apple.ResourceFork", "metadata", payload)
-			if err := os.WriteFile(filepath.Join(src, "readonly"), []byte("signed code"), 0o444); err != nil {
+			if err := os.WriteFile(filepath.Join(resources, "readonly"), []byte("signed code"), 0o444); err != nil {
 				t.Fatal(err)
 			}
-			run("-w", "com.apple.quarantine", "0083;12345678;Updater;", src)
 			// Recursive cleanup must not follow a bundle link to an external file.
 			outside := filepath.Join(root, "external")
 			if err := os.WriteFile(outside, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			run("-w", "com.apple.ResourceFork", "external metadata", outside)
-			if err := os.Symlink(outside, filepath.Join(src, "link")); err != nil {
+			if err := os.Symlink(outside, filepath.Join(resources, "link")); err != nil {
 				t.Fatal(err)
 			}
+			signTestApp(t, src)
+			run("-wx", "com.apple.FinderInfo", "0000000000000000000000000000000000000000000000000000000000000001", src)
+			run("-w", "com.apple.ResourceFork", "metadata", payload)
+			run("-w", "com.apple.quarantine", "0083;12345678;Updater;", src)
+			run("-w", "com.apple.ResourceFork", "external metadata", outside)
 			verified := false
 			inst := New(runner, nil)
 			inst.verifier = appVerifierFunc(func(_ context.Context, installed, candidate string) error {
@@ -641,7 +667,7 @@ func TestReplaceAppNormalizesStagedMetadataBeforeVerification(t *testing.T) {
 				if installed != dst || candidate == src || filepath.Base(candidate) != "Muse.app" {
 					t.Fatalf("must verify the staged bundle with its original name: %s", candidate)
 				}
-				attrs := run(candidate) + run(filepath.Join(candidate, "payload"))
+				attrs := run(candidate) + run(filepath.Join(candidate, "Contents", "Resources", "payload"))
 				if strings.Contains(attrs, "com.apple.FinderInfo") || strings.Contains(attrs, "com.apple.ResourceFork") || !strings.Contains(attrs, "com.apple.quarantine") {
 					t.Fatalf("unexpected staged attributes: %s", attrs)
 				}
@@ -1044,20 +1070,21 @@ func TestInstallDMG_AppStillPreferredOverPkg(t *testing.T) {
 	realMount := filepath.Join(root, "mount")
 	mountPoint := "/Volumes/DualApp"
 	srcApp := filepath.Join(realMount, "Test.app")
-	if err := os.MkdirAll(filepath.Join(srcApp, "Contents"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(srcApp, "Contents", "Resources"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(srcApp, "Contents", "version.txt"), []byte("2.0"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(srcApp, "Contents", "Resources", "version.txt"), []byte("2.0"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	signTestApp(t, srcApp)
 	if err := os.WriteFile(filepath.Join(realMount, "Extra.pkg"), []byte("pkg"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dstApp := filepath.Join(root, "Applications", "Test.app")
-	if err := os.MkdirAll(filepath.Join(dstApp, "Contents"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dstApp, "Contents", "Resources"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dstApp, "Contents", "version.txt"), []byte("1.0"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dstApp, "Contents", "Resources", "version.txt"), []byte("1.0"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dmgPath := filepath.Join(root, "test.dmg")
@@ -1093,7 +1120,7 @@ func TestInstallDMG_AppStillPreferredOverPkg(t *testing.T) {
 	if !detached || !beforeCalled {
 		t.Fatalf("detached=%v beforeCalled=%v, want both true", detached, beforeCalled)
 	}
-	got, err := os.ReadFile(filepath.Join(dstApp, "Contents", "version.txt"))
+	got, err := os.ReadFile(filepath.Join(dstApp, "Contents", "Resources", "version.txt"))
 	if err != nil || string(got) != "2.0" {
 		t.Fatalf("installed version = %q (%v), want 2.0", got, err)
 	}
@@ -1516,6 +1543,7 @@ func TestBeforeInstallDefersAfterVerification(t *testing.T) {
 				if err := os.Mkdir(src, 0o755); err != nil {
 					t.Fatal(err)
 				}
+				signTestApp(t, src)
 				err = inst.replaceApp(t.Context(), src, dst, func() { t.Fatal("asked a running app to quit") })
 			}
 			if !errors.Is(err, deferred) || MayRequireRollback(err) {

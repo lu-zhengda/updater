@@ -341,21 +341,28 @@ func rejectSymlinkOrSpecial(path string) error {
 
 // replaceApp swaps the verified staged copy and the installed bundle atomically.
 func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string, beforeReplace func()) error {
-	target := AppBundle{Path: appPath, Name: strings.TrimSuffix(filepath.Base(appPath), ".app")}
-	// Preserve the bundle's name: macOS uses it to resolve the executable in
-	// signed apps such as Muse that omit CFBundleExecutable.
-	in, err := beginInstall(ctx, inst.runner, target, filepath.Base(srcBundle), false)
+	claim, err := claimApp(appPath)
 	if err != nil {
 		return err
 	}
-	defer in.unlock()
+	defer claim.release()
+	if err := claim.settleEarlier(ctx, inst.runner); err != nil {
+		return err
+	}
+	target := AppBundle{Path: appPath, Name: strings.TrimSuffix(filepath.Base(appPath), ".app")}
+	// Preserve the bundle's name: macOS uses it to resolve the executable in
+	// signed apps such as Muse that omit CFBundleExecutable.
+	in, err := claim.beginInstall(ctx, target, filepath.Base(srcBundle), false)
+	if err != nil {
+		return err
+	}
 	keep := false
 	defer func() {
 		if !keep {
 			in.cleanUp()
 		}
 	}()
-	original, statErr := os.Stat(in.App)
+	original, statErr := os.Lstat(in.App)
 	staging := in.incoming()
 
 	if _, err := inst.runner.Run(ctx, "cp", "-a", srcBundle, staging); err != nil {
@@ -376,11 +383,10 @@ func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string
 	if statErr != nil {
 		return fmt.Errorf("failed to inspect installed app: %w", statErr)
 	}
-	want := healthPresent
-	if runnableBundle(staging) {
-		want = healthSigned
+	if !runnableBundle(staging) {
+		return errors.New("the downloaded app cannot be opened: its main executable is missing or not executable")
 	}
-	if err := in.markReady(want); err != nil {
+	if err := in.markReady(healthSigned); err != nil {
 		return err
 	}
 	if inst.BeforeInstall != nil {

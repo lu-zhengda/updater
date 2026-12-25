@@ -95,6 +95,37 @@ func TestBackupAndRestore(t *testing.T) {
 	}
 }
 
+func TestBackupCopiesLinkedApp(t *testing.T) {
+	dir := t.TempDir()
+	real, link := filepath.Join(dir, "Real", "Test.app"), filepath.Join(dir, "Test.app")
+	if err := os.MkdirAll(filepath.Join(real, "Contents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(real, "Contents", "version"), []byte("1.0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(filepath.Join(dir, "backups"), 1, &checker.RealCmdRunner{})
+	if err := mgr.Backup(t.Context(), "Test", "com.example.test", "1.0", link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(real); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := mgr.latestBackup("Test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(meta.BackupPath); err != nil || !info.IsDir() || meta.OrigPath != link {
+		t.Fatalf("backup = %+v, %v; want a real folder", meta, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(meta.BackupPath, "Contents", "version")); err != nil || string(data) != "1.0" {
+		t.Fatalf("backup content = %q, %v", data, err)
+	}
+}
+
 func TestHasBackup_NoBackups(t *testing.T) {
 	mgr := NewManager(t.TempDir(), 1, &checker.MockCmdRunner{})
 	if mgr.HasBackup("NonExistent") {

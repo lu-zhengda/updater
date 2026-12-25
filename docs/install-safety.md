@@ -11,13 +11,20 @@ Manual and unattended updates use the same steps unless a row says otherwise.
 | Homebrew cask | `brew` moves the old app away and then moves the new one in | brew | A complete copy is kept beside the app while `brew` runs. |
 | App Store | The App Store service replaces the app after `mas` asks for it | mas, macOS | Same copy. |
 | Direct PKG | `/usr/sbin/installer` writes over the app | macOS | The package signature and team are checked first. Same copy. |
-| Restore from backup | One `RENAME_SWAP`, or one rename when the app is gone | Updater | The backup is copied beside the app first. |
+| Restore from backup | One `RENAME_SWAP`, or one rename when the app is gone | Updater | The backup is copied beside the app first. It must be a real app folder that can run; a backup that is only a link is refused. A backup of a linked app holds the app, not the link. |
 | Updater itself | One `RENAME_SWAP`, or `brew` | Updater, brew | Its own helper, backup, and recovery in `cmd/updater/self_upgrade.go`. |
 | App with its own updater | The app updates itself | The app | None. Updater only opens it. |
 
 Before a direct swap the new app must match the installed one in signature, team,
-and bundle ID, run on this Mac's processor and macOS version, and not be older.
-If the app is opened during the swap, the swap is undone.
+and bundle ID, run on this Mac's processor and macOS version, have a main
+executable that can be run, and not be older. If the app is opened during the
+swap, the swap is undone. An undo or a restore checks first that the app at the
+path is still the one Updater saw there. If another installer has replaced it,
+that app stays.
+
+One lock per app covers every path in the table except the last two. It is held
+until the installer is done, also when the app is missing or is a link and no copy
+is made. A second update of the same app stops, and no update runs without the lock.
 
 An unattended update does not start when the disk has less free space than the
 size of the app plus 1 GB, or when no copy can be made. A manual one prints a
@@ -41,7 +48,8 @@ menu bar app reads them at each check, and every minute while one has to wait.
 | Missing, and Homebrew does not answer | Leaves it missing, says so, and keeps the copy for the next try. |
 | The broken app is open, its installer is still running, or the two minutes for all records are over | Waits. |
 
-"Cannot run" means `Info.plist`, the bundle ID, or the main executable is missing.
+"Cannot run" means `Info.plist`, the bundle ID, or the main executable is missing, or the main
+executable has no execute access.
 
 `brew` and the `mas` command hold a lock that ends with them. Installers that an
 administrator authorizes do not, so Updater looks for a running
@@ -61,6 +69,7 @@ on alone when `mas` is killed.
 - HFS+ and other volumes without an atomic swap refuse direct updates, unattended `brew`, `mas`, and PKG updates, and a rollback over an installed app.
 - A rollback killed before its swap leaves the app as it was, also when it was missing. Run it again.
 - A killed update can leave its disk image mounted.
+- The check before an undo or a restore and the swap after it are two steps. Another installer that writes in the instant between them is not seen.
 - Two macOS users who update the same app at the same time are not kept apart.
 
 `internal/installer/fault_test.go` and `recovery_test.go` inject a fault at every

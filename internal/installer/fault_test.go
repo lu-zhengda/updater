@@ -74,6 +74,7 @@ func TestFaultDirectBadDownload(t *testing.T) {
 		{"older version", "older", "", "", "older than installed"},
 		{"needs newer macOS", "macos", "", "", "needs macOS 99.0"},
 		{"other architecture", "arch", "", "", "native architecture"},
+		{"no execute access", "locked", "", "", "not executable"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -157,23 +158,28 @@ func TestFaultAppChangedDuringUpdate(t *testing.T) {
 
 func TestFaultNewVersionDamagedInPlace(t *testing.T) {
 	t.Parallel()
-	s := newSandbox(t, "direct", "new")
-	s.plan.Action["swapped"] = "corrupt app"
-	if r := runFault(t, s.plan); !r.Restored {
-		t.Errorf("got %+v, want the previous version back", r)
-	}
-	s.wantApp("after the failed check", "old")
-	s.wantClean()
+	for _, action := range []string{"corrupt app", "remove execute access"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t, "direct", "new")
+			s.plan.Action["swapped"] = action
+			if r := runFault(t, s.plan); !r.Restored {
+				t.Errorf("got %+v, want the previous version back", r)
+			}
+			s.wantApp("after the failed check", "old")
+			s.wantClean()
 
-	s = newSandbox(t, "direct", "new")
-	s.plan.Action["swapped"] = "corrupt app"
-	s.plan.Kill = "swapped"
-	runFault(t, s.plan)
-	if r := s.nextStart(); !r.Restored {
-		t.Errorf("recovery = %+v, want restored", r)
+			s = newSandbox(t, "direct", "new")
+			s.plan.Action["swapped"] = action
+			s.plan.Kill = "swapped"
+			runFault(t, s.plan)
+			if r := s.nextStart(); !r.Restored {
+				t.Errorf("recovery = %+v, want restored", r)
+			}
+			s.wantApp("after the next start", "old")
+			s.wantClean()
+		})
 	}
-	s.wantApp("after the next start", "old")
-	s.wantClean()
 }
 
 func TestFaultUndoFails(t *testing.T) {
@@ -334,6 +340,7 @@ func TestFaultToolBreaksApp(t *testing.T) {
 		{"fails with the app half written", brewFailsHalf, "old", true},
 		{"fails with an empty app", `rm -rf "$1"; mkdir "$1"; exit 1`, "old", true},
 		{"reports success with the app missing", `rm -rf "$1"`, "old", true},
+		{"reports success without execute access", brewWorks + `; chmod 644 "$1/Contents/MacOS/Fixture"`, "old", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
