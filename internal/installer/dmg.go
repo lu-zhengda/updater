@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +27,10 @@ func (image diskImage) paths() (mount, target string) {
 		}
 		if strings.HasSuffix(entity.Content, "_partition_scheme") && entity.Device != "" {
 			target = entity.Device
+		} else if number, ok := strings.CutPrefix(entity.Device, "/dev/disk"); ok && target == "" {
+			if _, err := strconv.ParseUint(number, 10, 32); err == nil {
+				target = entity.Device
+			}
 		}
 	}
 	if target == "" {
