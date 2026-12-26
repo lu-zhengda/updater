@@ -30,11 +30,12 @@ echo "$jar_sha  $jar" | shasum -a 256 -c -
 tlc() {
   cfg=$1
   want=$2
+  module=${3:-SelfUpdate}
   meta=$(mktemp -d)
   set +e
   "$JAVA" -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
     -workers 1 -cleanup -metadir "$meta" \
-    -config "$model/$cfg" "$model/SelfUpdate.tla" >"$meta/out" 2>&1
+    -config "$model/$cfg" "$model/$module.tla" >"$meta/out" 2>&1
   code=$?
   set -e
   states=$(sed -n 's/^\([0-9][0-9]*\) states generated, \([0-9][0-9]*\) distinct states found.*/\1 generated, \2 distinct/p' "$meta/out")
@@ -76,6 +77,12 @@ tlc direct.cfg pass
 tlc brew-ok.cfg pass
 tlc brew-regress.cfg pass
 
+echo "== Deferred update checks =="
+tlc check-cycle.cfg pass CheckCycle
+for rule in ConsentWins KeepWaiting KeepKnownUpdate ReportFailure OfferRetry; do
+  tlc "mutate-$rule.cfg" "$rule" CheckCycle
+done
+
 echo "== Go tests for the same properties =="
 if [ "$(uname)" = Darwin ]; then
   PANEL_HOST_ONLY=1 sh scripts/build-panel.sh
@@ -86,7 +93,11 @@ go test -count=1 -timeout 180s \
   -run 'TestIsNewer|TestCleanTagVersionPrefixes|TestParseBrewInfo|TestChecksumForAsset|TestReplaceUpdaterBundle|TestRestoreUpdaterBundle|TestSelfUpgradeGuardrails|TestSelfUpgradeTransaction|TestSelfUpgradeStopsWhenCaskroomIsUnavailable|TestIsUpdaterCaskMatchesNestedBundle|TestSelfUpgradeStopsWhenCaskroomIsIncomplete|TestSelfUpgradeRefusesLowCaskVersion|TestSelfUpgradeBrewRestoresAfterBadResult|TestRecoverStrandedUpdater' \
   ./internal/version/ ./internal/checker/ ./cmd/updater/
 
-echo "== Go mutations (the test must fail, then the tree is restored) =="
+go test -count=1 -timeout 180s \
+  -run '^(TestNestedFeedRoutingProperty|TestDeferredCheckCycle|TestMenuChangeDuringDeferredCommit|TestPanelChangeThenExternalPinDuringCheck|TestScheduledCheckHonorsNewPreferences|TestBackgroundBatchRevalidatesPackages|TestUIRefreshReloadsPreferences|TestPreferenceEditDuringSelection|TestConcurrentPreferenceChanges|TestDeferredQuitRecheckError|TestDamagedJournalBlocksReplacementAndSurvivesRecovery|TestInconclusiveCheckNeverReportsOK|TestEqualOwnerSurvivesStalePeers|TestReplacementRequiresEveryGate|TestCaskGuardProperty|TestPackageSelectorsAreUnambiguous|TestOutdatedRespectsPackageKindAndTap|TestMASAmbiguousNamesNeverPickAnArbitraryID|TestSparkleCompatibleBuildOrder|TestPackageMetadataProperties)$' \
+  ./internal/config/ ./internal/updater/ ./internal/checker/ ./internal/installer/ ./internal/signing/ ./cmd/updater/
+
+echo "== Go mutations (the selected test must fail in a build overlay) =="
 python3 "$root/.cursor/skills/verify-updater-formal/scripts/mutate.py"
 
 echo "== Bounded fuzz =="
@@ -94,5 +105,8 @@ go test -fuzz=FuzzIsNewer -fuzztime="$fuzz_time" ./internal/version/
 go test -fuzz=FuzzGitHubRelease -fuzztime="$fuzz_time" ./internal/checker/
 go test -fuzz=FuzzParseBrewInfo -fuzztime="$fuzz_time" ./internal/checker/
 go test -fuzz=FuzzChecksumForAsset -fuzztime="$fuzz_time" ./cmd/updater/
+
+go test -run '^$' -fuzz=FuzzMacArtifactSelection -fuzztime="$fuzz_time" ./internal/checker/
+go test -run '^$' -fuzz=FuzzDownloadDigest -fuzztime="$fuzz_time" ./internal/installer/
 
 echo "formal check passed"
