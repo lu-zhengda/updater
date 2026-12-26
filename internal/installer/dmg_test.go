@@ -30,7 +30,7 @@ func TestDiskImageAttachmentPaths(t *testing.T) {
 
 func TestPartialAttachCleanup(t *testing.T) {
 	for _, mode := range []string{"install", "inspect"} {
-		for _, state := range []string{"disk only", "plain disk", "truncated", "unattached"} {
+		for _, state := range []string{"disk only", "plain disk", "truncated plain disk", "truncated", "unattached"} {
 			t.Run(mode+"/"+state, func(t *testing.T) {
 				dir := t.TempDir()
 				image, other := filepath.Join(dir, "sample.dmg"), filepath.Join(dir, "other.dmg")
@@ -43,8 +43,8 @@ func TestPartialAttachCleanup(t *testing.T) {
 					return map[string]any{"image-path": path, "system-entities": []map[string]string{{"content-hint": "GUID_partition_scheme", "dev-entry": device}}}
 				}
 				target := disk(image, "/dev/disk9")
-				if state == "plain disk" {
-					target["system-entities"] = []map[string]string{{"content-hint": "Apple_HFS", "dev-entry": "/dev/disk9"}}
+				if state == "plain disk" || state == "truncated plain disk" {
+					target["system-entities"] = []map[string]string{{"dev-entry": "/dev/disk9", "volume-kind": "hfs"}}
 				}
 				images := []map[string]any{disk(other, "/dev/disk8")}
 				if state != "unattached" {

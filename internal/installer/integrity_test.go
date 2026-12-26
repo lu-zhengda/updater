@@ -62,16 +62,7 @@ func TestRestoreCancelledBeforeSwap(t *testing.T) {
 				t.Fatal(err)
 			}
 			backup := filepath.Join(root, "backup.app")
-			contents := filepath.Join(backup, "Contents")
-			if err := os.MkdirAll(filepath.Join(contents, "MacOS"), 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(`<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.example.sample</string><key>CFBundleExecutable</key><string>sample</string></dict></plist>`), 0600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(contents, "MacOS", "sample"), []byte("#!/bin/sh\n"), 0700); err != nil {
-				t.Fatal(err)
-			}
+			writeRunnableSample(t, backup)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			old := checkpoint
@@ -88,6 +79,92 @@ func TestRestoreCancelledBeforeSwap(t *testing.T) {
 			}
 			if stages, err := filepath.Glob(filepath.Join(root, stagePrefix+"*")); err != nil || len(stages) != 0 {
 				t.Error("rollback left staged data")
+			}
+		})
+	}
+}
+
+func writeRunnableSample(t *testing.T, bundle string) {
+	t.Helper()
+	contents := filepath.Join(bundle, "Contents")
+	if err := os.MkdirAll(filepath.Join(contents, "MacOS"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(`<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.example.sample</string><key>CFBundleExecutable</key><string>sample</string></dict></plist>`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(contents, "MacOS", "sample"), []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCancelledInstallDoesNotQuitApp(t *testing.T) {
+	for _, when := range []string{"detach", "package detach", "ready", "callback"} {
+		t.Run(when, func(t *testing.T) {
+			root := t.TempDir()
+			dst, src := filepath.Join(root, "Sample.app"), filepath.Join(root, "source", "Sample.app")
+			writeRunnableSample(t, dst)
+			writeRunnableSample(t, src)
+			original, err := observe(dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			old := checkpoint
+			t.Cleanup(func() { checkpoint = old })
+			checkpoint = func(step string) {
+				if step == when {
+					cancel()
+				}
+			}
+			detached := false
+			runner := bundleVersionRunner(func(_ context.Context, name string, args ...string) ([]byte, error) {
+				switch name {
+				case "hdiutil":
+					if args[0] == "attach" {
+						return mountPlist(t, filepath.Dir(src)), nil
+					}
+					detached = true
+					if when == "detach" || when == "package detach" {
+						cancel()
+					}
+				case "ls":
+					if when == "package detach" {
+						return []byte("Sample.pkg\n"), nil
+					}
+					return []byte("Sample.app\n"), nil
+				case "cp":
+					if when == "package detach" {
+						return nil, nil
+					}
+					return nil, os.CopyFS(args[2], os.DirFS(args[1]))
+				case "/usr/bin/xattr":
+				default:
+					t.Fatalf("unexpected command %s", name)
+				}
+				return nil, nil
+			})
+			inst := New(runner, nil)
+			inst.verifier = allowVerifier{}
+			if when == "package detach" {
+				inst.verifier = pkgVerifierFunc(func(context.Context, string, string) error {
+					t.Fatal("started package verification after cancellation")
+					return nil
+				})
+			}
+			called := false
+			quit := func() { called = true; cancel() }
+			if when == "ready" {
+				inst.BeforeInstall = func() error { quit(); return nil }
+			}
+			err = inst.installDMG(ctx, filepath.Join(root, "sample.dmg"), dst, "Sample", "", quit)
+			after, statErr := observe(dst)
+			if !detached || called != (when == "callback") || !errors.Is(err, context.Canceled) || statErr != nil || after != original || MayRequireRollback(err) {
+				t.Fatalf("detached=%v quit=%v changed=%v err=%v", detached, called, after != original, err)
+			}
+			if stages, err := filepath.Glob(filepath.Join(root, stagePrefix+"*")); err != nil || len(stages) != 0 {
+				t.Fatal("staging data remained after cancellation")
 			}
 		})
 	}

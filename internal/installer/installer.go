@@ -279,6 +279,9 @@ func (inst *Installer) installDMG(ctx context.Context, dmgPath, appPath, appName
 	if err := detach(); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return inst.installPKG(ctx, stagedPkg, appPath)
 }
 
@@ -385,6 +388,9 @@ func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string
 			return err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// Some vendor DMGs (including Chrome) carry Finder metadata that strict
 	// codesign verification rejects. Normalize only the disposable copy, and
 	// leave quarantine and all other attributes intact. -s avoids following
@@ -404,6 +410,9 @@ func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string
 		return errors.New("the downloaded app cannot be opened: its main executable is missing or not executable")
 	}
 	if err := in.markReady(healthSigned); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if inst.BeforeInstall != nil {
