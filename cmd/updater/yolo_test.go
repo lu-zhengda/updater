@@ -24,6 +24,16 @@ func (r *yoloRunner) Run(ctx context.Context, name string, args ...string) ([]by
 	return r.MultiMockCmdRunner.Run(ctx, name, args...)
 }
 
+func savedYOLOConfig(t *testing.T) *config.Config {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	cfg := &config.Config{YOLOMode: true}
+	if err := cfg.Save(config.DefaultPath()); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
 func TestYOLOModeChecks(t *testing.T) {
 	for _, tc := range []struct {
 		name, yaml string
@@ -116,7 +126,7 @@ func TestYOLOModeChecks(t *testing.T) {
 }
 
 func TestYOLOModeLeavesManualActionsAvailable(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	cfg := savedYOLOConfig(t)
 	runner := &yoloRunner{MultiMockCmdRunner: checker.MultiMockCmdRunner{Responses: map[string]checker.MockResponse{
 		"mas upgrade 123": {Err: errors.New("App Store sign-in required")},
 	}}}
@@ -130,7 +140,7 @@ func TestYOLOModeLeavesManualActionsAvailable(t *testing.T) {
 		{App: &app.App{Name: "macOS"}, Source: "system", HasUpdate: true},
 		{App: &app.App{Name: "Failed check", FormulaName: "failed"}, Source: "formula", HasUpdate: true, Error: errors.New("check failed")},
 	}
-	updated, failed := autoUpdateAfterNotify(context.Background(), &config.Config{YOLOMode: true}, results)
+	updated, failed := autoUpdateAfterNotify(context.Background(), cfg, results)
 	if len(updated) != 0 || len(failed) != 1 || failed[0] != "MAS app" {
 		t.Fatalf("incorrect result: updated %v, failed %v", updated, failed)
 	}

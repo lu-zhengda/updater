@@ -32,6 +32,7 @@ var numericOSVersionRegex = regexp.MustCompile(`^\d+(\.\d+)*$`)
 
 // masOutdatedItem represents a single outdated app from `mas outdated`.
 type masOutdatedItem struct {
+	ambiguous      bool
 	ID             string
 	Name           string
 	CurrentVersion string
@@ -196,24 +197,11 @@ func (m *MASChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, erro
 	m.initOutdated(ctx)
 
 	_, inBatch := m.batchSet[a]
-	var matched masOutdatedItem
-	var ok bool
-	if inBatch {
-		matched, ok = m.outdatedByApp[a]
-	} else {
-		if a.MASID == "" && a.Path != "" {
-			if id := m.resolveMASID(ctx, a.Path); id != "" {
-				a.MASID = id
-			}
-		}
-		matched, ok = matchMASOutdated(a, m.outdatedItems)
-		if ok {
-			// Match by MASID first, then by name
-			a.MASID = matched.ID // ensure MASID is set for updates
-		}
+	matched := m.outdatedByApp[a]
+	if !inBatch {
+		matched = m.match(ctx, a)
 	}
-
-	if ok {
+	if matched.ID != "" {
 		return &UpdateResult{
 			App:            a,
 			Source:         "mas",
@@ -225,7 +213,7 @@ func (m *MASChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, erro
 	}
 
 	masID := parseMASID(a.MASID)
-	unverified := m.outdatedErr != nil
+	unverified := m.outdatedErr != nil || matched.ambiguous
 	if masID != "" {
 		info, answered := m.lookupApp(ctx, masID, inBatch)
 		unlisted := info.Version == "" && !errors.Is(m.outdatedErr, exec.ErrNotFound)
@@ -268,17 +256,22 @@ func (m *MASChecker) initOutdated(ctx context.Context) {
 
 		m.outdatedByApp = make(map[*app.App]masOutdatedItem, len(m.batchApps))
 		for _, b := range m.batchApps {
-			if b.MASID == "" && b.Path != "" {
-				if id := m.resolveMASID(ctx, b.Path); id != "" {
-					b.MASID = id
-				}
-			}
-			if item, ok := matchMASOutdated(b, m.outdatedItems); ok {
-				b.MASID = item.ID
+			if item := m.match(ctx, b); item.ID != "" || item.ambiguous {
 				m.outdatedByApp[b] = item
 			}
 		}
 	})
+}
+
+func (m *MASChecker) match(ctx context.Context, a *app.App) masOutdatedItem {
+	if a.MASID == "" && a.Path != "" {
+		a.MASID = m.resolveMASID(ctx, a.Path)
+	}
+	item := matchMASOutdated(a, m.outdatedItems)
+	if item.ID != "" {
+		a.MASID = item.ID
+	}
+	return item
 }
 
 func (m *MASChecker) resolveMASID(ctx context.Context, appPath string) string {
@@ -497,32 +490,41 @@ func buildITunesLookupURL(baseURL string, ids []string, country string) (string,
 	return parsed.String(), nil
 }
 
-func matchMASOutdated(a *app.App, items []masOutdatedItem) (masOutdatedItem, bool) {
+func matchMASOutdated(a *app.App, items []masOutdatedItem) masOutdatedItem {
 	if masID := parseMASID(a.MASID); masID != "" {
 		for _, item := range items {
 			if item.ID == masID {
-				return item, true
+				return item
 			}
 		}
-		return masOutdatedItem{}, false
+		return masOutdatedItem{}
 	}
-	appName := normalizeMASName(a.Name)
-	if appName == "" {
-		return masOutdatedItem{}, false
+	name := strings.ToLower(normalizeMASName(a.Name))
+	if name == "" {
+		return masOutdatedItem{}
 	}
-	// Fallback: match by name (case-insensitive, partial match)
+	var exact, partial masOutdatedItem
 	for _, item := range items {
-		if strings.EqualFold(normalizeMASName(item.Name), appName) {
-			return item, true
+		candidate := strings.ToLower(normalizeMASName(item.Name))
+		var match *masOutdatedItem
+		switch {
+		case candidate == name:
+			match = &exact
+		case strings.Contains(candidate, name):
+			match = &partial
+		default:
+			continue
+		}
+		if match.ambiguous || match.ID != "" && match.ID != item.ID {
+			*match = masOutdatedItem{ambiguous: true}
+		} else {
+			*match = item
 		}
 	}
-	lowerName := strings.ToLower(appName)
-	for _, item := range items {
-		if strings.Contains(strings.ToLower(normalizeMASName(item.Name)), lowerName) {
-			return item, true
-		}
+	if exact.ID != "" || exact.ambiguous {
+		return exact
 	}
-	return masOutdatedItem{}, false
+	return partial
 }
 
 func normalizeMASName(name string) string {

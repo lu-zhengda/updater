@@ -59,7 +59,7 @@ func buildCheckShareSummary(results []*checker.UpdateResult, cfg *config.Config)
 	}
 
 	for _, r := range results {
-		if r.Error != nil {
+		if r.Failed() {
 			summary.ErrorCount++
 			continue
 		}
@@ -86,6 +86,9 @@ func buildCheckShareSummary(results []*checker.UpdateResult, cfg *config.Config)
 func renderShareMessage(summary checkShareSummary) string {
 	const cta = "Install: brew install --cask lu-zhengda/tap/updater"
 
+	if summary.UpdatesAvailable == 0 && summary.ErrorCount > 0 {
+		return fmt.Sprintf("I checked %d macOS apps with updater. No updates found. Inconclusive checks: %d. %s", summary.CheckedApps, summary.ErrorCount, cta)
+	}
 	if summary.UpdatesAvailable == 0 {
 		return fmt.Sprintf(
 			"I just checked %d macOS apps with updater: everything is up to date. %s",

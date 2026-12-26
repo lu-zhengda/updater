@@ -52,39 +52,27 @@ func runPolicy(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	if policy == "clear" {
-		cfg.RemovePolicy(bundleID)
-		if useJSON {
-			if err := cfg.Save(cfgPath); err != nil {
-				return fmt.Errorf("failed to save config: %w", err)
-			}
-			return writeJSON(cmd, map[string]any{
-				"action":    "clear_policy",
-				"status":    "updated",
-				"app":       appName,
-				"bundle_id": bundleID,
-			})
+	_, err = config.Update(cfgPath, func(c *config.Config) {
+		if policy == "clear" {
+			c.RemovePolicy(bundleID)
+		} else {
+			c.SetPolicy(bundleID, policy)
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "Cleared policy for %s\n", appName)
-	} else {
-		cfg.SetPolicy(bundleID, policy)
-		if useJSON {
-			if err := cfg.Save(cfgPath); err != nil {
-				return fmt.Errorf("failed to save config: %w", err)
-			}
-			return writeJSON(cmd, map[string]any{
-				"action":    "set_policy",
-				"status":    "updated",
-				"app":       appName,
-				"bundle_id": bundleID,
-				"policy":    policy,
-			})
-		}
-		fmt.Fprintf(cmd.OutOrStdout(), "Set policy for %s to %s\n", appName, policy)
-	}
-
-	if err := cfg.Save(cfgPath); err != nil {
+	})
+	if err != nil {
 		return fmt.Errorf("failed to save config: %w", err)
 	}
-	return nil
+	if useJSON {
+		result := map[string]any{"action": "clear_policy", "status": "updated", "app": appName, "bundle_id": bundleID}
+		if policy != "clear" {
+			result["action"], result["policy"] = "set_policy", policy
+		}
+		return writeJSON(cmd, result)
+	}
+	if policy == "clear" {
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Cleared policy for %s\n", appName)
+	} else {
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Set policy for %s to %s\n", appName, policy)
+	}
+	return err
 }

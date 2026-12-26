@@ -280,3 +280,23 @@ func TestTryAcquireMenubarLockExclusive(t *testing.T) {
 		t.Fatalf("lock file missing: %v", err)
 	}
 }
+
+func TestEqualOwnerSurvivesStalePeers(t *testing.T) {
+	const installed = "/Applications/Updater.app/Contents/MacOS/updater"
+	self := menubarSelf{PID: 1, Path: installed, Version: "1.2", Exists: true}
+	owner := otherMenubarInstance{PID: 2, Path: installed, Version: "1.2", BundleID: app.UpdaterBundleID, Exists: true, IsAccessory: true}
+	for _, path := range []string{"/Volumes/Updater/Updater.app/Contents/MacOS/updater", "/tmp/Updater.app/Contents/MacOS/updater", installed} {
+		stale := owner
+		stale.PID, stale.Path, stale.Exists = 3, path, path != installed
+		for _, peers := range [][]otherMenubarInstance{{owner, stale}, {stale, owner}} {
+			got := decideMenubarInstance(self, peers, "", "/tmp", false)
+			if got.Action != menubarActionYield || got.ActivatePID != owner.PID || len(got.TerminatePIDs) != 0 {
+				t.Errorf("newcomer must yield to %d even with stale %s: %+v", owner.PID, path, got)
+			}
+			got = decideMenubarInstance(self, peers, "", "/tmp", true)
+			if got.Action != menubarActionTakeover || len(got.TerminatePIDs) != 1 || got.TerminatePIDs[0] != stale.PID {
+				t.Errorf("incumbent must retire only the stale peer: %+v", got)
+			}
+		}
+	}
+}

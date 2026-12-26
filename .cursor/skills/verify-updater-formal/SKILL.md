@@ -19,6 +19,8 @@ Each property is one sentence. The harm is the sentence after it.
 - **MutualExclusion.** Two helpers do not both hold the exclusive `update.lock`. Harm: two replaces run at once.
 - **LockSpansBrew.** A helper inside the replacement, including the cask-version guard and `brew upgrade`, holds that lock. Harm: brew runs without the lock, or the guard runs outside it.
 
+The [deferred update model](model/README.md#deferred-update-model) checks five more properties. Revoked permission wins over a scan in progress. An inconclusive refresh keeps a valid wait and its known update, reports the failed check, and a failed post-quit recheck offers a retry. Each property has a separate negative control.
+
 ## Run
 
 ```sh
@@ -101,8 +103,10 @@ Not in the model, and not claimed:
 - `FuzzGitHubRelease` in `internal/checker` (release JSON and `CleanTagVersion`)
 - `FuzzParseBrewInfo` in `internal/checker`
 - `FuzzChecksumForAsset` in `cmd/updater`
+- `FuzzMacArtifactSelection` in `internal/checker` (GitHub and Electron file selection and digest pairing)
+- `FuzzDownloadDigest` in `internal/installer` (chunked downloads and changed payloads)
 
-Job `Test` runs `go test -race`, which includes the fuzz seeds and the regression tests. This script is CI job `formal` in `.github/workflows/ci.yml`. It runs on pull requests and on pushes to `main`, on `macos-latest`, with `timeout-minutes: 30`. TLC finishes in seconds, and fuzz is four targets at 10 seconds.
+Job `Test` runs `go test -race`, which includes the fuzz seeds and the regression tests. This script is CI job `formal` in `.github/workflows/ci.yml`. It runs on pull requests and on pushes to `main`, on `macos-latest`, with `timeout-minutes: 30`. The six fuzz targets run for 10 seconds each by default.
 
 ```yaml
 formal:

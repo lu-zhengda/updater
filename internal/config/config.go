@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -87,6 +88,32 @@ func Load(path string) (*Config, error) {
 	}
 
 	return Parse(data)
+}
+
+// Update applies a preference change to the latest file. The directory stays
+// locked across the read and atomic rename, even when the file is new.
+func Update(path string, change func(*Config)) (*Config, error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	lock, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = lock.Close() }()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, err
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		return nil, err
+	}
+	change(cfg)
+	if err := cfg.Save(path); err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
 // Save writes the config to a YAML file at path.

@@ -110,6 +110,12 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 				return fmt.Errorf("could not check %s for updates: %w", r.App.Name, r.Error)
 			}
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not check %s for updates: %v\n", r.App.Name, r.Error)
+		} else if r.Unverified {
+			checkFailed = true
+			if targetApp != nil {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Could not verify updates for %s.\n", targetApp.Name)
+				return nil
+			}
 		} else if r.HasUpdate {
 			updatable = append(updatable, r)
 		}
@@ -187,6 +193,9 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 		target := inst
 		if flagAuto {
 			target = automaticInstaller(inst, r.App, cfg, true)
+			if target == nil {
+				return nil
+			}
 		}
 		return performUpdate(cmd, ctx, r, runner, bm, target)
 	}
@@ -589,7 +598,7 @@ func performUpdate(cmd *cobra.Command, ctx context.Context, r *checker.UpdateRes
 }
 
 func blocksHandoff(err error) bool {
-	return errors.Is(err, installer.ErrInstallBusy) || errors.Is(err, installer.ErrAppOpened) ||
+	return errors.Is(err, installer.ErrRecordUnreadable) || errors.Is(err, installer.ErrInstallBusy) || errors.Is(err, installer.ErrAppOpened) ||
 		errors.Is(err, installer.ErrRestored) || errors.Is(err, installer.ErrAppDamaged) || errors.Is(err, installer.ErrDiskSpace)
 }
 

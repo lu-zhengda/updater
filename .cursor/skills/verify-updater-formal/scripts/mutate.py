@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Break one check at a time and require the Go test to fail, then restore."""
+"""Break one check at a time in a Go overlay and require the selected test to fail."""
 
+import json
+import re
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
@@ -180,16 +183,24 @@ def main() -> int:
         if spec["old"] not in original:
             print(f"mutation {spec['name']}: current code does not contain the guarded snippet", file=sys.stderr)
             return 1
-        path.write_text(original.replace(spec["old"], spec["new"], 1))
-        try:
-            result = subprocess.run(spec["args"], cwd=root)
-        finally:
-            path.write_text(original)
-        if result.returncode == 0:
-            print(f"mutation {spec['name']} was not caught", file=sys.stderr)
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / path.name
+            source.write_text(original.replace(spec["old"], spec["new"], 1))
+            overlay = Path(folder) / "overlay.json"
+            overlay.write_text(json.dumps({"Replace": {str(path): str(source)}}))
+            args = spec["args"]
+            result = subprocess.run(
+                [*args[:2], "-overlay", str(overlay), *args[2:]],
+                cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+        pattern = args[args.index("-run") + 1]
+        failures = re.findall(r"^\s*--- FAIL: (\S+)", result.stdout, re.MULTILINE)
+        if result.returncode != 1 or not any(re.match(pattern, name) for name in failures):
+            print(result.stdout, file=sys.stderr)
+            print(f"mutation {spec['name']} did not fail {pattern}", file=sys.stderr)
             failed = True
         else:
-            print(f"CAUGHT go {spec['name']} (test exit {result.returncode})")
+            print(f"CAUGHT go {spec['name']} ({failures[0]})", flush=True)
     return 1 if failed else 0
 
 

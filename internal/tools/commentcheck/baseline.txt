@@ -6,7 +6,7 @@
 # by an outside platform or protocol), a Go toolchain directive, or a line
 # that links a GitHub issue or pull URL or a Linear issue URL.
 # Executable lines inside the comment block before import "C" are not comments.
-# total: 1091
+# total: 1068
 cmd/updater/agent_mode.go 6
 cmd/updater/app_selector.go 9
 cmd/updater/check.go 10
@@ -21,7 +21,7 @@ cmd/updater/install.go 4
 cmd/updater/main.go 12
 cmd/updater/menubar.go 15
 cmd/updater/menubar_test.go 5
-cmd/updater/notify.go 16
+cmd/updater/notify.go 15
 cmd/updater/notify_test.go 2
 cmd/updater/outdated.go 3
 cmd/updater/outdated_test.go 1
@@ -39,7 +39,7 @@ cmd/updater/single_instance_darwin.go 8
 cmd/updater/single_instance_lock.go 4
 cmd/updater/single_instance_stub.go 1
 cmd/updater/single_instance_test.go 1
-cmd/updater/ui.go 3
+cmd/updater/ui.go 1
 cmd/updater/update.go 62
 cmd/updater/update_test.go 11
 cmd/updater/upgrade.go 16
@@ -54,10 +54,10 @@ internal/app/electron_metadata_test.go 3
 internal/architecture/architecture.go 2
 internal/backup/backup.go 11
 internal/backup/backup_test.go 18
-internal/checker/brew.go 11
-internal/checker/brew_formula.go 6
+internal/checker/brew.go 2
+internal/checker/brew_formula.go 3
 internal/checker/brew_info.go 23
-internal/checker/brew_test.go 5
+internal/checker/brew_test.go 2
 internal/checker/cargo.go 14
 internal/checker/cargo_test.go 2
 internal/checker/electron.go 2
@@ -65,7 +65,7 @@ internal/checker/fallthrough_test.go 3
 internal/checker/github.go 5
 internal/checker/http.go 4
 internal/checker/integration_test.go 2
-internal/checker/mas.go 8
+internal/checker/mas.go 5
 internal/checker/mas_test.go 3
 internal/checker/npm.go 21
 internal/checker/npm_test.go 6
@@ -89,7 +89,7 @@ internal/signing/verify.go 7
 internal/signing/verify_test.go 2
 internal/tui/html.go 6
 internal/tui/styles.go 12
-internal/tui/tui.go 123
+internal/tui/tui.go 121
 internal/updater/integration_test.go 6
 internal/updater/updater.go 48
 internal/updater/updater_test.go 69

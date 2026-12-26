@@ -37,7 +37,9 @@ var (
 	ErrDiskSpace = errors.New("not enough free disk space")
 
 	errAppChanged       = errors.New("the app changed during the update; try again")
-	errRecordUnreadable = errors.New("the record of an earlier update cannot be read")
+	errNotJournal       = errors.New("not an install record filename")
+	ErrRecordUnreadable = errors.New("the record of an earlier update cannot be read")
+	errRecordInvalid    = fmt.Errorf("%w: invalid install record", ErrRecordUnreadable)
 )
 
 const stagePrefix = ".updater-staging-"
@@ -167,9 +169,11 @@ func observe(app string) (seen snapshot, err error) {
 	return seen, nil
 }
 
+const recordIDBytes = 8
+
 func recordPath(app string) string {
 	sum := sha256.Sum256([]byte(app))
-	return filepath.Join(InstallsDir(), hex.EncodeToString(sum[:8])+".json")
+	return filepath.Join(InstallsDir(), hex.EncodeToString(sum[:recordIDBytes])+".json")
 }
 
 func lockRecord(record string) (*os.File, error) {
@@ -246,16 +250,22 @@ func (c *claim) release() {
 	}
 }
 
-func (c *claim) settleEarlier(ctx context.Context, runner checker.CmdRunner) error {
+func (c *claim) settleEarlier(ctx context.Context, runner checker.CmdRunner, restoring bool) error {
 	for _, lock := range c.locks {
 		earlier, err := loadInstall(strings.TrimSuffix(lock.Name(), ".lock"))
-		if errors.Is(err, errRecordUnreadable) {
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
 			return err
 		}
-		if err == nil {
-			if _, err := earlier.resume(ctx, runner); err != nil {
-				return err
+		if _, err := earlier.resume(ctx, runner); err != nil {
+			if restoring && errors.Is(err, ErrAppDamaged) {
+				if _, statErr := os.Lstat(earlier.record); errors.Is(statErr, os.ErrNotExist) {
+					continue
+				}
 			}
+			return err
 		}
 	}
 	return c.resolveErr
@@ -314,17 +324,21 @@ func loadInstall(record string) (*install, error) {
 		return nil, err
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errRecordUnreadable, err)
+		return nil, fmt.Errorf("%w: %w", ErrRecordUnreadable, err)
 	}
 	in := &install{record: record}
+	id, err := hex.DecodeString(strings.TrimSuffix(filepath.Base(record), ".json"))
+	if err != nil || len(id) != recordIDBytes {
+		return nil, errNotJournal
+	}
 	if err := json.Unmarshal(data, in); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w %s: %w", errRecordInvalid, record, err)
 	}
 	staged := filepath.Dir(in.Stage) == filepath.Dir(in.App) && strings.HasPrefix(filepath.Base(in.Stage), stagePrefix)
 	withoutCopy := in.Stage == "" && in.Tool && in.Ready == 0
 	if recordPath(in.App) != record || !staged && !withoutCopy || !filepath.IsAbs(in.App) || filepath.Clean(in.App) != in.App ||
 		filepath.Base(in.Bundle) != in.Bundle || in.Bundle == "." || in.Bundle == ".." || in.Health < healthMissing || in.Health > healthSigned {
-		return nil, fmt.Errorf("invalid install record %s", record)
+		return nil, fmt.Errorf("%w %s", errRecordInvalid, record)
 	}
 	return in, nil
 }
@@ -596,7 +610,7 @@ func (inst *Installer) KeepCopy(ctx context.Context, target AppBundle, run func(
 		return err
 	}
 	defer claim.release()
-	err = claim.settleEarlier(ctx, inst.runner)
+	err = claim.settleEarlier(ctx, inst.runner, false)
 	if err != nil && !errors.Is(err, claim.resolveErr) {
 		return errors.Join(err, ctx.Err())
 	}
@@ -884,11 +898,11 @@ func Recover(ctx context.Context, runner checker.CmdRunner) (recovered []Recover
 		}
 		in, err := loadInstall(record)
 		if err != nil {
-			if errors.Is(err, errRecordUnreadable) {
-				busy = true
-				_, _ = fmt.Fprintf(os.Stderr, "  %v\n", err)
-			} else if !errors.Is(err, os.ErrNotExist) {
+			if errors.Is(err, errNotJournal) {
 				_ = os.Remove(record)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				busy = busy || !errors.Is(err, errRecordInvalid)
+				_, _ = fmt.Fprintf(os.Stderr, "  %v\n", err)
 			}
 			unlockRecord(lock)
 			continue
@@ -912,7 +926,7 @@ func RestoreCopy(ctx context.Context, runner checker.CmdRunner, backup, path str
 		return err
 	}
 	defer claim.release()
-	if err := claim.settleEarlier(ctx, runner); err != nil {
+	if err := claim.settleEarlier(ctx, runner, true); err != nil {
 		return err
 	}
 	original, err := observe(claim.app)

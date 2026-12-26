@@ -222,13 +222,8 @@ func runSchedule(cmd *cobra.Command, _ []string) error {
 // the launchd argument. This safely disables unattended installs from legacy
 // plists that may still contain --auto-update after upgrading the binary.
 func saveScheduledAutoUpdateConsent(enabled bool) error {
-	path := config.DefaultPath()
-	cfg, err := config.Load(path)
+	_, err := config.Update(config.DefaultPath(), func(cfg *config.Config) { cfg.ScheduledAutoUpdate = enabled })
 	if err != nil {
-		return fmt.Errorf("failed to load config: %w", err)
-	}
-	cfg.ScheduledAutoUpdate = enabled
-	if err := cfg.Save(path); err != nil {
 		return fmt.Errorf("failed to save schedule consent: %w", err)
 	}
 	return nil

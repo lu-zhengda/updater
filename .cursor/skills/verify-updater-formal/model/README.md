@@ -42,3 +42,17 @@ These configs must keep violating the named property. They are not open bugs to 
 The trace is the old counterexample. Helper 1 fetches release 2, the guard accepts cask version 2, and brew installs it (`trusted` becomes 2). Helper 2 fetches release 3. With the guard removed it accepts cask version 1 and brew installs 1. `appVer` is 1 and `trusted` is 2.
 
 `caskVersionAllowed` returning true without the comparison fails `TestSelfUpgradeRefusesLowCaskVersion` for the same reason: `brew upgrade` runs.
+
+## Deferred update model
+
+`CheckCycle.tla` starts with one running app and one known pending update. A refresh can finish with another available version, a current version or no definite answer. The user can revoke permission at any point. The quit watcher can start only between refreshes. TLC explores 16 distinct states at depth 5 in `check-cycle.cfg`. The five `mutate-<property>.cfg` files each break the named rule.
+
+| Property | Shortest failing sequence with the corresponding fault | Go regression |
+| --- | --- | --- |
+| ConsentWins | Begin, disable automatic updates, publish an available version using stale settings | TestMenuChangeDuringDeferredCommit |
+| KeepWaiting | Begin, lose a valid wait on an inconclusive answer | TestDeferredCheckCycle |
+| KeepKnownUpdate | Begin, forget the pending version on an inconclusive answer | TestDeferredCheckCycle |
+| ReportFailure | Begin, report success on an inconclusive answer | TestInconclusiveCheckNeverReportsOK, TestDeferredCheckCycle |
+| OfferRetry | Recheck after quit fails without a retry hint | TestDeferredQuitRecheckError |
+
+The model tracks one installation and one revocation. It abstracts the disk, network, process identity, and scheduling. A failed quit recheck models a real failure while the parent is still active. The Go tests cover cancellation, changed installations, source overrides and concurrent file writers separately. See the [regression index](../../../../docs/regression-properties.md).

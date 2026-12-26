@@ -883,7 +883,7 @@ func CheckAllProgress(ctx context.Context, apps []*app.App, checkers []checker.C
 		go func(a *app.App) {
 			defer wg.Done()
 
-			result := CheckWithFallthrough(ctx, a, appCheckers)
+			result := checkSelected(ctx, a, appCheckers)
 			if result.Error == checker.ErrNoMatchingCask {
 				return
 			}
@@ -903,8 +903,10 @@ func CheckAllProgress(ctx context.Context, apps []*app.App, checkers []checker.C
 
 // CheckWithFallthrough tries checkers in order, falling through on stale results or errors.
 func CheckWithFallthrough(ctx context.Context, a *app.App, checkers []checker.Checker) *checker.UpdateResult {
-	checkers = checkersForApp(a, checkers)
+	return checkSelected(ctx, a, checkersForApp(a, checkers))
+}
 
+func checkSelected(ctx context.Context, a *app.App, checkers []checker.Checker) *checker.UpdateResult {
 	var lastErr error
 	var lastSource string
 	var staleCount int

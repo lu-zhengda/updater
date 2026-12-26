@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,15 +22,19 @@ import (
 )
 
 type refreshDeferredChecker struct {
-	mu      sync.Mutex
-	failErr error
-	latest  string
-	source  string
+	beforeCheck func()
+	mu          sync.Mutex
+	failErr     error
+	latest      string
+	source      string
 }
 
 func (c *refreshDeferredChecker) Name() string             { return "github" }
 func (c *refreshDeferredChecker) CanCheck(_ *app.App) bool { return true }
 func (c *refreshDeferredChecker) Check(_ context.Context, a *app.App) (*checker.UpdateResult, error) {
+	if c.beforeCheck != nil {
+		c.beforeCheck()
+	}
 	c.mu.Lock()
 	failErr := c.failErr
 	latest := c.latest
@@ -892,5 +897,92 @@ func TestMenubarPreviouslyAttemptedOrScheduledNotResurrected(t *testing.T) {
 				t.Fatalf("history len = %d (%+v), want %d", len(entries), entries, tc.wantHistory)
 			}
 		})
+	}
+}
+
+func TestMenuChangeDuringDeferredCommit(t *testing.T) {
+	for _, mode := range []string{"disable", "pin", "ignore", "interval"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newRefreshDeferredHarness(t, nil)
+			h.stopWatch(t, 2*time.Second)
+			m := h.m
+			id := m.results[0].App.BundleID
+			started, resume := make(chan struct{}), make(chan struct{})
+			update := executeUpdateFn
+			useExecuteUpdateFn(t, func(ctx context.Context, r *checker.UpdateResult, runner checker.CmdRunner, bm *backup.Manager, inst *installer.Installer) (error, bool) {
+				err, rolledBack := update(ctx, r, runner, bm, inst)
+				close(started)
+				<-resume
+				return err, rolledBack
+			})
+			done := make(chan struct{})
+			go func() { defer close(done); m.refresh() }()
+			select {
+			case <-started:
+			case <-done:
+				t.Fatal("scan did not attempt to defer")
+			}
+			m.mutate(func(c *config.Config) {
+				switch mode {
+				case "disable":
+					c.YOLOMode = false
+				case "pin":
+					c.Pin(id)
+				case "ignore":
+					c.Ignore(id)
+				case "interval":
+					c.ScheduleInterval = 12
+				}
+			})
+			close(resume)
+			<-done
+			cfg, err := config.Load(config.DefaultPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			snap := menubarSnapshot(m)
+			wait := mode == "interval"
+			if snap.UpdateAutomatically != cfg.YOLOMode || snap.CheckHours != cfg.ScheduleIntervalOrDefault() || snap.Rows[0].Pinned != cfg.IsPinned(id) || snap.Rows[0].Ignored != cfg.IsIgnored(id) || (len(m.deferred) > 0) != wait || len(h.notifier.notices) != 0 {
+				t.Fatalf("stale scan committed over %s: auto=%v hours=%d pinned=%v ignored=%v queued=%d notices=%d", mode, snap.UpdateAutomatically, snap.CheckHours, snap.Rows[0].Pinned, snap.Rows[0].Ignored, len(m.deferred), len(h.notifier.notices))
+			}
+		})
+	}
+}
+
+func TestPanelChangeThenExternalPinDuringCheck(t *testing.T) {
+	h := newRefreshDeferredHarness(t, nil)
+	h.stopWatch(t, 2*time.Second)
+	m := h.m
+	id := m.results[0].App.BundleID
+	h.cat.beforeCheck = func() {
+		m.mutate(func(c *config.Config) { c.ScheduleInterval = 12 })
+		if _, err := config.Update(config.DefaultPath(), func(c *config.Config) { c.Pin(id) }); err != nil {
+			t.Error(err)
+		}
+	}
+	m.refresh()
+	snap := menubarSnapshot(m)
+	if snap.CheckHours != 12 || len(snap.Rows) == 0 || !snap.Rows[0].Pinned || len(m.deferred) != 0 || len(h.notifier.notices) != 0 {
+		t.Fatalf("lost settings: rows=%+v hours=%d queued=%d notices=%d", snap.Rows, snap.CheckHours, len(m.deferred), len(h.notifier.notices))
+	}
+}
+
+func TestMenuSkipsLockedBundleWithoutWaitingForQuit(t *testing.T) {
+	h := newRefreshDeferredHarness(t, nil)
+	h.stopWatch(t, 2*time.Second)
+	useExecuteUpdateFn(t, executeUpdate)
+	bundle, err := os.Open(h.runningPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bundle.Close() }()
+	if err := syscall.Flock(int(bundle.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.m.runCheck(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.m.deferred) != 0 {
+		t.Fatal("busy bundle left a quit watcher without a process")
 	}
 }

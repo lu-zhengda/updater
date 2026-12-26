@@ -64,7 +64,7 @@ func TestUpdateResultNotice(t *testing.T) {
 }
 
 func TestAutoUpdateAfterNotifyUsesNativeNotifier(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	cfg := savedYOLOConfig(t)
 	rec := &recordingNotifier{}
 	useNotifier(t, rec)
 	runner := &yoloRunner{MultiMockCmdRunner: checker.MultiMockCmdRunner{Responses: map[string]checker.MockResponse{}}}
@@ -72,7 +72,7 @@ func TestAutoUpdateAfterNotifyUsesNativeNotifier(t *testing.T) {
 	newRunner = func() checker.CmdRunner { return runner }
 	t.Cleanup(func() { newRunner = prevRunner })
 
-	updated, failed := autoUpdateAfterNotify(context.Background(), &config.Config{YOLOMode: true}, []*checker.UpdateResult{{
+	updated, failed := autoUpdateAfterNotify(context.Background(), cfg, []*checker.UpdateResult{{
 		App:            &app.App{Name: "Firefox", FormulaName: "firefox"},
 		Source:         "formula",
 		HasUpdate:      true,

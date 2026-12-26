@@ -221,8 +221,8 @@ func TestRunUpdateReportsUnavailableAppStore(t *testing.T) {
 	if err := runUpdate(updateCmd, nil); err != nil {
 		t.Fatalf("expected quiet App Store check without fallback, got %v and output %q", err, out.String())
 	}
-	if out.String() != "Store App is up to date.\n" {
-		t.Fatalf("single check output = %q, want up to date", out.String())
+	if out.String() != "Could not verify updates for Store App.\n" || stderr.Len() != 0 {
+		t.Fatalf("single check output = %q, want an inconclusive check", out.String())
 	}
 	flagBundleID, flagAll = "", true
 	out.Reset()
@@ -230,7 +230,32 @@ func TestRunUpdateReportsUnavailableAppStore(t *testing.T) {
 	if err := runUpdate(updateCmd, nil); err != nil {
 		t.Fatal(err)
 	}
-	if out.String() != "All apps are up to date.\n" || stderr.Len() != 0 {
+	if out.String() != "No updates available from apps checked successfully.\n" || stderr.Len() != 0 {
 		t.Fatalf("batch reported %q and warnings %q", out.String(), stderr.String())
+	}
+}
+
+func TestCheckPreservesConcurrentPreferences(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("UPDATER_AGENT_MODE", "1")
+	withStubbedPipeline(t, nil)
+	discoverAll = func(context.Context, *config.Config, checker.CmdRunner) ([]*app.App, error) {
+		cfg := &config.Config{ScheduleInterval: 12}
+		cfg.Pin("org.example.widget")
+		return nil, cfg.Save(config.DefaultPath())
+	}
+	var out bytes.Buffer
+	checkCmd.SetOut(&out)
+	checkCmd.SetContext(t.Context())
+	t.Cleanup(func() { checkCmd.SetOut(nil) })
+	if err := runCheck(checkCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(config.DefaultPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LastChecked.IsZero() || cfg.ScheduleInterval != 12 || !cfg.IsPinned("org.example.widget") {
+		t.Fatalf("check lost concurrent settings: checked=%v hours=%d pinned=%v", cfg.LastChecked, cfg.ScheduleInterval, cfg.PinnedApps)
 	}
 }

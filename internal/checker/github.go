@@ -111,7 +111,7 @@ func (g *GitHubChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, e
 		return nil, fmt.Errorf("failed to parse release for %s: %w", a.Name, err)
 	}
 
-	latestVersion := CleanTagVersion(release.TagName)
+	latestVersion := CleanTagVersion(strings.TrimSpace(release.TagName))
 	asset := findMacAsset(release.Assets)
 	if override := a.ResolvedSourceOverride; override != nil && override.Kind == "github" {
 		switch override.VersionSource {
@@ -146,6 +146,9 @@ func (g *GitHubChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, e
 		}
 	}
 
+	if strings.TrimSpace(latestVersion) == "" {
+		return nil, fmt.Errorf("missing GitHub release version for %s", a.Name)
+	}
 	return &UpdateResult{
 		App:            a,
 		Source:         "github",

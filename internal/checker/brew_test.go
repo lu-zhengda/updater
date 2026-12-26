@@ -15,7 +15,7 @@ func TestBrewChecker_ParseOutdated(t *testing.T) {
 	t.Run("flat array format", func(t *testing.T) {
 		jsonData := []byte(`[{"name":"visual-studio-code","installed_versions":"1.90.0","current_version":"1.95.0"}]`)
 
-		items, err := parseBrewOutdated(jsonData)
+		items, err := parseBrewOutdated(jsonData, true)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -33,25 +33,18 @@ func TestBrewChecker_ParseOutdated(t *testing.T) {
 	t.Run("wrapped format with formulae and casks", func(t *testing.T) {
 		jsonData := []byte(`{"formulae":[{"name":"node","installed_versions":["20.0.0"],"current_version":"22.12.0"}],"casks":[{"name":"firefox","installed_versions":"1.0","current_version":"2.0"}]}`)
 
-		items, err := parseBrewOutdated(jsonData)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(items) != 2 {
-			t.Fatalf("expected 2 items, got %d", len(items))
-		}
-		if items[0].Name != "node" {
-			t.Errorf("expected first item name node, got %s", items[0].Name)
-		}
-		if items[1].Name != "firefox" {
-			t.Errorf("expected second item name firefox, got %s", items[1].Name)
+		for cask, want := range map[bool]string{true: "firefox", false: "node"} {
+			items, err := parseBrewOutdated(jsonData, cask)
+			if err != nil || len(items) != 1 || items[0].Name != want {
+				t.Fatalf("want only %s, got %v, %v", want, items, err)
+			}
 		}
 	})
 
 	t.Run("wrapped format empty", func(t *testing.T) {
 		jsonData := []byte(`{"formulae":[],"casks":[]}`)
 
-		items, err := parseBrewOutdated(jsonData)
+		items, err := parseBrewOutdated(jsonData, true)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -235,14 +228,7 @@ func TestBrewChecker_CheckRunnerError(t *testing.T) {
 }
 
 func TestBrewChecker_ParseOutdatedInvalidJSON(t *testing.T) {
-	// Neither flat array nor wrapped format — should error
-	_, err := parseBrewOutdated([]byte(`{"unexpected":"format"}`))
-	if err != nil {
-		// The wrapped format with no casks/formulae returns empty successfully.
-		// That's fine — but truly invalid JSON should fail.
-	}
-
-	_, err = parseBrewOutdated([]byte(`not json at all`))
+	_, err := parseBrewOutdated([]byte("not json at all"), true)
 	if err == nil {
 		t.Fatal("expected error for invalid JSON, got nil")
 	}

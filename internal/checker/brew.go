@@ -16,26 +16,20 @@ import (
 	"github.com/lu-zhengda/updater/internal/version"
 )
 
-// brewOutdatedItem represents a single entry from `brew outdated --json`.
 type brewOutdatedItem struct {
-	Name              string          `json:"name"`
-	InstalledVersions json.RawMessage `json:"installed_versions"`
-	CurrentVersion    string          `json:"current_version"`
+	Name           string `json:"name"`
+	CurrentVersion string `json:"current_version"`
 }
 
-// brewOutdatedWrapper is the top-level object from `brew outdated --json` (Homebrew 4.x+).
-type brewOutdatedWrapper struct {
-	Formulae []brewOutdatedItem `json:"formulae"`
-	Casks    []brewOutdatedItem `json:"casks"`
+type brewOutdated struct {
+	runner CmdRunner
+	once   sync.Once
+	items  []brewOutdatedItem
+	err    error
 }
 
 // BrewChecker checks for Homebrew Cask updates.
-type BrewChecker struct {
-	runner   CmdRunner
-	once     sync.Once
-	outdated []brewOutdatedItem
-	parseErr error
-}
+type BrewChecker struct{ brewOutdated }
 
 // NewBrewChecker creates a new BrewChecker with the given command runner.
 // If runner is nil, a RealCmdRunner is used.
@@ -43,7 +37,7 @@ func NewBrewChecker(runner CmdRunner) *BrewChecker {
 	if runner == nil {
 		runner = &RealCmdRunner{}
 	}
-	return &BrewChecker{runner: runner}
+	return &BrewChecker{brewOutdated{runner: runner}}
 }
 
 // Name returns the checker's display name.
@@ -62,71 +56,74 @@ func (b *BrewChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, err
 		return nil, fmt.Errorf("failed to check brew update: no cask name for %s", a.Name)
 	}
 
-	items, err := b.loadOutdated(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, item := range items {
-		if item.Name == a.CaskName || item.Name == path.Base(a.CaskName) || path.Base(item.Name) == a.CaskName {
-			latestVersion := item.CurrentVersion
-			// Homebrew detects changes to CLI casks that version alone cannot (e.g. :latest).
-			hasUpdate := version.IsNewer(a.Version, latestVersion) || (a.IsBrewCLICask() && latestVersion != "")
-			return &UpdateResult{
-				App:            a,
-				Source:         "brew",
-				CurrentVersion: a.Version,
-				LatestVersion:  latestVersion,
-				HasUpdate:      hasUpdate,
-				IsMajorUpdate:  version.IsMajorUpgrade(a.Version, latestVersion),
-			}, nil
-		}
-	}
-
-	// Cask not in outdated list — no update available.
-	return &UpdateResult{
-		App:            a,
-		Source:         "brew",
-		CurrentVersion: a.Version,
-		LatestVersion:  a.Version,
-		HasUpdate:      false,
-	}, nil
+	return b.check(ctx, a, b.Name(), a.CaskName)
 }
 
-func (b *BrewChecker) loadOutdated(ctx context.Context) ([]brewOutdatedItem, error) {
+func (b *brewOutdated) check(ctx context.Context, a *app.App, source, name string) (*UpdateResult, error) {
+	cask := source == "brew"
 	b.once.Do(func() {
-		output, err := b.runner.Run(ctx, "brew", "outdated", "--cask", "--greedy", "--json")
+		args := []string{"outdated", "--formula", "--json"}
+		if cask {
+			args = []string{"outdated", "--cask", "--greedy", "--json"}
+		}
+		output, err := b.runner.Run(ctx, "brew", args...)
 		if err != nil {
-			b.parseErr = fmt.Errorf("failed to run brew outdated: %w", err)
+			b.err = fmt.Errorf("failed to run brew outdated: %w", err)
 			return
 		}
-		b.outdated, b.parseErr = parseBrewOutdated(output)
-		if b.parseErr != nil {
-			b.parseErr = fmt.Errorf("failed to parse brew outdated output: %w", b.parseErr)
-		}
+		b.items, b.err = parseBrewOutdated(output, cask)
 	})
-	return b.outdated, b.parseErr
+	if b.err != nil {
+		return nil, b.err
+	}
+	result := &UpdateResult{App: a, Source: source, CurrentVersion: a.Version, LatestVersion: a.Version}
+	var latest string
+	var ambiguous bool
+	for _, item := range b.items {
+		if item.Name == name {
+			latest, ambiguous = item.CurrentVersion, false
+			break
+		}
+		if cask && (item.Name == path.Base(name) || path.Base(item.Name) == name) {
+			ambiguous = latest != ""
+			latest = item.CurrentVersion
+		}
+	}
+	if ambiguous {
+		return nil, fmt.Errorf("multiple outdated casks match %q", name)
+	}
+	if latest != "" {
+		result.LatestVersion = latest
+		result.HasUpdate = version.IsNewer(a.Version, latest) || cask && a.IsBrewCLICask()
+		result.IsMajorUpdate = version.IsMajorUpgrade(a.Version, latest)
+	}
+	return result, nil
 }
 
-// parseBrewOutdated parses the JSON output of `brew outdated --json`.
-// Handles both the flat array format and the wrapped {"formulae":[],"casks":[]} format (Homebrew 4.x+).
-func parseBrewOutdated(data []byte) ([]brewOutdatedItem, error) {
-	// Try flat array first (legacy format / test mocks).
+func parseBrewOutdated(data []byte, cask bool) ([]brewOutdatedItem, error) {
 	var items []brewOutdatedItem
-	if err := json.Unmarshal(data, &items); err == nil {
-		return items, nil
+	if err := json.Unmarshal(data, &items); err != nil {
+		var wrapper struct {
+			Formulae []brewOutdatedItem `json:"formulae"`
+			Casks    []brewOutdatedItem `json:"casks"`
+		}
+		if err := json.Unmarshal(data, &wrapper); err != nil {
+			return nil, fmt.Errorf("failed to parse brew outdated output: %w", err)
+		}
+		items = wrapper.Formulae
+		if cask {
+			items = wrapper.Casks
+		}
 	}
-
-	// Try wrapped format (Homebrew 4.x+).
-	var wrapper brewOutdatedWrapper
-	if err := json.Unmarshal(data, &wrapper); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal brew outdated JSON: %w", err)
+	if items == nil {
+		return nil, errors.New("missing list in brew outdated output")
 	}
-	// Merge formulae and casks into a single list.
-	all := make([]brewOutdatedItem, 0, len(wrapper.Formulae)+len(wrapper.Casks))
-	all = append(all, wrapper.Formulae...)
-	all = append(all, wrapper.Casks...)
-	return all, nil
+	for _, item := range items {
+		if strings.TrimSpace(item.Name) == "" || strings.TrimSpace(item.CurrentVersion) == "" {
+			return nil, errors.New("missing name or version in brew outdated output")
+		}
+	}
+	return items, nil
 }
 
 // ErrCaskroomIncomplete means at least one Caskroom entry could not be read.

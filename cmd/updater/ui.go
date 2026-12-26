@@ -53,31 +53,7 @@ func runUI(cmd *cobra.Command, _ []string) error {
 	inst := installer.New(runner, nil)
 	inst.AllowAuthorizationPrompt = true
 
-	pinnedIDs := make(map[string]bool, len(cfg.PinnedApps))
-	for _, id := range cfg.PinnedApps {
-		pinnedIDs[id] = true
-	}
-
-	// loadFn runs in the background — TUI launches instantly.
-	loadFn := func(ctx context.Context) (*tui.LoadResult, error) {
-		apps, err := discoverAll(ctx, cfg, runner)
-		if err != nil {
-			return nil, err
-		}
-
-		apps = filterIgnored(apps, cfg)
-
-		// Filter out apps that no checker can handle.
-		var checkable []*app.App
-		for _, a := range apps {
-			if a.Source != app.SourceUnknown || a.CaskName != "" || len(a.PendingCaskTokens) > 0 {
-				checkable = append(checkable, a)
-			}
-		}
-
-		return &tui.LoadResult{Apps: checkable, PinnedIDs: pinnedIDs}, nil
-	}
-
+	loadFn := uiLoader(cfgPath, runner)
 	checkFn := func(ctx context.Context, apps []*app.App, onResult func(*checker.UpdateResult)) []*checker.UpdateResult {
 		checkers := buildCheckers(runner, cfg.ResolveGitHubToken())
 		return updater.CheckAllProgress(ctx, apps, checkers, maxConc, onResult)
@@ -90,26 +66,30 @@ func runUI(cmd *cobra.Command, _ []string) error {
 
 	scheduleFns := &tui.ScheduleFuncs{
 		Check: func() tui.ScheduleStatus {
+			current, err := config.Load(cfgPath)
+			if err != nil {
+				current = cfg
+			}
 			return tui.ScheduleStatus{
 				Enabled:       scheduleExists(),
-				IntervalHours: cfg.ScheduleIntervalOrDefault(),
+				IntervalHours: current.ScheduleIntervalOrDefault(),
 			}
 		},
 		Install: func(ctx context.Context, hours int) error {
 			if err := installScheduleCore(ctx, runner, hours, false); err != nil {
 				return err
 			}
-			cfg.ScheduleInterval = hours
-			cfg.ScheduledAutoUpdate = false
-			_ = cfg.Save(cfgPath)
-			return nil
+			_, err := config.Update(cfgPath, func(current *config.Config) {
+				current.ScheduleInterval = hours
+				current.ScheduledAutoUpdate = false
+			})
+			return err
 		},
 		Remove: func(ctx context.Context) error {
 			if err := removeScheduleCore(ctx, runner); err != nil {
 				return err
 			}
-			cfg.ScheduledAutoUpdate = false
-			return cfg.Save(cfgPath)
+			return saveScheduledAutoUpdateConsent(false)
 		},
 	}
 
@@ -140,4 +120,27 @@ func runUI(cmd *cobra.Command, _ []string) error {
 	}
 
 	return nil
+}
+
+func uiLoader(path string, runner checker.CmdRunner) tui.LoadFunc {
+	return func(ctx context.Context) (*tui.LoadResult, error) {
+		cfg, err := config.Load(path)
+		if err != nil {
+			return nil, err
+		}
+		apps, err := discoverAll(ctx, cfg, runner)
+		if err != nil {
+			return nil, err
+		}
+		result := &tui.LoadResult{PinnedIDs: make(map[string]bool, len(cfg.PinnedApps))}
+		for _, id := range cfg.PinnedApps {
+			result.PinnedIDs[id] = true
+		}
+		for _, a := range filterIgnored(apps, cfg) {
+			if a.Source != app.SourceUnknown || a.CaskName != "" || len(a.PendingCaskTokens) > 0 {
+				result.Apps = append(result.Apps, a)
+			}
+		}
+		return result, nil
+	}
 }

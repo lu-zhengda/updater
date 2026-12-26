@@ -178,6 +178,8 @@ updater doctor --json
 updater update --all --dry-run --json
 ```
 
+`updater check --json` reports `status: "unverified"` when a source cannot confirm the installed version. Only a conclusive check can report `ok`.
+
 Agent mode:
 
 - All commands support `--json`.

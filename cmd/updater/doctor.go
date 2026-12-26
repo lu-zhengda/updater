@@ -223,29 +223,30 @@ func validateConfigMappings(cfg *config.Config, apps []*app.App) []doctorCheck {
 	check := doctorCheck{Name: "Config validation", Status: "warning", Detail: detail}
 
 	check.fixFn = func() string {
-		fixCfg, err := config.Load(config.DefaultPath())
-		if err != nil {
-			return fmt.Sprintf("failed to load config: %v", err)
-		}
 		removed := 0
-		for _, e := range staleEntries {
-			switch e.kind {
-			case "github":
-				fixCfg.RemoveGitHubMapping(e.bundleID)
-				removed++
-			case "cask":
-				fixCfg.RemoveCaskMapping(e.bundleID)
-				removed++
-			case "policy":
-				fixCfg.RemovePolicy(e.bundleID)
-				removed++
-			case "pinned":
-				fixCfg.Unpin(e.bundleID)
+		_, err := config.Update(config.DefaultPath(), func(current *config.Config) {
+			for _, e := range staleEntries {
+				id := e.bundleID
+				switch {
+				case e.kind == "github" && current.GitHubRepo(id) == cfg.GitHubRepo(id):
+					current.RemoveGitHubMapping(id)
+				case e.kind == "cask" && current.CaskToken(id) == cfg.CaskToken(id):
+					current.RemoveCaskMapping(id)
+				case e.kind == "policy" && current.Policy(id) == cfg.Policy(id):
+					current.RemovePolicy(id)
+				case e.kind == "pinned" && current.IsPinned(id):
+					current.Unpin(id)
+				default:
+					continue
+				}
 				removed++
 			}
+		})
+		if err != nil {
+			return fmt.Sprintf("failed to remove stale entries: %v", err)
 		}
-		if err := fixCfg.Save(config.DefaultPath()); err != nil {
-			return fmt.Sprintf("removed %d entries but failed to save: %v", removed, err)
+		if removed == 1 {
+			return "removed 1 stale entry"
 		}
 		return fmt.Sprintf("removed %d stale entries", removed)
 	}

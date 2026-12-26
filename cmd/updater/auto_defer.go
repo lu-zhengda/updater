@@ -43,16 +43,24 @@ func sameUpdateSource(a, b *config.Config, id string) bool {
 }
 
 func (d *deferredUpdate) currentConfig(a *app.App, cli bool) *config.Config {
-	cfg, err := config.Load(config.DefaultPath())
-	if err != nil || cfg.IsPinned(a.BundleID) || cfg.IsIgnored(a.BundleID) || !sameUpdateSource(d.cfg, cfg, a.BundleID) {
+	cfg := automaticPreferences(d.cfg, a.BundleID, cli)
+	if cfg == nil || !a.MatchesInstallation() {
 		return nil
 	}
-	scheduled := !d.cfg.YOLOMode && d.cfg.ScheduledAutoUpdate && cfg.ScheduledAutoUpdate
+	return cfg
+}
+
+func automaticPreferences(previous *config.Config, id string, cli bool) *config.Config {
+	cfg, err := config.Load(config.DefaultPath())
+	if err != nil || cfg.IsPinned(id) || cfg.IsIgnored(id) || !sameUpdateSource(previous, cfg, id) {
+		return nil
+	}
+	scheduled := !previous.YOLOMode && previous.ScheduledAutoUpdate && cfg.ScheduledAutoUpdate
 	if !cli && !cfg.YOLOMode && !scheduled {
 		return nil
 	}
-	policy := cfg.Policy(a.BundleID)
-	if policy == config.PolicyManual || policy == config.PolicyNotifyOnly || !a.MatchesInstallation() {
+	policy := cfg.Policy(id)
+	if policy == config.PolicyManual || policy == config.PolicyNotifyOnly {
 		return nil
 	}
 	return cfg
@@ -60,6 +68,9 @@ func (d *deferredUpdate) currentConfig(a *app.App, cli bool) *config.Config {
 
 func automaticInstaller(inst *installer.Installer, a *app.App, cfg *config.Config, cli bool) *installer.Installer {
 	if !desktopUpdate(a) {
+		if automaticPreferences(cfg, a.BundleID, cli) == nil {
+			return nil
+		}
 		return inst
 	}
 	local := *inst

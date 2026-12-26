@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -179,6 +180,20 @@ func (s *SparkleChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, 
 	}, nil
 }
 
+func sparkleArchitectureScore(download *url.URL) int {
+	native := architecture.Native()
+	if score := architecture.Score(download.Path, native); score != 1 || download.RawQuery == "" {
+		return score
+	}
+	query := download.Query()
+	for _, key := range []string{"arch", "architecture", "cpu", "file", "filename", "platform"} {
+		if score := architecture.Score(query.Get(key), native); score != 1 {
+			return score
+		}
+	}
+	return 1
+}
+
 // findBestItem picks the most appropriate item from the feed,
 // filtering by macOS compatibility and preferring the newest version.
 // It returns a zero item if no release is compatible.
@@ -187,7 +202,11 @@ func findBestItem(items []sparkleItem, macOSVersion string) sparkleItem {
 	bestScore := 0
 
 	for _, item := range items {
-		score := architecture.Score(item.Enclosure.URL, architecture.Native())
+		download, err := url.Parse(item.Enclosure.URL)
+		if err != nil {
+			continue
+		}
+		score := sparkleArchitectureScore(download)
 		if score == 0 {
 			continue
 		}

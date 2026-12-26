@@ -284,26 +284,25 @@ func (m Model) removeSchedule() tea.Cmd {
 	}
 }
 
-// saveLastChecked persists the current time as the last-checked timestamp.
-func (m *Model) saveLastChecked() {
+func (m *Model) changeConfig(change func(*config.Config)) bool {
 	if m.cfg == nil {
-		return
+		return true
 	}
-	m.cfg.LastChecked = time.Now()
-	if err := m.cfg.Save(m.cfgPath); err != nil {
+	cfg, err := config.Update(m.cfgPath, change)
+	if err != nil {
 		m.statusMsg = fmt.Sprintf("Warning: failed to save config: %v", err)
+		return false
 	}
+	m.cfg = cfg
+	return true
 }
 
-// saveScheduleOffered persists the ScheduleOffered flag to config.
+func (m *Model) saveLastChecked() {
+	m.changeConfig(func(c *config.Config) { c.LastChecked = time.Now() })
+}
+
 func (m *Model) saveScheduleOffered() {
-	if m.cfg == nil {
-		return
-	}
-	m.cfg.ScheduleOffered = true
-	if err := m.cfg.Save(m.cfgPath); err != nil {
-		m.statusMsg = fmt.Sprintf("Warning: failed to save config: %v", err)
-	}
+	m.changeConfig(func(c *config.Config) { c.ScheduleOffered = true })
 }
 
 // Update handles all messages.
@@ -796,26 +795,18 @@ func (m *Model) toggleIgnore() {
 	}
 	bundleID := m.rows[idx].app.BundleID
 	if m.ignored[idx] {
+		if !m.changeConfig(func(c *config.Config) { c.Unignore(bundleID) }) {
+			return
+		}
 		delete(m.ignored, idx)
 		delete(m.ignoredIDs, bundleID)
-		if m.cfg != nil {
-			m.cfg.Unignore(bundleID)
-			if err := m.cfg.Save(m.cfgPath); err != nil {
-				m.statusMsg = fmt.Sprintf("Warning: failed to save config: %v", err)
-				return
-			}
-		}
 		m.statusMsg = fmt.Sprintf("Unignored %s", m.rows[idx].app.Name)
 	} else {
+		if !m.changeConfig(func(c *config.Config) { c.Ignore(bundleID) }) {
+			return
+		}
 		m.ignored[idx] = true
 		m.ignoredIDs[bundleID] = true
-		if m.cfg != nil {
-			m.cfg.Ignore(bundleID)
-			if err := m.cfg.Save(m.cfgPath); err != nil {
-				m.statusMsg = fmt.Sprintf("Warning: failed to save config: %v", err)
-				return
-			}
-		}
 		m.statusMsg = fmt.Sprintf("Ignored %s", m.rows[idx].app.Name)
 	}
 }
@@ -862,26 +853,18 @@ func (m *Model) togglePin() {
 	}
 	bundleID := m.rows[idx].app.BundleID
 	if m.pinned[idx] {
+		if !m.changeConfig(func(c *config.Config) { c.Unpin(bundleID) }) {
+			return
+		}
 		delete(m.pinned, idx)
 		delete(m.pinnedIDs, bundleID)
-		if m.cfg != nil {
-			m.cfg.Unpin(bundleID)
-			if err := m.cfg.Save(m.cfgPath); err != nil {
-				m.statusMsg = fmt.Sprintf("Warning: failed to save config: %v", err)
-				return
-			}
-		}
 		m.statusMsg = fmt.Sprintf("Unpinned %s", m.rows[idx].app.Name)
 	} else {
+		if !m.changeConfig(func(c *config.Config) { c.Pin(bundleID) }) {
+			return
+		}
 		m.pinned[idx] = true
 		m.pinnedIDs[bundleID] = true
-		if m.cfg != nil {
-			m.cfg.Pin(bundleID)
-			if err := m.cfg.Save(m.cfgPath); err != nil {
-				m.statusMsg = fmt.Sprintf("Warning: failed to save config: %v", err)
-				return
-			}
-		}
 		m.statusMsg = fmt.Sprintf("Pinned %s", m.rows[idx].app.Name)
 	}
 }
@@ -943,7 +926,7 @@ func (m Model) handleUpdate() (tea.Model, tea.Cmd) {
 		count := 0
 		for idx := range m.selected {
 			r := m.rows[idx]
-			if r.result == nil || !r.result.HasUpdate || r.result.Error != nil {
+			if r.result == nil || !r.result.HasUpdate || r.result.Failed() {
 				continue
 			}
 			if m.updating[idx] || m.ignored[idx] {
@@ -971,7 +954,7 @@ func (m Model) handleUpdate() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	r := m.rows[idx]
-	if r.result == nil || !r.result.HasUpdate || r.result.Error != nil {
+	if r.result == nil || !r.result.HasUpdate || r.result.Failed() {
 		m.statusMsg = "No update available for this app"
 		return m, nil
 	}
@@ -995,7 +978,7 @@ func (m Model) handleUpdateAll() (tea.Model, tea.Cmd) {
 	skippedPinned := 0
 	for _, i := range m.visible {
 		r := m.rows[i]
-		if r.result == nil || !r.result.HasUpdate || r.result.Error != nil {
+		if r.result == nil || !r.result.HasUpdate || r.result.Failed() {
 			continue
 		}
 		if m.updating[i] || m.ignored[i] {
@@ -1094,7 +1077,7 @@ func (m *Model) rebuildVisible() {
 			m.visible = append(m.visible, i)
 		} else if !r.checked {
 			m.visible = append(m.visible, i)
-		} else if r.result != nil && (r.result.HasUpdate || (r.result.Error != nil && !r.app.QuietVendorCheck())) {
+		} else if r.result != nil && (r.result.HasUpdate || r.result.Failed()) {
 			m.visible = append(m.visible, i)
 		}
 	}
@@ -1316,6 +1299,9 @@ func (m Model) renderRow(index int, isCursor bool, isSelected bool) string {
 		status = styleSkipped.Render("skipped")
 	} else if r.result.Error != nil && !r.app.QuietVendorCheck() {
 		status = styleError.Render("error")
+		rawSource = r.result.Source
+	} else if r.result.Failed() {
+		status = styleSkipped.Render("unverified")
 		rawSource = r.result.Source
 	} else if m.pinned[index] && r.result.HasUpdate {
 		latest = r.result.LatestVersion

@@ -8,65 +8,37 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/cmd/updater/panelib"
 mkdir -p "$OUT"
 
-build_arch() {
-	arch="$1"
-	swift build -c release --package-path "$ROOT/ui" --arch "$arch" --static-swift-stdlib >&2
-	bin=$(swift build -c release --package-path "$ROOT/ui" --arch "$arch" --static-swift-stdlib --show-bin-path) || return 1
-	printf '%s\n' "$bin" | awk 'NF { last = $0 } END { print last }'
-}
-
-want_arm=1
-want_intel=1
-if [ "${PANEL_HOST_ONLY:-}" = 1 ]; then
-	case "$(uname -m)" in
-	arm64) want_intel=0 ;;
-	x86_64) want_arm=0 ;;
-	*)
-		echo "panel build does not know this host" >&2
-		exit 1
-		;;
-	esac
-fi
-arm=""
-intel=""
-take_dylib() {
-	bin="$1"
-	dylib="$bin/libUpdaterUI.dylib"
-	case "$dylib" in
-	*.dSYM/*) return 1 ;;
-	esac
-	if [ ! -f "$dylib" ]; then
-		echo "panel build did not produce libUpdaterUI.dylib" >&2
-		return 1
-	fi
-	nm -gU "$dylib" 2>/dev/null | grep -q ' _updater_ui_start$' || return 1
-	printf '%s\n' "$dylib"
-}
-if [ "$want_arm" = 1 ]; then
-	arm=$(take_dylib "$(build_arch arm64)") || arm=""
-fi
-if [ "$want_intel" = 1 ]; then
-	intel=$(take_dylib "$(build_arch x86_64)") || intel=""
-fi
-
-if [ "$want_arm" = 1 ] && [ -z "$arm" ]; then
-	echo "panel build did not produce arm64" >&2
-	exit 1
-fi
-if [ "$want_intel" = 1 ] && [ -z "$intel" ]; then
-	echo "panel build did not produce x86_64" >&2
-	exit 1
-fi
-
-if [ -n "$arm" ] && [ -n "$intel" ] && [ "$arm" != "$intel" ]; then
-	lipo -create "$arm" "$intel" -output "$OUT/libUpdaterUI.dylib"
-elif [ -n "$arm" ]; then
-	cp "$arm" "$OUT/libUpdaterUI.dylib"
-else
-	cp "$intel" "$OUT/libUpdaterUI.dylib"
-fi
-
 TARGET="$OUT/libUpdaterUI.dylib"
+arches="arm64 x86_64"
+if [ "${PANEL_HOST_ONLY:-}" = 1 ]; then
+	arches=$(uname -m)
+	case "$arches" in
+	arm64|x86_64) ;;
+	*) echo "panel build does not know this host" >&2; exit 1 ;;
+	esac
+fi
+
+# Some SwiftPM versions put both architectures in out/Products/Release.
+# Separate scratch directories keep the second build from replacing the first.
+set --
+for arch in $arches; do
+	scratch="$ROOT/ui/.build/panel-$arch"
+	swift build -c release --package-path "$ROOT/ui" --scratch-path "$scratch" --arch "$arch" --static-swift-stdlib
+	bin=$(swift build -c release --package-path "$ROOT/ui" --scratch-path "$scratch" --arch "$arch" --static-swift-stdlib --show-bin-path)
+	dylib=$(printf '%s\n' "$bin" | awk 'NF { last = $0 } END { print last }')/libUpdaterUI.dylib
+	if ! lipo "$dylib" -verify_arch "$arch" || ! nm -gU "$dylib" 2>/dev/null | grep -q ' _updater_ui_start$'; then
+		echo "panel build did not produce libUpdaterUI.dylib for $arch" >&2
+		exit 1
+	fi
+	set -- "$@" "$dylib"
+done
+
+if [ "$#" -eq 1 ]; then
+	cp "$1" "$TARGET"
+else
+	lipo -create "$@" -output "$TARGET"
+fi
+
 # A static Swift stdlib leaves the string table where install_name_tool cannot
 # edit it. Rewrite the install name and absolute rpaths in place instead.
 if ! python3 - "$TARGET" <<'PY'

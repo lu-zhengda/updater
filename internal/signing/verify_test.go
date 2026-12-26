@@ -287,3 +287,53 @@ func TestVerifyReplacementAppLipoVerifyArchArgumentOrder(t *testing.T) {
 		t.Fatalf("lipo argv = %#v, want %#v", got, want)
 	}
 }
+
+func TestReplacementRequiresEveryGate(t *testing.T) {
+	dir := t.TempDir()
+	installed, candidate := filepath.Join(dir, "Old.app"), filepath.Join(dir, "New.app")
+	writeInfoPlist(t, installed, "example.app", "1", "")
+	for mask := range 64 {
+		id, team, version := "example.app", "TEAM1", "2"
+		if mask&1 != 0 {
+			id = "example.other"
+		}
+		if mask&2 != 0 {
+			team = "TEAM2"
+		}
+		if mask&4 != 0 {
+			version = "0.9"
+		}
+		writeInfoPlist(t, candidate, id, version, "")
+		v := NewVerifierWithRunner(func(_ context.Context, name string, args ...string) ([]byte, error) {
+			switch filepath.Base(name) {
+			case "codesign":
+				if args[0] == "--verify" {
+					if mask&8 != 0 {
+						return nil, fmt.Errorf("verification failed")
+					}
+					return nil, nil
+				}
+				if args[len(args)-1] == installed {
+					return []byte("Identifier=example.app\nTeamIdentifier=TEAM1\n"), nil
+				}
+				return fmt.Appendf(nil, "Identifier=%s\nTeamIdentifier=%s\n", id, team), nil
+			case "plutil":
+				return []byte("New"), nil
+			case "lipo":
+				if mask&16 != 0 {
+					return nil, fmt.Errorf("unsupported CPU")
+				}
+			case "spctl":
+				if mask&32 != 0 {
+					return nil, fmt.Errorf("assessment failed")
+				}
+			default:
+				t.Fatalf("unexpected command %s", name)
+			}
+			return nil, nil
+		})
+		if err := v.VerifyReplacementApp(t.Context(), installed, candidate); (err == nil) != (mask == 0) {
+			t.Fatalf("failed gates %06b: %v", mask, err)
+		}
+	}
+}

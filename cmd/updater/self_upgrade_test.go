@@ -1020,7 +1020,7 @@ func TestSelfUpgradeArchiveRejectsUnsafeEntries(t *testing.T) {
 }
 
 func TestSelfUpdateRoutesThroughHelper(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	cfg := savedYOLOConfig(t)
 	oldStart, oldRunner := startSelfUpgrade, newRunner
 	t.Cleanup(func() { startSelfUpgrade, newRunner = oldStart, oldRunner })
 	var targets []string
@@ -1031,7 +1031,7 @@ func TestSelfUpdateRoutesThroughHelper(t *testing.T) {
 	if err, _ := executeUpdate(context.Background(), r, runner, nil, nil); !errors.Is(err, checker.ErrUpdateScheduled) {
 		t.Fatal(err)
 	}
-	updated, failed := autoUpdateAfterNotify(context.Background(), &config.Config{YOLOMode: true}, []*checker.UpdateResult{r})
+	updated, failed := autoUpdateAfterNotify(context.Background(), cfg, []*checker.UpdateResult{r})
 	if len(updated)+len(failed) != 0 || !r.HasUpdate || len(targets) != 2 || len(runner.calls) != 0 {
 		t.Fatalf("incorrect queued result: updated %v, failed %v, targets %v, commands %v", updated, failed, targets, runner.calls)
 	}
