@@ -956,6 +956,9 @@ func RestoreCopy(ctx context.Context, runner checker.CmdRunner, backup, path str
 	if err := in.markReady(saved); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if original.inode == 0 {
 		checkpoint("swap")
 		if err := in.exchange(unix.RENAME_EXCL); !errors.Is(err, os.ErrExist) {

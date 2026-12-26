@@ -90,6 +90,7 @@ func (e *ElectronChecker) Check(ctx context.Context, a *app.App) (*UpdateResult,
 		return nil, fmt.Errorf("failed to parse update info for %s: %w", a.Name, err)
 	}
 
+	latest.Version = strings.TrimSpace(latest.Version)
 	if latest.Version == "" {
 		return nil, fmt.Errorf("no version found in update info for %s", a.Name)
 	}
@@ -111,6 +112,9 @@ func (e *ElectronChecker) Check(ctx context.Context, a *app.App) (*UpdateResult,
 	}
 	if len(files) > 0 && selected.URL == "" {
 		return nil, fmt.Errorf("no compatible %s download for %s", arch, a.Name)
+	}
+	if selected.SHA512 == "" && selected.URL == latest.Path {
+		selected.SHA512 = latest.SHA512
 	}
 	latest.Path, latest.SHA512 = selected.URL, selected.SHA512
 

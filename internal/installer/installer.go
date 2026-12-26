@@ -173,6 +173,10 @@ func (inst *Installer) download(ctx context.Context, rawURL, destDir, expectedDi
 		_ = os.Remove(localPath)
 		return "", fmt.Errorf("failed to write download: %w", err)
 	}
+	if written == 0 || resp.ContentLength >= 0 && written != resp.ContentLength {
+		_ = os.Remove(localPath)
+		return "", fmt.Errorf("incomplete download: received %d bytes (content length %d)", written, resp.ContentLength)
+	}
 	if written > maxDownloadSize {
 		_ = os.Remove(localPath)
 		return "", fmt.Errorf("download exceeds %d-byte limit", maxDownloadSize)
@@ -219,27 +223,30 @@ func filenameFromResponse(resp *http.Response, rawURL string) (string, error) {
 }
 
 // installDMG mounts a DMG, installs the .app or .pkg inside, and detaches.
-func (inst *Installer) installDMG(ctx context.Context, dmgPath, appPath, appName, pkgHint string, beforeReplace func()) error {
-	// Mount DMG silently.
-	output, err := inst.runner.Run(ctx, "hdiutil", "attach", "-nobrowse", "-plist", dmgPath)
-	if err != nil {
-		return fmt.Errorf("failed to mount DMG: %w", err)
-	}
-
-	// Find mount point from output (look for /Volumes/).
-	mountPoint := extractMountPoint(string(output))
-	if mountPoint == "" {
-		return fmt.Errorf("failed to find mount point in hdiutil output")
-	}
-	detached := false
-	detach := func() {
-		if detached {
-			return
+func (inst *Installer) installDMG(ctx context.Context, dmgPath, appPath, appName, pkgHint string, beforeReplace func()) (err error) {
+	output, err := inst.runner.Run(ctx, "hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-plist", dmgPath)
+	mountPoint, target := attachmentPaths(output)
+	if err != nil || mountPoint == "" {
+		if err != nil {
+			err = fmt.Errorf("failed to mount DMG: %w", err)
+		} else {
+			err = errors.New("failed to find mount point in hdiutil output")
 		}
-		detached = true
-		inst.detachDMG(ctx, mountPoint)
+		return errors.Join(err, inst.cleanupPartialAttach(ctx, dmgPath, target))
 	}
-	defer detach()
+	detach := func() error {
+		if target == "" {
+			return nil
+		}
+		device := target
+		target = ""
+		return inst.detachDMG(ctx, device)
+	}
+	defer func() {
+		if cleanupErr := detach(); cleanupErr != nil {
+			err = errors.Join(err, cleanupErr)
+		}
+	}()
 
 	// Find the .app bundle in the mounted volume.
 	entries, err := listVolumeEntries(ctx, inst.runner, mountPoint)
@@ -247,7 +254,7 @@ func (inst *Installer) installDMG(ctx context.Context, dmgPath, appPath, appName
 		return fmt.Errorf("failed to inspect mounted DMG for %s: %w", appName, err)
 	}
 	if appBundle := selectAppInVolume(entries, mountPoint, appName); appBundle != "" {
-		return inst.replaceApp(ctx, appBundle, appPath, beforeReplace)
+		return inst.replaceApp(ctx, appBundle, appPath, beforeReplace, detach)
 	}
 
 	pkgSource, err := selectPkgInVolume(entries, mountPoint, appName, pkgHint)
@@ -269,11 +276,16 @@ func (inst *Installer) installDMG(ctx context.Context, dmgPath, appPath, appName
 		return err
 	}
 
-	detach()
+	if err := detach(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return inst.installPKG(ctx, stagedPkg, appPath)
 }
 
-func (inst *Installer) detachDMG(ctx context.Context, mountPoint string) {
+func (inst *Installer) detachDMG(ctx context.Context, mountPoint string) error {
 	baseCtx := context.Background()
 	if ctx != nil {
 		baseCtx = context.WithoutCancel(ctx)
@@ -282,13 +294,16 @@ func (inst *Installer) detachDMG(ctx context.Context, mountPoint string) {
 	defer cancel()
 	for attempt := 0; attempt < 3; attempt++ {
 		if _, err := inst.runner.Run(detachCtx, "hdiutil", "detach", mountPoint, "-quiet"); err == nil {
-			return
+			return nil
 		}
 		if attempt < 2 && dmgDetachRetryDelay > 0 {
 			time.Sleep(dmgDetachRetryDelay)
 		}
 	}
-	_, _ = inst.runner.Run(detachCtx, "hdiutil", "detach", mountPoint, "-force", "-quiet")
+	if _, err := inst.runner.Run(detachCtx, "hdiutil", "detach", mountPoint, "-force", "-quiet"); err != nil {
+		return fmt.Errorf("failed to detach DMG %s: %w", mountPoint, err)
+	}
+	return nil
 }
 
 func (inst *Installer) stageDMGPackage(ctx context.Context, mountPoint, srcPkg, pkgTmpDir string) (string, error) {
@@ -340,7 +355,7 @@ func rejectSymlinkOrSpecial(path string) error {
 }
 
 // replaceApp swaps the verified staged copy and the installed bundle atomically.
-func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string, beforeReplace func()) error {
+func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string, beforeReplace func(), afterCopy func() error) error {
 	claim, err := claimApp(appPath)
 	if err != nil {
 		return err
@@ -368,6 +383,14 @@ func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string
 	if _, err := inst.runner.Run(ctx, "cp", "-a", srcBundle, staging); err != nil {
 		return fmt.Errorf("failed to stage new app: %w", err)
 	}
+	if afterCopy != nil {
+		if err := afterCopy(); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// Some vendor DMGs (including Chrome) carry Finder metadata that strict
 	// codesign verification rejects. Normalize only the disposable copy, and
 	// leave quarantine and all other attributes intact. -s avoids following
@@ -389,6 +412,9 @@ func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string
 	if err := in.markReady(healthSigned); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if inst.BeforeInstall != nil {
 		if err := inst.BeforeInstall(); err != nil {
 			return err
@@ -406,26 +432,6 @@ func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string
 		}
 	}
 	return err
-}
-
-// extractMountPoint finds the /Volumes/... path in hdiutil output.
-func extractMountPoint(output string) string {
-	for _, line := range strings.Split(output, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "/Volumes/") {
-			return trimmed
-		}
-		// Also check inside plist string tags.
-		if strings.Contains(trimmed, "/Volumes/") {
-			start := strings.Index(trimmed, "/Volumes/")
-			end := strings.Index(trimmed[start:], "<")
-			if end > 0 {
-				return trimmed[start : start+end]
-			}
-			return trimmed[start:]
-		}
-	}
-	return ""
 }
 
 // findAppInVolume searches for a .app bundle in the mounted volume.
@@ -634,7 +640,7 @@ func (inst *Installer) installZIP(ctx context.Context, zipPath, appPath, appName
 		return fmt.Errorf("no .app bundle found in ZIP for %s", appName)
 	}
 
-	return inst.replaceApp(ctx, appBundle, appPath, beforeReplace)
+	return inst.replaceApp(ctx, appBundle, appPath, beforeReplace, nil)
 }
 
 const authorizePackageScript = `on run argv

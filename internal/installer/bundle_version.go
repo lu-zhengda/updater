@@ -54,24 +54,32 @@ func (inst *Installer) readDMGBundleVersion(ctx context.Context, dmgPath, bundle
 		return "", err
 	}
 	mounted := false
+	target := mountPoint
 	defer func() {
 		if mounted {
 			// A canceled check must still detach its read-only volume.
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()
-			_, detachErr := inst.runner.Run(cleanupCtx, "hdiutil", "detach", mountPoint, "-quiet")
+			_, detachErr := inst.runner.Run(cleanupCtx, "hdiutil", "detach", target, "-quiet")
 			if detachErr != nil {
-				_, detachErr = inst.runner.Run(cleanupCtx, "hdiutil", "detach", mountPoint, "-force", "-quiet")
+				_, detachErr = inst.runner.Run(cleanupCtx, "hdiutil", "detach", target, "-force", "-quiet")
 			}
 			if detachErr != nil {
 				err = errors.Join(err, fmt.Errorf("failed to detach inspection volume %s: %w", mountPoint, detachErr))
 				return // Never remove a directory while its volume is mounted.
 			}
 		}
-		err = errors.Join(err, os.RemoveAll(mountPoint))
+		if removeErr := os.Remove(mountPoint); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			err = errors.Join(err, removeErr)
+		}
 	}()
-	if _, err := inst.runner.Run(ctx, "hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mountPoint, dmgPath); err != nil {
-		return "", fmt.Errorf("failed to mount release DMG: %w", err)
+	output, attachErr := inst.runner.Run(ctx, "hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mountPoint, "-plist", dmgPath)
+	_, device := attachmentPaths(output)
+	if attachErr != nil {
+		return "", errors.Join(fmt.Errorf("failed to mount release DMG: %w", attachErr), inst.cleanupPartialAttach(ctx, dmgPath, device))
+	}
+	if device != "" {
+		target = device
 	}
 	mounted = true
 	root, err := os.OpenRoot(mountPoint)

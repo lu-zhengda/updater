@@ -23,6 +23,7 @@ type brewOutdatedItem struct {
 
 type brewOutdated struct {
 	runner CmdRunner
+	cask   bool
 	once   sync.Once
 	items  []brewOutdatedItem
 	err    error
@@ -37,7 +38,7 @@ func NewBrewChecker(runner CmdRunner) *BrewChecker {
 	if runner == nil {
 		runner = &RealCmdRunner{}
 	}
-	return &BrewChecker{brewOutdated{runner: runner}}
+	return &BrewChecker{brewOutdated{runner: runner, cask: true}}
 }
 
 // Name returns the checker's display name.
@@ -59,11 +60,11 @@ func (b *BrewChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, err
 	return b.check(ctx, a, b.Name(), a.CaskName)
 }
 
-func (b *brewOutdated) check(ctx context.Context, a *app.App, source, name string) (*UpdateResult, error) {
-	cask := source == "brew"
+// LoadOutdated reads the shared Homebrew inventory once per scan.
+func (b *brewOutdated) LoadOutdated(ctx context.Context) {
 	b.once.Do(func() {
 		args := []string{"outdated", "--formula", "--json"}
-		if cask {
+		if b.cask {
 			args = []string{"outdated", "--cask", "--greedy", "--json"}
 		}
 		output, err := b.runner.Run(ctx, "brew", args...)
@@ -71,8 +72,13 @@ func (b *brewOutdated) check(ctx context.Context, a *app.App, source, name strin
 			b.err = fmt.Errorf("failed to run brew outdated: %w", err)
 			return
 		}
-		b.items, b.err = parseBrewOutdated(output, cask)
+		b.items, b.err = parseBrewOutdated(output, b.cask)
 	})
+}
+
+func (b *brewOutdated) check(ctx context.Context, a *app.App, source, name string) (*UpdateResult, error) {
+	b.LoadOutdated(ctx)
+	cask := b.cask
 	if b.err != nil {
 		return nil, b.err
 	}

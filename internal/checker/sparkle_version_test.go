@@ -2,9 +2,12 @@ package checker
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/lu-zhengda/updater/internal/app"
@@ -40,5 +43,47 @@ func TestSparkleCheckerUnusableVersions(t *testing.T) {
 				t.Fatalf("result=%+v error=%v, want update %s", r, err, tc.latest)
 			}
 		})
+	}
+}
+
+func TestSparklePlatformProbePerScan(t *testing.T) {
+	old := getMacOSVersionFn
+	t.Cleanup(func() { getMacOSVersionFn = old })
+	var probes atomic.Int32
+	getMacOSVersionFn = func() string { probes.Add(1); return "15.0" }
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limit := ""
+		if r.URL.Path == "/bounded" {
+			limit = "<sparkle:maximumSystemVersion>14.0</sparkle:maximumSystemVersion>"
+		}
+		_, _ = io.WriteString(w, `<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item>`+limit+`<enclosure sparkle:version="2"/></item></channel></rss>`)
+	}))
+	defer server.Close()
+	for run := int32(1); run <= 2; run++ {
+		c := NewSparkleChecker(server.Client())
+		a := &app.App{Version: "1", FeedURL: server.URL}
+		if got, err := c.Check(t.Context(), a); err != nil || !got.HasUpdate || probes.Load() != run-1 {
+			t.Errorf("unrestricted feed: %+v, %v; probes=%d", got, err, probes.Load())
+		}
+		a.FeedURL += "/bounded"
+		var group sync.WaitGroup
+		for range 32 {
+			group.Go(func() {
+				got, err := c.Check(t.Context(), a)
+				if err != nil || got.HasUpdate {
+					t.Errorf("incompatible release: %+v, %v", got, err)
+				}
+			})
+		}
+		group.Wait()
+		if probes.Load() != run {
+			t.Fatalf("platform probes=%d, want %d", probes.Load(), run)
+		}
+	}
+
+	getMacOSVersionFn = func() string { return "" }
+	a := &app.App{Version: "1", FeedURL: server.URL + "/bounded"}
+	if got, err := NewSparkleChecker(server.Client()).Check(t.Context(), a); err == nil {
+		t.Fatalf("missing platform returned a conclusive result: %+v", got)
 	}
 }

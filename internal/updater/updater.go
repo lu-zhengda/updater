@@ -341,8 +341,24 @@ func DiscoverInstalled(ctx context.Context, runner checker.CmdRunner, warn func(
 		return nil, err
 	}
 
-	for _, s := range packageInventories {
-		extra, err := s.list(ctx, runner)
+	return append(apps, discoverPackages(ctx, runner, warn)...), nil
+}
+
+func discoverPackages(ctx context.Context, runner checker.CmdRunner, warn func(string, error)) []*app.App {
+	inventories := make([]struct {
+		apps []*app.App
+		err  error
+	}, len(packageInventories))
+	var wg sync.WaitGroup
+	for i, s := range packageInventories {
+		wg.Go(func() {
+			inventories[i].apps, inventories[i].err = s.list(ctx, runner)
+		})
+	}
+	wg.Wait()
+	var apps []*app.App
+	for i, s := range packageInventories {
+		extra, err := inventories[i].apps, inventories[i].err
 		if err != nil {
 			if !errors.Is(err, exec.ErrNotFound) {
 				warn(s.name, err)
@@ -352,7 +368,7 @@ func DiscoverInstalled(ctx context.Context, runner checker.CmdRunner, warn func(
 		apps = append(apps, extra...)
 	}
 
-	return apps, nil
+	return apps
 }
 
 // EnrichApps applies explicit source overrides, config mappings, and
@@ -561,9 +577,26 @@ func (slots checkSlots) acquire() func() {
 	return func() { <-slots }
 }
 
+func sharedLookup(ctx context.Context, slots checkSlots, load func(context.Context)) func() {
+	start := make(chan struct{}, 1)
+	start <- struct{}{}
+	return func() {
+		if _, ok := <-start; !ok {
+			return
+		}
+		defer close(start)
+		release := slots.acquire()
+		defer release()
+		if ctx.Err() == nil {
+			load(ctx)
+		}
+	}
+}
+
 type runChecker struct {
 	checker.Checker
 	slots   checkSlots
+	prepare func()
 	refresh func(context.Context, checkSlots) error
 }
 
@@ -571,6 +604,9 @@ func (c runChecker) Check(ctx context.Context, a *app.App) (*checker.UpdateResul
 	var refreshErr error
 	if c.refresh != nil {
 		refreshErr = c.refresh(ctx, c.slots)
+	}
+	if c.prepare != nil {
+		c.prepare()
 	}
 	release := c.slots.acquire()
 	defer release()
@@ -851,6 +887,9 @@ func CheckAllProgress(ctx context.Context, apps []*app.App, checkers []checker.C
 			scoped = runChecker{Checker: c}
 		}
 		scoped.slots = slots
+		if loader, ok := scoped.Checker.(interface{ LoadOutdated(context.Context) }); ok {
+			scoped.prepare = sharedLookup(ctx, slots, loader.LoadOutdated)
+		}
 		limited = append(limited, scoped)
 	}
 

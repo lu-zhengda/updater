@@ -16,7 +16,7 @@ type NpmChecker struct {
 	runner        CmdRunner
 	once          sync.Once
 	outdated      map[string]npmOutdatedEntry
-	outdatedReady bool // true when loadOutdated produced usable data
+	outdatedReady bool // true when LoadOutdated produced usable data
 }
 
 // npmOutdatedEntry represents a single package in `npm outdated -g --json` output.
@@ -45,10 +45,10 @@ func (n *NpmChecker) CanCheck(a *app.App) bool {
 	return a.NpmPackage != "" && a.Source == app.SourceNpm
 }
 
-// loadOutdated fetches and caches the npm outdated output.
+// LoadOutdated fetches and caches the npm outdated output.
 // Safe for concurrent use — the command runs at most once.
 // Sets outdatedReady to true only when the result is usable.
-func (n *NpmChecker) loadOutdated(ctx context.Context) {
+func (n *NpmChecker) LoadOutdated(ctx context.Context) {
 	n.once.Do(func() {
 		output, err := n.runner.Run(ctx, "npm", "outdated", "-g", "--json")
 		// npm outdated exits with code 1 when packages are outdated,
@@ -130,7 +130,7 @@ func (n *NpmChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, erro
 		return nil, fmt.Errorf("failed to check npm update: no package name for %s", a.Name)
 	}
 
-	n.loadOutdated(ctx)
+	n.LoadOutdated(ctx)
 
 	// If npm outdated produced usable data, use it.
 	if n.outdatedReady {

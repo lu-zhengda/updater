@@ -17,6 +17,7 @@ import (
 	"github.com/lu-zhengda/updater/internal/history"
 	"github.com/lu-zhengda/updater/internal/installer"
 	"github.com/spf13/cobra"
+	"howett.net/plist"
 )
 
 type directInstallRunner struct {
@@ -104,7 +105,7 @@ func (r *brewInfoDMGRunner) Run(_ context.Context, name string, args ...string) 
 		return []byte(r.brewJSON), nil
 	case "hdiutil":
 		if len(args) > 0 && args[0] == "attach" {
-			return []byte("<string>" + r.mountPoint + "</string>\n"), nil
+			return plist.Marshal(map[string]any{"system-entities": []map[string]string{{"mount-point": r.mountPoint}}}, plist.XMLFormat)
 		}
 		if len(args) > 0 && args[0] == "detach" {
 			r.detached = true

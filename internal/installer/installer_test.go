@@ -16,6 +16,7 @@ import (
 
 	"github.com/lu-zhengda/updater/internal/checker"
 	"github.com/lu-zhengda/updater/internal/useragent"
+	"howett.net/plist"
 )
 
 func TestFilenameFromResponse(t *testing.T) {
@@ -82,42 +83,13 @@ func TestFilenameFromResponseRejectsTraversal(t *testing.T) {
 	}
 }
 
-func TestExtractMountPoint(t *testing.T) {
-	tests := []struct {
-		name   string
-		output string
-		want   string
-	}{
-		{
-			name:   "simple volume path",
-			output: "/Volumes/MyApp",
-			want:   "/Volumes/MyApp",
-		},
-		{
-			name:   "plist format",
-			output: "<string>/Volumes/MyApp 2.0</string>",
-			want:   "/Volumes/MyApp 2.0",
-		},
-		{
-			name:   "multiline with volume",
-			output: "some preamble\n/dev/disk5\n/Volumes/MyApp\n",
-			want:   "/Volumes/MyApp",
-		},
-		{
-			name:   "no volume",
-			output: "some output without volume info",
-			want:   "",
-		},
+func mountPlist(t *testing.T, mount string) []byte {
+	t.Helper()
+	data, err := plist.Marshal(map[string]any{"system-entities": []map[string]string{{"mount-point": mount}}}, plist.XMLFormat)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := extractMountPoint(tt.output)
-			if got != tt.want {
-				t.Errorf("extractMountPoint() = %q, want %q", got, tt.want)
-			}
-		})
-	}
+	return data
 }
 
 func TestFindAppInVolume(t *testing.T) {
@@ -304,7 +276,7 @@ func TestInstallDMG_MountFails(t *testing.T) {
 
 	runner := &checker.MultiMockCmdRunner{
 		Responses: map[string]checker.MockResponse{
-			fmt.Sprintf("hdiutil attach -nobrowse -plist %s", dmgPath): {
+			fmt.Sprintf("hdiutil attach -readonly -nobrowse -noautoopen -plist %s", dmgPath): {
 				Err: fmt.Errorf("corrupt DMG"),
 			},
 		},
@@ -328,7 +300,7 @@ func TestInstallDMG_NoMountPoint(t *testing.T) {
 
 	runner := &checker.MultiMockCmdRunner{
 		Responses: map[string]checker.MockResponse{
-			fmt.Sprintf("hdiutil attach -nobrowse -plist %s", dmgPath): {
+			fmt.Sprintf("hdiutil attach -readonly -nobrowse -noautoopen -plist %s", dmgPath): {
 				Output: []byte("no volume info here\n"),
 			},
 		},
@@ -353,8 +325,8 @@ func TestInstallDMG_NoAppInVolume(t *testing.T) {
 	mountPoint := "/Volumes/TestApp"
 	runner := &checker.MultiMockCmdRunner{
 		Responses: map[string]checker.MockResponse{
-			fmt.Sprintf("hdiutil attach -nobrowse -plist %s", dmgPath): {
-				Output: []byte(mountPoint + "\n"),
+			fmt.Sprintf("hdiutil attach -readonly -nobrowse -noautoopen -plist %s", dmgPath): {
+				Output: mountPlist(t, mountPoint),
 			},
 			"ls " + mountPoint: {
 				Output: []byte("README.txt\nLICENSE\n"),
@@ -550,7 +522,7 @@ func TestReplaceAppReplacesExistingBundle(t *testing.T) {
 
 	inst := New(&checker.RealCmdRunner{}, nil)
 	inst.verifier = allowVerifier{}
-	if err := inst.replaceApp(context.Background(), src, dst, nil); err != nil {
+	if err := inst.replaceApp(context.Background(), src, dst, nil, nil); err != nil {
 		t.Fatalf("replaceApp failed: %v", err)
 	}
 
@@ -593,7 +565,7 @@ func TestReplaceAppPermissionDeniedLeavesOriginalIntact(t *testing.T) {
 		if err := os.Chmod(parent, 0o555); err != nil {
 			t.Fatal(err)
 		}
-	})
+	}, nil)
 	if !errors.Is(err, ErrAppManagement) || MayRequireRollback(err) {
 		t.Fatalf("expected app management guidance without rollback, got %v", err)
 	}
@@ -679,7 +651,7 @@ func TestReplaceAppNormalizesStagedMetadataBeforeVerification(t *testing.T) {
 				}
 				return nil
 			})
-			err := inst.replaceApp(ctx, src, dst, nil)
+			err := inst.replaceApp(ctx, src, dst, nil, nil)
 			if !verified || (err != nil) != reject || MayRequireRollback(err) {
 				t.Fatalf("verified=%v, error=%v", verified, err)
 			}
@@ -707,7 +679,7 @@ func TestVerificationFailureDoesNotRequireRollback(t *testing.T) {
 	}
 	mountPoint := "/Volumes/TestApp"
 	runner := &checker.MultiMockCmdRunner{Responses: map[string]checker.MockResponse{
-		fmt.Sprintf("hdiutil attach -nobrowse -plist %s", dmgPath): {Output: []byte(mountPoint + "\n")},
+		fmt.Sprintf("hdiutil attach -readonly -nobrowse -noautoopen -plist %s", dmgPath): {Output: mountPlist(t, mountPoint)},
 		"ls " + mountPoint: {Output: []byte("TestApp.app\n")},
 	}}
 	inst := New(runner, nil)
@@ -795,7 +767,7 @@ func TestInstallDMG_PkgOnly(t *testing.T) {
 				case "hdiutil":
 					if len(args) > 0 && args[0] == "attach" {
 						steps = append(steps, "attach")
-						return []byte("<string>" + mountPoint + "</string>\n"), nil
+						return mountPlist(t, mountPoint), nil
 					}
 					if len(args) > 0 && args[0] == "detach" {
 						detachCount++
@@ -1016,7 +988,7 @@ func TestInstallDMG_PkgSelection(t *testing.T) {
 				switch name {
 				case "hdiutil":
 					if args[0] == "attach" {
-						return []byte("<string>" + tt.mountPoint + "</string>\n"), nil
+						return mountPlist(t, tt.mountPoint), nil
 					}
 					if args[0] == "detach" {
 						detached = true
@@ -1099,7 +1071,7 @@ func TestInstallDMG_AppStillPreferredOverPkg(t *testing.T) {
 		switch name {
 		case "hdiutil":
 			if args[0] == "attach" {
-				return []byte(mountPoint + "\n"), nil
+				return mountPlist(t, mountPoint), nil
 			}
 			if args[0] == "detach" {
 				detached = true
@@ -1141,7 +1113,7 @@ func TestInstallDMG_PkgCopyAndInstallFailureCleanup(t *testing.T) {
 			switch name {
 			case "hdiutil":
 				if args[0] == "attach" {
-					return []byte(mountPoint + "\n"), nil
+					return mountPlist(t, mountPoint), nil
 				}
 				detachCount++
 				return nil, nil
@@ -1190,7 +1162,7 @@ func TestInstallDMG_PkgCopyAndInstallFailureCleanup(t *testing.T) {
 			switch name {
 			case "hdiutil":
 				if args[0] == "attach" {
-					return []byte(mountPoint + "\n"), nil
+					return mountPlist(t, mountPoint), nil
 				}
 				detachCount++
 				return nil, nil
@@ -1233,7 +1205,7 @@ func TestInstallDMG_PkgCopyAndInstallFailureCleanup(t *testing.T) {
 			switch name {
 			case "hdiutil":
 				if args[0] == "attach" {
-					return []byte(mountPoint + "\n"), nil
+					return mountPlist(t, mountPoint), nil
 				}
 				detachCount++
 				return nil, nil
@@ -1292,7 +1264,7 @@ func TestInstallDMG_RealFilesRejectsSymlinkAndCleansTempDir(t *testing.T) {
 			switch name {
 			case "hdiutil":
 				if args[0] == "attach" {
-					return []byte("<string>" + mountPoint + "</string>\n"), nil
+					return mountPlist(t, mountPoint), nil
 				}
 				detached = true
 				return nil, nil
@@ -1393,7 +1365,7 @@ func TestInstallDMG_RealFilesRejectsSymlinkAndCleansTempDir(t *testing.T) {
 			switch name {
 			case "hdiutil":
 				if args[0] == "attach" {
-					return []byte(mountPoint + "\n"), nil
+					return mountPlist(t, mountPoint), nil
 				}
 				detached = true
 				return nil, nil
@@ -1439,7 +1411,7 @@ func TestInstallDMG_DetachRetryAndForceFallback(t *testing.T) {
 			switch name {
 			case "hdiutil":
 				if args[0] == "attach" {
-					return []byte(mountPoint + "\n"), nil
+					return mountPlist(t, mountPoint), nil
 				}
 				detachCalls = append(detachCalls, append([]string(nil), args...))
 				if len(detachCalls) == 1 {
@@ -1480,7 +1452,7 @@ func TestInstallDMG_DetachRetryAndForceFallback(t *testing.T) {
 			switch name {
 			case "hdiutil":
 				if args[0] == "attach" {
-					return []byte(mountPoint + "\n"), nil
+					return mountPlist(t, mountPoint), nil
 				}
 				detachCalls = append(detachCalls, append([]string(nil), args...))
 				if !slices.Contains(args, "-force") {
@@ -1544,7 +1516,7 @@ func TestBeforeInstallDefersAfterVerification(t *testing.T) {
 					t.Fatal(err)
 				}
 				signTestApp(t, src)
-				err = inst.replaceApp(t.Context(), src, dst, func() { t.Fatal("asked a running app to quit") })
+				err = inst.replaceApp(t.Context(), src, dst, func() { t.Fatal("asked a running app to quit") }, nil)
 			}
 			if !errors.Is(err, deferred) || MayRequireRollback(err) {
 				t.Fatalf("unexpected install result: %v", err)
