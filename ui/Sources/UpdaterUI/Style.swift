@@ -85,6 +85,7 @@ struct FlatCard<Content: View>: View {
     @ViewBuilder
     private var laidOut: some View {
         let cap = PanelFit.visibleListHeight
+        let height = contentHeight > 1 ? min(contentHeight, cap) : cap
         ScrollView {
             VStack(spacing: 0) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -104,8 +105,7 @@ struct FlatCard<Content: View>: View {
         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }, action: { old, new in
             panelDidScroll(old, new)
         })
-        .frame(height: contentHeight > 1 ? min(contentHeight, cap) : nil)
-        .frame(maxHeight: cap)
+        .frame(idealHeight: height, maxHeight: height)
         .padding(4)
         .background {
             RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous)

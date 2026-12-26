@@ -110,6 +110,7 @@ struct PanelView: View {
             slots["panel-stack"] = anchor
         }
         .frame(width: Metrics.panelWidth, alignment: .topLeading)
+        .frame(maxHeight: store.panelLimit, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -393,7 +394,7 @@ struct PanelView: View {
                 store.toggleIgnored()
             }
             if store.ignoredExpanded {
-                FlatCard {
+                FlatCard(anchorID: "card-ignored") {
                     ForEach(store.snapshot.ignoredRows) { row in
                         listRow(row)
                     }
