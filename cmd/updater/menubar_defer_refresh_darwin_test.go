@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -963,5 +964,25 @@ func TestPanelChangeThenExternalPinDuringCheck(t *testing.T) {
 	snap := menubarSnapshot(m)
 	if snap.CheckHours != 12 || len(snap.Rows) == 0 || !snap.Rows[0].Pinned || len(m.deferred) != 0 || len(h.notifier.notices) != 0 {
 		t.Fatalf("lost settings: rows=%+v hours=%d queued=%d notices=%d", snap.Rows, snap.CheckHours, len(m.deferred), len(h.notifier.notices))
+	}
+}
+
+func TestMenuSkipsLockedBundleWithoutWaitingForQuit(t *testing.T) {
+	h := newRefreshDeferredHarness(t, nil)
+	h.stopWatch(t, 2*time.Second)
+	useExecuteUpdateFn(t, executeUpdate)
+	bundle, err := os.Open(h.runningPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bundle.Close() }()
+	if err := syscall.Flock(int(bundle.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.m.runCheck(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.m.deferred) != 0 {
+		t.Fatal("busy bundle left a quit watcher without a process")
 	}
 }

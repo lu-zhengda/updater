@@ -437,7 +437,7 @@ func (m *menubarApp) mutate(fn func(*config.Config)) {
 
 func (m *menubarApp) pruneDeferred() {
 	for r, d := range m.deferred {
-		if !m.cfg.YOLOMode || !backgroundEligible(m.cfg, r) || !sameUpdateSource(d.cfg, m.cfg, r.App.BundleID) {
+		if d == nil || d.pid <= 0 || d.cfg == nil || !m.cfg.YOLOMode || !backgroundEligible(m.cfg, r) || !sameUpdateSource(d.cfg, m.cfg, r.App.BundleID) {
 			delete(m.deferred, r)
 		}
 	}
