@@ -749,7 +749,7 @@ func (c feedFallbackChecker) Check(ctx context.Context, a *app.App) (*checker.Up
 	}
 	fromFeed, feedErr := c.feed.Check(ctx, a)
 	if feedErr != nil {
-		return nil, errors.Join(err, feedErr)
+		return nil, fmt.Errorf("%w; %w", err, feedErr)
 	}
 	if fromFeed.StaleSource {
 		return nil, err

@@ -54,3 +54,22 @@ func TestDiscoverElectronSparkleFeedAgainstGitHubMetadata(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscoverKeepsAppWithMalformedSparkleKey(t *testing.T) {
+	for _, value := range []string{"<string>key</string>", "<data>AAAA</data>", "<array/>", "<true/>", "<dict/>"} {
+		t.Run(value, func(t *testing.T) {
+			dir := t.TempDir()
+			contents := filepath.Join(dir, "Native.app", "Contents")
+			if err := os.MkdirAll(contents, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			info := `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.native</string><key>SUPublicEDKey</key>` + value + `</dict></plist>`
+			if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(info), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if apps, err := Discover(dir); err != nil || len(apps) != 1 {
+				t.Fatalf("Discover: %v, %v", apps, err)
+			}
+		})
+	}
+}
