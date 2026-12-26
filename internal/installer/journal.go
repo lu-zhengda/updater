@@ -249,13 +249,14 @@ func (c *claim) release() {
 func (c *claim) settleEarlier(ctx context.Context, runner checker.CmdRunner) error {
 	for _, lock := range c.locks {
 		earlier, err := loadInstall(strings.TrimSuffix(lock.Name(), ".lock"))
-		if errors.Is(err, errRecordUnreadable) {
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
 			return err
 		}
-		if err == nil {
-			if _, err := earlier.resume(ctx, runner); err != nil {
-				return err
-			}
+		if _, err := earlier.resume(ctx, runner); err != nil {
+			return err
 		}
 	}
 	return c.resolveErr
@@ -318,13 +319,13 @@ func loadInstall(record string) (*install, error) {
 	}
 	in := &install{record: record}
 	if err := json.Unmarshal(data, in); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %s: %w", errRecordUnreadable, record, err)
 	}
 	staged := filepath.Dir(in.Stage) == filepath.Dir(in.App) && strings.HasPrefix(filepath.Base(in.Stage), stagePrefix)
 	withoutCopy := in.Stage == "" && in.Tool && in.Ready == 0
 	if recordPath(in.App) != record || !staged && !withoutCopy || !filepath.IsAbs(in.App) || filepath.Clean(in.App) != in.App ||
 		filepath.Base(in.Bundle) != in.Bundle || in.Bundle == "." || in.Bundle == ".." || in.Health < healthMissing || in.Health > healthSigned {
-		return nil, fmt.Errorf("invalid install record %s", record)
+		return nil, fmt.Errorf("%w: invalid install record %s", errRecordUnreadable, record)
 	}
 	return in, nil
 }
@@ -884,11 +885,9 @@ func Recover(ctx context.Context, runner checker.CmdRunner) (recovered []Recover
 		}
 		in, err := loadInstall(record)
 		if err != nil {
-			if errors.Is(err, errRecordUnreadable) {
+			if !errors.Is(err, os.ErrNotExist) {
 				busy = true
 				_, _ = fmt.Fprintf(os.Stderr, "  %v\n", err)
-			} else if !errors.Is(err, os.ErrNotExist) {
-				_ = os.Remove(record)
 			}
 			unlockRecord(lock)
 			continue

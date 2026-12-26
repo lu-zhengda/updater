@@ -307,3 +307,40 @@ func TestUnattendedPackageChecksAuthorizationFirst(t *testing.T) {
 		t.Errorf("got %v, copied = %v; want a refusal before the app is copied", err, copied)
 	}
 }
+
+func TestDamagedJournalBlocksReplacementAndSurvivesRecovery(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "Fixture.app")
+	record := recordPath(path)
+	t.Cleanup(func() { _ = os.Remove(record) })
+	in := install{App: path, Stage: filepath.Join(dir, stagePrefix+"fixture"), Bundle: "Fixture.app", Tool: true, Health: healthRunnable, Ready: 42}
+	valid, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range [][]byte{nil, valid[:1], valid[:len(valid)/2], valid[:len(valid)-1], []byte("null"), []byte("{}")} {
+		if err := os.WriteFile(record, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		claim, err := claimApp(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = claim.settleEarlier(t.Context(), nil)
+		claim.release()
+		if !errors.Is(err, errRecordUnreadable) {
+			t.Errorf("%d bytes: new install allowed, got %v", len(data), err)
+		}
+		for range 2 {
+			recovered, busy := Recover(t.Context(), nil)
+			left, err := os.ReadFile(record)
+			if !busy || len(recovered) != 0 || err != nil || string(left) != string(data) {
+				t.Errorf("%d bytes: busy=%t recovered=%v record=%q err=%v", len(data), busy, recovered, left, err)
+				break
+			}
+		}
+	}
+}
