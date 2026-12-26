@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"io/fs"
+	"log/slog"
 	"slices"
 
 	"github.com/lu-zhengda/updater/internal/app"
@@ -113,7 +114,7 @@ func (l *listing) needsRetry(fresh []*checker.UpdateResult, cfg *config.Config) 
 func (m *menubarApp) settle(kind checkKind, l *listing, fresh []*checker.UpdateResult, checkedWith *config.Config, retry bool) {
 	known, checked := resultsByItem(m.results), resultsByItem(fresh)
 	m.discovered, m.failedSources = l.items, l.failed
-	m.results, m.unchecked = nil, make(map[itemKey]bool)
+	m.results, m.unchecked = nil, make(map[itemKey]panelFailure)
 	for _, item := range l.items {
 		key := keyOf(item)
 		old, result := known[key], checked[key]
@@ -123,7 +124,7 @@ func (m *menubarApp) settle(kind checkKind, l *listing, fresh []*checker.UpdateR
 		hadUpdate := old != nil && old.HasUpdate
 		skipped := l.unlisted[key] || hadUpdate || checkedWith != nil && checkedWith.IsIgnored(key.id)
 		if result == nil && skipped || result != nil && result.Failed() {
-			m.unchecked[key] = true
+			m.recordFailure(item, result, l.unlisted[key])
 			if hadUpdate || result == nil {
 				result = old
 			}
@@ -138,6 +139,29 @@ func (m *menubarApp) settle(kind checkKind, l *listing, fresh []*checker.UpdateR
 	m.schedule.record(kind, now, retry)
 	if !buildPanelSnapshot(m.panelBuild("", 0)).CheckFailed {
 		m.lastComplete = now
+	}
+}
+
+func (m *menubarApp) recordFailure(item *app.App, result *checker.UpdateResult, unlisted bool) {
+	key := keyOf(item)
+	failure := panelFailure{Name: item.Name, Source: string(item.Source), Reason: "Not checked"}
+	if failure.Name == "" {
+		failure.Name = key.id
+	}
+	if result != nil {
+		failure.Source, failure.Reason = result.Source, result.FailureReason()
+	} else if unlisted {
+		failure.Source, failure.Reason = inventorySource(item), "Inventory unavailable"
+		if failure.Source == appScan {
+			failure.Source = "applications"
+		}
+	}
+	if m.unchecked == nil {
+		m.unchecked = make(map[itemKey]panelFailure)
+	}
+	m.unchecked[key] = failure
+	if result != nil || unlisted {
+		slog.Warn("update check failed", "app", key.id, "source", failure.Source, "reason", failure.Reason)
 	}
 }
 

@@ -3,8 +3,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -707,4 +710,48 @@ func TestMenubarFailedFullCheckKeepsKnownUpdatesInCheckCache(t *testing.T) {
 		"org.example.two":   "2.0",
 		"org.example.three": "3.0",
 	})
+}
+
+func TestFailedCheckDetailsSurviveKnownUpdates(t *testing.T) {
+	m, source, _ := newScheduleHarness(t)
+	source.set("2.0", nil)
+	m.refresh()
+	source.set("", context.DeadlineExceeded)
+	m.refresh()
+	snap := menubarSnapshot(m)
+	data, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Failures []struct{ Name, Source, Reason string }
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if len(wire.Failures) != 2 || wire.Failures[0].Name != "One" || wire.Failures[0].Source != "github" || wire.Failures[0].Reason != "Timed out" || snap.Phase != "updates" {
+		t.Fatalf("failed scan: %s", data)
+	}
+	source.set("2.0", nil)
+	m.refresh()
+	if menubarSnapshot(m).CheckFailed {
+		t.Fatal("failure survived successful retry")
+	}
+}
+
+func TestFailureDiagnosticsExcludeRawErrors(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	item := &app.App{Name: "Atlas", BundleID: "org.example.atlas"}
+	m := &menubarApp{}
+	m.recordFailure(item, &checker.UpdateResult{App: item, Source: "sparkle", Error: errors.New("private feed detail")}, false)
+	var event map[string]any
+	if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event["app"] != item.BundleID || event["source"] != "sparkle" || event["reason"] != "Check failed" || bytes.Contains(logs.Bytes(), []byte("private")) {
+		t.Fatal(logs.String())
+	}
 }

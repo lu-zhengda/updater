@@ -129,7 +129,7 @@ type menubarApp struct {
 	retryDone   chan struct{}
 	schedule    checkSchedule
 
-	unchecked     map[itemKey]bool
+	unchecked     map[itemKey]panelFailure
 	failedSources map[string]bool
 	lastComplete  time.Time
 	recheckWanted bool

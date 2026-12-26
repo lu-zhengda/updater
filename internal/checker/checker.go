@@ -32,6 +32,7 @@ type UpdateResult struct {
 	IsMajorUpdate    bool // true when latest has a higher major version
 	StaleSource      bool // true when the source's latest is older than installed
 	Error            error
+	failureReason    string
 	Unverified       bool // the source failed; HasUpdate false is not an answer
 	// Explicit override provenance is copied from the checked app when present.
 	SourceOverrideActive bool

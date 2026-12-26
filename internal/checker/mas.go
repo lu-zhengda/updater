@@ -44,6 +44,7 @@ type itunesLookupResponse struct {
 }
 
 type itunesAppInfo struct {
+	failureReason    string
 	TrackID          int64  `json:"trackId"`
 	Version          string `json:"version"`
 	MinimumOSVersion string `json:"minimumOsVersion"`
@@ -213,11 +214,13 @@ func (m *MASChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, erro
 	}
 
 	masID := parseMASID(a.MASID)
+	var reason string
 	unverified := m.outdatedErr != nil || matched.ambiguous
 	if masID != "" {
 		info, answered := m.lookupApp(ctx, masID, inBatch)
 		unlisted := info.Version == "" && !errors.Is(m.outdatedErr, exec.ErrNotFound)
-		unverified = !answered || unverified && unlisted
+		reason = info.failureReason
+		unverified = !answered || reason != "" || unverified && unlisted
 		if info.Version != "" && version.IsNewer(a.Version, info.Version) {
 			if m.isOSCompatible(ctx, info.MinimumOSVersion) {
 				return &UpdateResult{
@@ -240,6 +243,7 @@ func (m *MASChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, erro
 		LatestVersion:  a.Version,
 		HasUpdate:      false,
 		Unverified:     unverified,
+		failureReason:  reason,
 	}, nil
 }
 
@@ -357,8 +361,12 @@ func (m *MASChecker) fetchITunesLookup(ctx context.Context, ids []string) map[st
 		if end > len(ids) {
 			end = len(ids)
 		}
-		chunk := m.fetchITunesLookupChunk(ctx, ids[start:end], country)
-		if chunk == nil {
+		chunk, err := m.fetchITunesLookupChunk(ctx, ids[start:end], country)
+		if err != nil {
+			reason := failureReason(err)
+			for _, id := range ids[start:end] {
+				results[id] = itunesAppInfo{failureReason: reason}
+			}
 			continue
 		}
 		for _, id := range ids[start:end] {
@@ -368,10 +376,10 @@ func (m *MASChecker) fetchITunesLookup(ctx context.Context, ids []string) map[st
 	return results
 }
 
-func (m *MASChecker) fetchITunesLookupChunk(ctx context.Context, ids []string, country string) map[string]itunesAppInfo {
+func (m *MASChecker) fetchITunesLookupChunk(ctx context.Context, ids []string, country string) (map[string]itunesAppInfo, error) {
 	endpoint, err := buildITunesLookupURL(m.lookupURL, ids, country)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 
 	timeout := m.lookupTimeout
@@ -383,7 +391,7 @@ func (m *MASChecker) fetchITunesLookupChunk(ctx context.Context, ids []string, c
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 
 	client := m.client
@@ -392,25 +400,25 @@ func (m *MASChecker) fetchITunesLookupChunk(ctx context.Context, ids []string, c
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if err := validateHTTPSURL(resp.Request.URL.String()); err != nil {
-		return nil
+		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil
+		return nil, httpStatusError(resp.StatusCode)
 	}
 
 	data, err := readMetadataResponse(resp.Body)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 
 	var payload itunesLookupResponse
 	if err := json.Unmarshal(data, &payload); err != nil {
-		return nil
+		return nil, err
 	}
 
 	out := make(map[string]itunesAppInfo, len(payload.Results))
@@ -428,7 +436,7 @@ func (m *MASChecker) fetchITunesLookupChunk(ctx context.Context, ids []string, c
 			MinimumOSVersion: strings.TrimSpace(entry.MinimumOSVersion),
 		}
 	}
-	return out
+	return out, nil
 }
 
 func (m *MASChecker) isOSCompatible(ctx context.Context, minOS string) bool {

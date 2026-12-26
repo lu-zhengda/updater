@@ -60,6 +60,32 @@ final class CheckStatusTests: XCTestCase {
         XCTAssertNil(snapshot.checkNotice(now: now))
     }
 
+    func testInspectFailuresAndRetry() throws {
+        let json = """
+        {"phase":"checkFailed","checkFailed":true,"uncheckedApps":1,
+         "failures":[{"name":"Atlas","source":"sparkle","reason":"Timed out"}]}
+        """
+        let snapshot = try JSONDecoder().decode(PanelSnapshot.self, from: Data(json.utf8))
+        XCTAssertEqual(snapshot.failures.first?.detail, "Sparkle · Timed out")
+        let store = PanelStore()
+        store.replace(snapshot)
+        store.focusFirst()
+        XCTAssertEqual(store.focusID, "failures")
+        _ = store.handle(.right)
+        XCTAssertTrue(store.failuresExpanded)
+        _ = store.handle(.left)
+        XCTAssertFalse(store.failuresExpanded)
+        _ = store.handle(.activate)
+        XCTAssertTrue(store.failuresExpanded)
+        var commands: [PanelCommand] = []
+        store.onCommand = { commands.append($0) }
+        _ = store.handle(.check)
+        XCTAssertEqual(commands, [.check])
+        store.replace(PanelSnapshot(phase: .checking))
+        XCTAssertFalse(store.failuresExpanded)
+        XCTAssertNil(store.focusID)
+    }
+
     func testLastCheckedAges() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         var snapshot = PanelSnapshot()

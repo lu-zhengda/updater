@@ -13,7 +13,7 @@ struct PanelView: View {
     }
 
     private var listsExpanded: Bool {
-        !store.snapshot.updateRows.isEmpty || store.upToDateExpanded || store.ignoredExpanded
+        !store.snapshot.updateRows.isEmpty || store.failuresExpanded || store.upToDateExpanded || store.ignoredExpanded
     }
 
     var body: some View {
@@ -41,7 +41,38 @@ struct PanelView: View {
             if store.snapshot.checkFailed {
                 TimelineView(.everyMinute) { context in
                     if let notice = store.snapshot.checkNotice(now: context.date) {
-                        checkNotice(notice)
+                        if store.snapshot.canInspectFailures {
+                            Button(action: store.toggleFailures) {
+                                checkNotice(notice)
+                            }
+                            .buttonStyle(PanelPlainStyle())
+                            .accessibilityValue(store.failuresExpanded ? "Expanded" : "Collapsed")
+                            .accessibilityHint("Show or hide failed checks")
+                        } else {
+                            checkNotice(notice)
+                        }
+                    }
+                }
+            }
+            if store.snapshot.canInspectFailures && store.failuresExpanded {
+                FlatCard(anchorID: "card-failures") {
+                    ForEach(store.snapshot.failures.indices, id: \.self) { index in
+                        let failure = store.snapshot.failures[index]
+                        HStack(spacing: 8) {
+                            Text(singleLine(failure.name))
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(primaryInk(scheme))
+                                .help(singleLine(failure.name))
+                            Spacer(minLength: 0)
+                            Text(singleLine(failure.detail))
+                                .font(.system(size: 12))
+                                .foregroundStyle(secondaryInk(scheme))
+                                .layoutPriority(1)
+                        }
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 32)
+                        .accessibilityElement(children: .combine)
                     }
                 }
             }
@@ -170,8 +201,16 @@ struct PanelView: View {
                 .foregroundStyle(primaryInk(scheme))
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if store.snapshot.canInspectFailures {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(secondaryInk(scheme))
+                    .rotationEffect(.degrees(store.failuresExpanded ? 90 : 0))
+                    .accessibilityHidden(true)
+            }
         }
         .padding(.horizontal, 6)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .anchorPreference(key: PanelFrameKey.self, value: .bounds) { ["check-notice": $0] }
     }
