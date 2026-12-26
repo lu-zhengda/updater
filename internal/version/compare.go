@@ -18,10 +18,7 @@ func ReleaseVersion(v string) string {
 
 // IsNewerOrEqual reports whether version is >= threshold.
 func IsNewerOrEqual(threshold, version string) bool {
-	if version == threshold {
-		return true
-	}
-	return IsNewer(threshold, version) || version == threshold
+	return !IsNewer(version, threshold)
 }
 
 // IsNewer reports whether latest is a newer version than current.

@@ -20,11 +20,16 @@ func FuzzIsNewer(f *testing.F) {
 	f.Add("1.0.0", "")
 	f.Add("1.2.3-5-gabcdef", "1.2.3")
 	f.Add("100", "99")
+	f.Add("26.0.0", "26.0")
+	f.Add("1.2", "v1.2.0")
 	f.Fuzz(func(t *testing.T, current, latest string) {
 		if len(current) > 80 || len(latest) > 80 {
 			t.Skip()
 		}
 		newer := IsNewer(current, latest)
+		if IsNewerOrEqual(latest, current) == newer {
+			t.Fatalf("%q >= %q and %q > %q agree", current, latest, latest, current)
+		}
 		if current == latest && newer {
 			t.Fatalf("IsNewer(%q, %q) = true", current, latest)
 		}

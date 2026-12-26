@@ -79,3 +79,85 @@ func TestSparkleArtifactIgnoresQueryArchitecture(t *testing.T) {
 		slices.Reverse(items)
 	}
 }
+
+func TestSparkleCompatibleBuildOrder(t *testing.T) {
+	for _, osVersion := range []string{"26", "26.0", "26.0.0"} {
+		for _, minimum := range []string{"26", "26.0", "26.0.0"} {
+			items := []sparkleItem{
+				{Version: "100", ShortVersionString: "2.1", MinSystemVersion: minimum},
+				{Version: "102", ShortVersionString: "2.2", MinSystemVersion: "26.1"},
+				{Version: "103", ShortVersionString: "2.3", MaxSystemVersion: "25.9"},
+				{Version: "101", ShortVersionString: "2.1", MinSystemVersion: minimum},
+			}
+			for range len(items) {
+				if got := findBestItem(items, osVersion); got.Version != "101" {
+					t.Fatalf("macOS %s, floor %s: selected build %q, want 101", osVersion, minimum, got.Version)
+				}
+				items = append(items[1:], items[0])
+			}
+		}
+	}
+}
+
+func FuzzMacArtifactSelection(f *testing.F) {
+	for _, order := range []uint8{0, 1, 2, 3, 4, 5} {
+		f.Add(order, uint16(7))
+	}
+	f.Fuzz(func(t *testing.T, order uint8, build uint16) {
+		arch, other := architecture.Native(), "amd64"
+		if arch == "amd64" {
+			other = "arm64"
+		}
+		name := fmt.Sprintf("Widget-%d-%s.dmg", build, arch)
+		want := GitHubAsset{Name: name, DownloadURL: "https://example.org/" + name, Digest: fmt.Sprintf("sha256:%064x", build)}
+		assets := []GitHubAsset{want, {Name: "Other-" + other + ".dmg"}, {Name: "Widget-universal.pkg"}, {Name: "Widget-win-" + arch + ".zip"}, {Name: "Widget.zip"}}
+		n := int(order) % len(assets)
+		assets = append(assets[n:], assets[:n]...)
+		if order&1 != 0 {
+			slices.Reverse(assets)
+		}
+		if got := findMacAsset(assets); got != want {
+			t.Fatalf("asset %+v, want %+v", got, want)
+		}
+
+		files := "version: 2.0\nfiles:\n"
+		for _, asset := range assets {
+			if asset.Name == "Widget-win-"+arch+".zip" {
+				continue
+			}
+			files += fmt.Sprintf("  - url: %s\n    sha512: %s\n", asset.Name, asset.Name)
+		}
+		a := &app.App{Source: app.SourceElectron, Version: "1.0", ElectronUpdateURL: "https://example.org"}
+		r, err := NewElectronChecker(vendorTestClient(files, 200, nil)).Check(t.Context(), a)
+		if err != nil || r.DownloadURL != want.DownloadURL || r.DownloadDigest != "sha512:"+name {
+			t.Fatalf("wrong Electron asset or digest: %+v, %v", r, err)
+		}
+	})
+}
+
+func TestPackageMetadataProperties(t *testing.T) {
+	for i := 1; i <= 25; i++ {
+		short := fmt.Sprintf("26.%d.5", i)
+		build := fmt.Sprintf("26%d.5.7", i)
+		if got := caskInstalledVersion(short, build, short+".8"); got != short+".7" {
+			t.Fatalf("revision lost: %s", got)
+		}
+		if got := caskInstalledVersion(short, "99999", short); got != short {
+			t.Fatalf("compared release to build: %s", got)
+		}
+		for _, raw := range []string{short, fmt.Sprintf("%q", short), fmt.Sprintf(`["0.1",%q,""]`, short)} {
+			c := NewNpmChecker(&MockCmdRunner{Output: []byte(raw)})
+			if got, err := c.viewLatestVersion(t.Context(), "widget"); err != nil || got != short {
+				t.Fatalf("%q: %q %v", raw, got, err)
+			}
+		}
+		appName := fmt.Sprintf("Widget%d", i)
+		a := &app.App{Name: appName, Path: "/Applications/" + appName + ".app", BundleID: "org.example." + appName}
+		for _, suffix := range []string{"", " Pro", "2"} {
+			catalog := fmt.Sprintf(`{"casks":[{"token":"widget","artifacts":[{"app":[%q]}]}]}`, appName+suffix+".app")
+			if caskMatchesApp([]byte(catalog), a) != (suffix == "") {
+				t.Fatalf("wrong cask match for %s", catalog)
+			}
+		}
+	}
+}
