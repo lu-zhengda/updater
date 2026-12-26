@@ -86,6 +86,28 @@ final class CheckStatusTests: XCTestCase {
         XCTAssertNil(store.focusID)
     }
 
+    func testFailureDisclosurePreviews() throws {
+        let store = PanelStore()
+        var snapshot = PanelSnapshot(phase: .updates, rows: [
+            PanelRow(id: "fold", name: "Fold", current: "3.2.0", latest: "3.2.1", outcome: .pending),
+            PanelRow(id: "toggle", name: "Toggle", current: "1.8.0", latest: "1.8.2", outcome: .pending),
+        ] + (1...193).map { PanelRow(id: "app\($0)", name: $0 == 1 ? "Atlas" : "App \($0)", current: "1", outcome: .current) })
+        snapshot.checkFailed = true
+        snapshot.uncheckedApps = 1
+        snapshot.failures = [CheckFailure(name: "Atlas", source: "sparkle", reason: "Timed out")]
+        store.replace(snapshot)
+        for state in ["after", "expanded"] {
+            store.failuresExpanded = state == "expanded"
+            for scheme in [ColorScheme.light, .dark] {
+                let view = PanelView(store: store)
+                    .background(Color(white: scheme == .light ? 0.96 : 0.16), in: RoundedRectangle(cornerRadius: 22))
+                    .environment(\.colorScheme, scheme)
+                let rep = try XCTUnwrap(render(view, size: CGSize(width: 380, height: 360)))
+                StatusBarIconReference.writePNG(rep, name: "failure-\(state)-\(scheme)")
+            }
+        }
+    }
+
     func testLastCheckedAges() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         var snapshot = PanelSnapshot()

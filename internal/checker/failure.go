@@ -32,14 +32,14 @@ func failureReason(err error) string {
 	var jsonError *json.SyntaxError
 	var command *exec.ExitError
 	switch {
+	case errors.Is(err, ErrGitHubReleaseNotFound):
+		return "Release not found"
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
 		return "Timed out"
 	case errors.Is(err, context.Canceled):
 		return "Check canceled"
 	case errors.As(err, &status):
 		return fmt.Sprintf("HTTP %d", int(status))
-	case errors.Is(err, ErrGitHubReleaseNotFound):
-		return "Release not found"
 	case errors.As(err, &xmlError), errors.As(err, &jsonError):
 		return "Invalid update data"
 	case network != nil:
