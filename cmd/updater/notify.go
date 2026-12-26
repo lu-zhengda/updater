@@ -13,7 +13,6 @@ import (
 	"github.com/lu-zhengda/updater/internal/config"
 	"github.com/lu-zhengda/updater/internal/history"
 	"github.com/lu-zhengda/updater/internal/installer"
-	"github.com/lu-zhengda/updater/internal/updater"
 	"github.com/spf13/cobra"
 )
 
@@ -170,10 +169,10 @@ func (batch backgroundBatch) apply(ctx context.Context, cfg *config.Config, upda
 		if batch.checkedWith != nil && !sameUpdateSource(batch.checkedWith, cfg, r.App.BundleID) {
 			continue
 		}
-		if updater.IsPackageID(r.App.BundleID) && automaticPreferences(cfg, r.App.BundleID, false) == nil {
+		target := automaticInstaller(inst, r.App, cfg, false)
+		if target == nil {
 			continue
 		}
-		target := automaticInstaller(inst, r.App, cfg, false)
 		updateErr, rolledBack := executeUpdateFn(ctx, r, runner, bm, target)
 		if d, ok := errors.AsType[*deferredUpdate](updateErr); ok {
 			if batch.waiting != nil {

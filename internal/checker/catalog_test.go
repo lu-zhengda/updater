@@ -68,6 +68,10 @@ func TestSparkleArtifactIgnoresUnrelatedQueryValues(t *testing.T) {
 	if arch == "arm64" {
 		other = "amd64"
 	}
+	generic := sparkleItem{Version: "3", Enclosure: sparkleEnclosure{URL: "https://example.org/download?from=" + other}}
+	if got := findBestItem([]sparkleItem{generic}, "26"); got != generic {
+		t.Errorf("tracking parameter excluded a generic download")
+	}
 	items := []sparkleItem{
 		{Version: "3", Enclosure: sparkleEnclosure{URL: "https://example.org/App-" + other + ".zip?from=" + arch}},
 		{Version: "2", Enclosure: sparkleEnclosure{URL: "https://example.org/App-" + arch + ".zip"}},
@@ -85,19 +89,20 @@ func TestSparkleQueryOnlyArchitecture(t *testing.T) {
 	if architecture.Native() != native {
 		native, other = other, native
 	}
-	for _, key := range []string{"arch", "architecture"} {
-		url := "https://example.org/download?from=" + native + "&" + key + "="
+	for _, query := range []string{"arch=%s", "architecture=%s", "file=App-%s.zip", "filename=App-%s.dmg", "platform=mac-%s", "cpu=%s", "platform=mac&cpu=%s"} {
+		url := "https://example.org/download?from=" + native + "&" + query
+		want := fmt.Sprintf(url, native)
 		items := []sparkleItem{
-			{Version: "3", Enclosure: sparkleEnclosure{URL: url + other}},
-			{Version: "3", Enclosure: sparkleEnclosure{URL: url + native}},
+			{Version: "3", Enclosure: sparkleEnclosure{URL: fmt.Sprintf(url, other)}},
+			{Version: "3", Enclosure: sparkleEnclosure{URL: want}},
 			{Version: "3", Enclosure: sparkleEnclosure{URL: "https://example.org/download"}},
 		}
 		if got := findBestItem(items[:1], "26"); got.Version != "" {
-			t.Fatalf("offered incompatible download %q", got.Enclosure.URL)
+			t.Errorf("offered incompatible download %q", got.Enclosure.URL)
 		}
 		for range len(items) {
-			if got := findBestItem(items, "26"); got.Enclosure.URL != url+native {
-				t.Fatalf("selected %q, want %s", got.Enclosure.URL, url+native)
+			if got := findBestItem(items, "26"); got.Enclosure.URL != want {
+				t.Errorf("selected %q, want %s", got.Enclosure.URL, want)
 			}
 			items = append(items[1:], items[0])
 		}

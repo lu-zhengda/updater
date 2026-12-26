@@ -193,6 +193,9 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 		target := inst
 		if flagAuto {
 			target = automaticInstaller(inst, r.App, cfg, true)
+			if target == nil {
+				return nil
+			}
 		}
 		return performUpdate(cmd, ctx, r, runner, bm, target)
 	}

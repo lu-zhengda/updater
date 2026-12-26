@@ -68,6 +68,9 @@ func automaticPreferences(previous *config.Config, id string, cli bool) *config.
 
 func automaticInstaller(inst *installer.Installer, a *app.App, cfg *config.Config, cli bool) *installer.Installer {
 	if !desktopUpdate(a) {
+		if automaticPreferences(cfg, a.BundleID, cli) == nil {
+			return nil
+		}
 		return inst
 	}
 	local := *inst
