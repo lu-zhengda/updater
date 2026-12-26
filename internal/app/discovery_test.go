@@ -20,6 +20,7 @@ type plistData struct {
 	ShortVersionString string `plist:"CFBundleShortVersionString"`
 	BundleVersion      string `plist:"CFBundleVersion"`
 	FeedURL            string `plist:"SUFeedURL,omitempty"`
+	PublicEDKey        string `plist:"SUPublicEDKey,omitempty"`
 }
 
 // createFakeApp builds a minimal .app bundle in dir and returns its path.

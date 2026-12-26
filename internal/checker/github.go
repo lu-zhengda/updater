@@ -3,6 +3,7 @@ package checker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -16,6 +17,9 @@ import (
 )
 
 const defaultGitHubAPI = "https://api.github.com"
+
+// ErrGitHubReleaseNotFound means the repository is private, missing, or has no published release.
+var ErrGitHubReleaseNotFound = errors.New("status 404")
 
 // GitHubRelease represents a GitHub release from the API.
 type GitHubRelease struct {
@@ -91,6 +95,9 @@ func (g *GitHubChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, e
 		return nil, fmt.Errorf("GitHub API redirected to an insecure URL for %s: %w", a.Name, err)
 	}
 
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("failed to fetch release for %s: %w", a.Name, ErrGitHubReleaseNotFound)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("failed to fetch release for %s: status %d", a.Name, resp.StatusCode)
 	}
