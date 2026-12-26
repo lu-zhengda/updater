@@ -69,17 +69,13 @@ func runCheck(cmd *cobra.Command, args []string) error {
 			}
 		}
 		fmt.Fprintf(os.Stderr, "%d apps checked, %d updates available\n", len(entries), updateCount)
-		maybeShareCheckResults(cmd, results, cfg, useJSON, flagCheckShare)
-		cfg.LastChecked = time.Now()
-		_ = cfg.Save(config.DefaultPath())
-		return nil
+	} else {
+		printCheckResults(cmd, results, cfg)
 	}
-
-	printCheckResults(cmd, results, cfg)
 	maybeShareCheckResults(cmd, results, cfg, useJSON, flagCheckShare)
-
-	cfg.LastChecked = time.Now()
-	_ = cfg.Save(config.DefaultPath())
+	if _, err := config.Update(config.DefaultPath(), func(current *config.Config) { current.LastChecked = time.Now() }); err != nil {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Could not save check time: %v\n", err)
+	}
 	return nil
 }
 
@@ -165,6 +161,10 @@ func printCheckResults(cmd *cobra.Command, results []*checker.UpdateResult, cfg 
 			fmt.Fprintf(w, "%s\t%s\t-\t%s\tERROR: %v\n", r.App.Name, r.CurrentVersion, src, r.Error)
 			continue
 		}
+		if r.Unverified {
+			_, _ = fmt.Fprintf(w, "%s\t%s\t-\t%s\tUNVERIFIED\n", r.App.Name, r.CurrentVersion, src)
+			continue
+		}
 		if r.HasUpdate && cfg.IsPinned(r.App.BundleID) {
 			pinnedCount++
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\tPINNED\n", r.App.Name, r.CurrentVersion, r.LatestVersion, src)
@@ -210,20 +210,6 @@ func cliSourceName(source string) string {
 		return "app store"
 	case "brew", "brew-info":
 		return "homebrew"
-	case "formula":
-		return "formula"
-	case "npm":
-		return "npm"
-	case "pnpm":
-		return "pnpm"
-	case "pipx":
-		return "pipx"
-	case "uv":
-		return "uv"
-	case "cargo":
-		return "cargo"
-	case "electron", "setapp", "toolbox", "adobe":
-		return source
 	default:
 		return source
 	}
@@ -244,9 +230,24 @@ type checkEntry struct {
 	Error          string `json:"error,omitempty"`
 }
 
+func checkStatus(r *checker.UpdateResult, isPinned func(string) bool) (string, string) {
+	switch {
+	case r.Error != nil:
+		return "error", r.Error.Error()
+	case r.Unverified:
+		return "unverified", ""
+	case !r.HasUpdate:
+		return "ok", ""
+	case isPinned(r.App.BundleID):
+		return "pinned", ""
+	default:
+		return "update_available", ""
+	}
+}
+
 // toCheckEntries converts check results to JSON-serializable entries.
 func toCheckEntries(results []*checker.UpdateResult, cfg *config.Config) []checkEntry {
-	var entries []checkEntry
+	entries := make([]checkEntry, 0, len(results))
 	for _, r := range results {
 		r.ReleaseVendorFailure()
 		e := checkEntry{
@@ -260,23 +261,11 @@ func toCheckEntries(results []*checker.UpdateResult, cfg *config.Config) []check
 			ReleaseNotes:       r.ReleaseNotes,
 			NativeUpgrade:      r.NativeUpgrade,
 		}
-		switch {
-		case r.Error != nil:
-			e.Status = "error"
-			e.Error = r.Error.Error()
-		case r.HasUpdate && cfg.IsPinned(r.App.BundleID):
-			e.Status = "pinned"
-		case r.HasUpdate && r.IsMajorUpdate:
+		e.Status, e.Error = checkStatus(r, cfg.IsPinned)
+		if e.Status == "update_available" && r.IsMajorUpdate {
 			e.Status = "major_update"
-		case r.HasUpdate:
-			e.Status = "update_available"
-		default:
-			e.Status = "ok"
 		}
 		entries = append(entries, e)
-	}
-	if entries == nil {
-		entries = []checkEntry{}
 	}
 	return entries
 }

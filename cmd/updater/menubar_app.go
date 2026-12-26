@@ -231,6 +231,9 @@ func (m *menubarApp) runCheck(ctx context.Context) ([]*checker.UpdateResult, err
 func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.UpdateResult, error) {
 	runner := newRunner()
 	found := &listing{failed: map[string]bool{}}
+	m.mu.Lock()
+	initial := m.cfg
+	m.mu.Unlock()
 	checkedWith, err := config.Load(config.DefaultPath())
 	if err != nil {
 		err = fmt.Errorf("failed to load config: %w", err)
@@ -247,7 +250,10 @@ func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.Up
 	}
 	found.merge(m.discovered)
 	apps := updater.FilterIgnored(found.items, checkedWith)
-	m.cfg, m.discovered, m.appCount = checkedWith, found.items, len(apps)
+	if m.cfg == initial {
+		m.cfg = checkedWith
+	}
+	m.discovered, m.appCount = found.items, len(apps)
 	m.openAtLogin = loginItemInstalled()
 	m.mu.Unlock()
 	m.publish("checking", 0)
@@ -277,16 +283,20 @@ func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.Up
 		backgroundBatch{waiting: waiting, checkedWith: checkedWith}.apply(ctx, cfg, actOn)
 	}
 
-	var updatable []*checker.UpdateResult
-	for _, result := range actOn {
-		if result.HasUpdate && result.Error == nil && !cfg.IsPinned(result.App.BundleID) && !cfg.IsIgnored(result.App.BundleID) {
-			updatable = append(updatable, result)
-		}
-	}
 	prev := m.snapshotDeferred()
 	preserved := preservedDeferredAfterRefresh(prev, waiting, actOn, cfg)
 	m.mu.Lock()
-	m.cfg = cfg
+	if m.cfg == checkedWith {
+		m.cfg = cfg
+	} else {
+		cfg = m.cfg
+	}
+	var updatable []*checker.UpdateResult
+	for _, result := range actOn {
+		if waiting[result] == nil && result.HasUpdate && !result.Failed() && !cfg.IsPinned(result.App.BundleID) && !cfg.IsIgnored(result.App.BundleID) {
+			updatable = append(updatable, result)
+		}
+	}
 	m.settle(kind, found, fresh, checkedWith, retry)
 	cacheEntries := cacheEntriesFromResults(m.results, cfg.IsPinned)
 	for oldRes, oldWait := range preserved {
@@ -295,7 +305,8 @@ func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.Up
 		}
 	}
 	m.deferred = waiting
-	if len(waiting) > 0 {
+	m.pruneDeferred()
+	if len(m.deferred) > 0 {
 		select {
 		case m.quitWake <- struct{}{}:
 		default:
@@ -410,26 +421,24 @@ func (m *menubarApp) pendingIDs() []string {
 }
 
 func (m *menubarApp) mutate(fn func(*config.Config)) {
-	path := config.DefaultPath()
-	cfg, err := config.Load(path)
+	cfg, err := config.Update(config.DefaultPath(), fn)
 	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "config: %v\n", err)
-		return
-	}
-	fn(cfg)
-	if err := cfg.Save(path); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "config: %v\n", err)
 		return
 	}
 	m.mu.Lock()
 	m.cfg = cfg
-	for r := range m.deferred {
-		if !cfg.YOLOMode || !backgroundEligible(cfg, r) {
+	m.pruneDeferred()
+	m.mu.Unlock()
+	m.publish("", 0)
+}
+
+func (m *menubarApp) pruneDeferred() {
+	for r, d := range m.deferred {
+		if !m.cfg.YOLOMode || !backgroundEligible(m.cfg, r) || !sameUpdateSource(d.cfg, m.cfg, r.App.BundleID) {
 			delete(m.deferred, r)
 		}
 	}
-	m.mu.Unlock()
-	m.publish("", 0)
 }
 
 func (m *menubarApp) setLogin(enabled bool) {

@@ -90,26 +90,30 @@ func runUI(cmd *cobra.Command, _ []string) error {
 
 	scheduleFns := &tui.ScheduleFuncs{
 		Check: func() tui.ScheduleStatus {
+			current, err := config.Load(cfgPath)
+			if err != nil {
+				current = cfg
+			}
 			return tui.ScheduleStatus{
 				Enabled:       scheduleExists(),
-				IntervalHours: cfg.ScheduleIntervalOrDefault(),
+				IntervalHours: current.ScheduleIntervalOrDefault(),
 			}
 		},
 		Install: func(ctx context.Context, hours int) error {
 			if err := installScheduleCore(ctx, runner, hours, false); err != nil {
 				return err
 			}
-			cfg.ScheduleInterval = hours
-			cfg.ScheduledAutoUpdate = false
-			_ = cfg.Save(cfgPath)
-			return nil
+			_, err := config.Update(cfgPath, func(current *config.Config) {
+				current.ScheduleInterval = hours
+				current.ScheduledAutoUpdate = false
+			})
+			return err
 		},
 		Remove: func(ctx context.Context) error {
 			if err := removeScheduleCore(ctx, runner); err != nil {
 				return err
 			}
-			cfg.ScheduledAutoUpdate = false
-			return cfg.Save(cfgPath)
+			return saveScheduledAutoUpdateConsent(false)
 		},
 	}
 

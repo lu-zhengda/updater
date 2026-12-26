@@ -110,6 +110,12 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 				return fmt.Errorf("could not check %s for updates: %w", r.App.Name, r.Error)
 			}
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not check %s for updates: %v\n", r.App.Name, r.Error)
+		} else if r.Unverified {
+			checkFailed = true
+			if targetApp != nil {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Could not verify updates for %s.\n", targetApp.Name)
+				return nil
+			}
 		} else if r.HasUpdate {
 			updatable = append(updatable, r)
 		}

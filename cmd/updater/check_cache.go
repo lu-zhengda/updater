@@ -22,7 +22,7 @@ type cacheEntry struct {
 	Current       string `json:"current_version"`
 	Latest        string `json:"latest_version,omitempty"`
 	Source        string `json:"source"`
-	Status        string `json:"status"` // update_available | ok | error | pinned
+	Status        string `json:"status"`
 	NativeUpgrade bool   `json:"native_upgrade,omitempty"`
 	Error         string `json:"error,omitempty"`
 }
@@ -48,17 +48,7 @@ func cacheEntriesFromResults(results []*checker.UpdateResult, isPinned func(stri
 			Source:        r.Source,
 			NativeUpgrade: r.NativeUpgrade,
 		}
-		switch {
-		case r.Error != nil:
-			e.Status = "error"
-			e.Error = r.Error.Error()
-		case r.HasUpdate && isPinned(r.App.BundleID):
-			e.Status = "pinned"
-		case r.HasUpdate:
-			e.Status = "update_available"
-		default:
-			e.Status = "ok"
-		}
+		e.Status, e.Error = checkStatus(r, isPinned)
 		entries = append(entries, e)
 	}
 	return entries

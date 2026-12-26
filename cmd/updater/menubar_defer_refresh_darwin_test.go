@@ -894,3 +894,52 @@ func TestMenubarPreviouslyAttemptedOrScheduledNotResurrected(t *testing.T) {
 		})
 	}
 }
+
+func TestMenuChangeDuringDeferredCommit(t *testing.T) {
+	for _, mode := range []string{"disable", "pin", "ignore", "interval"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newRefreshDeferredHarness(t, nil)
+			h.stopWatch(t, 2*time.Second)
+			m := h.m
+			id := m.results[0].App.BundleID
+			started, resume := make(chan struct{}), make(chan struct{})
+			update := executeUpdateFn
+			useExecuteUpdateFn(t, func(ctx context.Context, r *checker.UpdateResult, runner checker.CmdRunner, bm *backup.Manager, inst *installer.Installer) (error, bool) {
+				err, rolledBack := update(ctx, r, runner, bm, inst)
+				close(started)
+				<-resume
+				return err, rolledBack
+			})
+			done := make(chan struct{})
+			go func() { defer close(done); m.refresh() }()
+			select {
+			case <-started:
+			case <-done:
+				t.Fatal("scan did not attempt to defer")
+			}
+			m.mutate(func(c *config.Config) {
+				switch mode {
+				case "disable":
+					c.YOLOMode = false
+				case "pin":
+					c.Pin(id)
+				case "ignore":
+					c.Ignore(id)
+				case "interval":
+					c.ScheduleInterval = 12
+				}
+			})
+			close(resume)
+			<-done
+			cfg, err := config.Load(config.DefaultPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			snap := menubarSnapshot(m)
+			wait := mode == "interval"
+			if snap.UpdateAutomatically != cfg.YOLOMode || snap.CheckHours != cfg.ScheduleIntervalOrDefault() || snap.Rows[0].Pinned != cfg.IsPinned(id) || snap.Rows[0].Ignored != cfg.IsIgnored(id) || (len(m.deferred) > 0) != wait || len(h.notifier.notices) != 0 {
+				t.Fatalf("stale scan committed over %s: auto=%v hours=%d pinned=%v ignored=%v queued=%d notices=%d", mode, snap.UpdateAutomatically, snap.CheckHours, snap.Rows[0].Pinned, snap.Rows[0].Ignored, len(m.deferred), len(h.notifier.notices))
+			}
+		})
+	}
+}

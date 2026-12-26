@@ -277,3 +277,26 @@ func TestPrintCheckResults_ExplicitOverrideUsesCanonicalSourceLabel(t *testing.T
 		t.Fatalf("expected canonical override source label, got %q", buf.String())
 	}
 }
+
+func TestInconclusiveCheckNeverReportsOK(t *testing.T) {
+	cfg := &config.Config{}
+	for _, r := range []*checker.UpdateResult{
+		vendorFailureResult(),
+		{App: &app.App{Name: "Pages"}, Source: "mas", Unverified: true},
+	} {
+		results := []*checker.UpdateResult{r}
+		summary := buildCheckShareSummary(results, cfg)
+		if summary.ErrorCount != 1 || strings.Contains(summary.Message, "everything is up to date") {
+			t.Errorf("inconclusive summary: %+v", summary)
+		}
+		entry := toCheckEntries(results, cfg)[0]
+		cached := cacheEntriesFromResults(results, cfg.IsPinned)[0]
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		printCheckResults(cmd, results, cfg)
+		if entry.Status != "unverified" || cached.Status != entry.Status || !strings.Contains(out.String(), "UNVERIFIED") {
+			t.Errorf("%s: JSON=%s cache=%s table=%q", r.Source, entry.Status, cached.Status, out.String())
+		}
+	}
+}
