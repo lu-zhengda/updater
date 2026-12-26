@@ -346,7 +346,7 @@ func (inst *Installer) replaceApp(ctx context.Context, srcBundle, appPath string
 		return err
 	}
 	defer claim.release()
-	if err := claim.settleEarlier(ctx, inst.runner); err != nil {
+	if err := claim.settleEarlier(ctx, inst.runner, false); err != nil {
 		return err
 	}
 	target := AppBundle{Path: appPath, Name: strings.TrimSuffix(filepath.Base(appPath), ".app")}

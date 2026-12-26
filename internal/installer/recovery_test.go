@@ -329,9 +329,9 @@ func TestDamagedJournalBlocksReplacementAndSurvivesRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = claim.settleEarlier(t.Context(), nil)
+		err = claim.settleEarlier(t.Context(), nil, false)
 		claim.release()
-		if !errors.Is(err, errRecordUnreadable) {
+		if !errors.Is(err, ErrRecordUnreadable) {
 			t.Errorf("%d bytes: new install allowed, got %v", len(data), err)
 		}
 		for range 2 {
@@ -342,5 +342,31 @@ func TestDamagedJournalBlocksReplacementAndSurvivesRecovery(t *testing.T) {
 				break
 			}
 		}
+	}
+}
+
+func TestRestoreAfterUnusableStage(t *testing.T) {
+	for _, missing := range []bool{true, false} {
+		s := newSandbox(t, "restore", "new")
+		if missing {
+			if err := os.RemoveAll(s.plan.App); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if err := os.RemoveAll(filepath.Join(s.plan.App, "Contents", "MacOS")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		in := install{App: s.plan.App, Name: "Fixture", Bundle: "Fixture.app", Stage: filepath.Join(filepath.Dir(s.plan.App), stagePrefix+"interrupted"), Tool: true, Health: healthRunnable, Ready: 42}
+		data, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.write(filepath.Join("state", "installs", filepath.Base(recordPath(in.App))), string(data))
+		if result := runFault(t, s.plan); result.Err != "" {
+			t.Fatalf("restore with missing=%v: %+v", missing, result)
+		}
+		s.wantApp("after first restore", "old")
+		s.wantClean()
 	}
 }

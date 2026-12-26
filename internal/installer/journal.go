@@ -38,8 +38,8 @@ var (
 
 	errAppChanged       = errors.New("the app changed during the update; try again")
 	errNotJournal       = errors.New("not an install record filename")
-	errRecordUnreadable = errors.New("the record of an earlier update cannot be read")
-	errRecordInvalid    = fmt.Errorf("%w: invalid install record", errRecordUnreadable)
+	ErrRecordUnreadable = errors.New("the record of an earlier update cannot be read")
+	errRecordInvalid    = fmt.Errorf("%w: invalid install record", ErrRecordUnreadable)
 )
 
 const stagePrefix = ".updater-staging-"
@@ -250,7 +250,7 @@ func (c *claim) release() {
 	}
 }
 
-func (c *claim) settleEarlier(ctx context.Context, runner checker.CmdRunner) error {
+func (c *claim) settleEarlier(ctx context.Context, runner checker.CmdRunner, restoring bool) error {
 	for _, lock := range c.locks {
 		earlier, err := loadInstall(strings.TrimSuffix(lock.Name(), ".lock"))
 		if errors.Is(err, os.ErrNotExist) {
@@ -260,6 +260,11 @@ func (c *claim) settleEarlier(ctx context.Context, runner checker.CmdRunner) err
 			return err
 		}
 		if _, err := earlier.resume(ctx, runner); err != nil {
+			if restoring && errors.Is(err, ErrAppDamaged) {
+				if _, statErr := os.Lstat(earlier.record); errors.Is(statErr, os.ErrNotExist) {
+					continue
+				}
+			}
 			return err
 		}
 	}
@@ -319,7 +324,7 @@ func loadInstall(record string) (*install, error) {
 		return nil, err
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errRecordUnreadable, err)
+		return nil, fmt.Errorf("%w: %w", ErrRecordUnreadable, err)
 	}
 	in := &install{record: record}
 	id, err := hex.DecodeString(strings.TrimSuffix(filepath.Base(record), ".json"))
@@ -605,7 +610,7 @@ func (inst *Installer) KeepCopy(ctx context.Context, target AppBundle, run func(
 		return err
 	}
 	defer claim.release()
-	err = claim.settleEarlier(ctx, inst.runner)
+	err = claim.settleEarlier(ctx, inst.runner, false)
 	if err != nil && !errors.Is(err, claim.resolveErr) {
 		return errors.Join(err, ctx.Err())
 	}
@@ -921,7 +926,7 @@ func RestoreCopy(ctx context.Context, runner checker.CmdRunner, backup, path str
 		return err
 	}
 	defer claim.release()
-	if err := claim.settleEarlier(ctx, runner); err != nil {
+	if err := claim.settleEarlier(ctx, runner, true); err != nil {
 		return err
 	}
 	original, err := observe(claim.app)

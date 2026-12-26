@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -262,5 +264,25 @@ func TestBrewUpgradeDoesNotReopenDamagedApp(t *testing.T) {
 	inst.AllowAuthorizationPrompt = true
 	if err := brewUpgrade(t.Context(), r.App, runner, false, inst); !errors.Is(err, installer.ErrAppDamaged) || !quit || opened {
 		t.Fatalf("err = %v, quit = %v, opened = %v; want a damaged app that stays closed", err, quit, opened)
+	}
+}
+
+func TestDamagedRecordBlocksHandoff(t *testing.T) {
+	for _, source := range []string{"mas", "brew"} {
+		r, _ := brokenUpdate(t, source)
+		path, err := filepath.EvalSymlinks(r.App.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256([]byte(path))
+		record := filepath.Join(installer.InstallsDir(), fmt.Sprintf("%x.json", sum[:8]))
+		if err := os.WriteFile(record, []byte("{"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		runner := &directInstallRunner{}
+		err, rolledBack := executeUpdate(t.Context(), r, runner, nil, installer.New(runner, nil))
+		if !errors.Is(err, installer.ErrRecordUnreadable) || runner.opened || rolledBack {
+			t.Fatalf("%s: err=%v opened=%t rollback=%t", source, err, runner.opened, rolledBack)
+		}
 	}
 }

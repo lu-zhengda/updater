@@ -595,7 +595,7 @@ func performUpdate(cmd *cobra.Command, ctx context.Context, r *checker.UpdateRes
 }
 
 func blocksHandoff(err error) bool {
-	return errors.Is(err, installer.ErrInstallBusy) || errors.Is(err, installer.ErrAppOpened) ||
+	return errors.Is(err, installer.ErrRecordUnreadable) || errors.Is(err, installer.ErrInstallBusy) || errors.Is(err, installer.ErrAppOpened) ||
 		errors.Is(err, installer.ErrRestored) || errors.Is(err, installer.ErrAppDamaged) || errors.Is(err, installer.ErrDiskSpace)
 }
 
