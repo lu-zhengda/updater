@@ -87,7 +87,7 @@ func TestManualAppStoreUpdate(t *testing.T) {
 				if !test.prompt || req.URL.Host != "github.com" || !strings.HasSuffix(req.URL.Path, "/mas-"+masRelease+"-"+artifact.arch+".pkg") {
 					t.Fatalf("unexpected download: %s", req.URL)
 				}
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(archive)), Header: make(http.Header), Request: req}, nil
+				return &http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(archive)), Body: io.NopCloser(strings.NewReader(archive)), Header: make(http.Header), Request: req}, nil
 			})}
 			inst := New(runner, client)
 			inst.AllowAuthorizationPrompt = true
