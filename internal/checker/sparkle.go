@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lu-zhengda/updater/internal/app"
@@ -75,14 +76,15 @@ func sparkleReleaseVersion(v string) string {
 
 // SparkleChecker checks for updates via Sparkle appcast feeds.
 type SparkleChecker struct {
-	client *http.Client
+	client   *http.Client
+	platform func() string
 }
 
 // NewSparkleChecker creates a new SparkleChecker with the given HTTP client.
 // If client is nil, a hardened client with a 30-second timeout is used.
 func NewSparkleChecker(client *http.Client) *SparkleChecker {
 	client = hardenedHTTPClient(client, 30*time.Second)
-	return &SparkleChecker{client: client}
+	return &SparkleChecker{client: client, platform: sync.OnceValue(getMacOSVersionFn)}
 }
 
 // Name returns the checker's display name.
@@ -140,7 +142,16 @@ func (s *SparkleChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, 
 	}
 
 	// Select the newest release compatible with the current macOS version.
-	macOSVersion := getMacOSVersionFn()
+	var macOSVersion string
+	for _, item := range items {
+		if item.MinSystemVersion != "" || item.MaxSystemVersion != "" {
+			macOSVersion = s.platform()
+			if macOSVersion == "" {
+				return nil, fmt.Errorf("cannot determine macOS compatibility for %s", a.Name)
+			}
+			break
+		}
+	}
 	item := findBestItem(items, macOSVersion)
 	if item == (sparkleItem{}) {
 		return &UpdateResult{

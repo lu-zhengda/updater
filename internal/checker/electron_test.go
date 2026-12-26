@@ -60,6 +60,12 @@ func TestElectronChecker_Check(t *testing.T) {
 		wantErr     bool
 	}{
 		{
+			name:       "whitespace version",
+			response:   "version: '  '\npath: Sample.zip\n",
+			statusCode: 200,
+			wantErr:    true,
+		},
+		{
 			name:       "update available",
 			appVersion: "1.0.0",
 			response: `version: 2.0.0
@@ -199,5 +205,23 @@ func TestElectronChecker_Name(t *testing.T) {
 	c := NewElectronChecker(nil)
 	if c.Name() != "electron" {
 		t.Errorf("Name() = %q, want %q", c.Name(), "electron")
+	}
+}
+
+func TestElectronLegacyDigestMatchesSelectedFile(t *testing.T) {
+	for _, tc := range []struct{ path, want string }{
+		{"sample.zip", "sha512:digest"},
+		{"other.zip", ""},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte("version: 2.0\nfiles:\n - url: sample.zip\npath: " + tc.path + "\nsha512: digest\n"))
+			}))
+			defer server.Close()
+			got, err := NewElectronChecker(server.Client()).Check(t.Context(), &app.App{Version: "1.0", ElectronUpdateURL: server.URL})
+			if err != nil || got.DownloadDigest != tc.want {
+				t.Fatalf("result=%+v err=%v, want digest %q", got, err, tc.want)
+			}
+		})
 	}
 }

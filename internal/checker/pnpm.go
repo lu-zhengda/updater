@@ -41,8 +41,8 @@ func (p *PnpmChecker) CanCheck(a *app.App) bool {
 	return a.PnpmPackage != "" && a.Source == app.SourcePnpm
 }
 
-// loadOutdated fetches and caches pnpm's global outdated-package JSON.
-func (p *PnpmChecker) loadOutdated(ctx context.Context) {
+// LoadOutdated fetches and caches pnpm's global outdated-package JSON.
+func (p *PnpmChecker) LoadOutdated(ctx context.Context) {
 	p.once.Do(func() {
 		output, err := p.runner.Run(ctx, "pnpm", "outdated", "-g", "--format", "json")
 		if err != nil && len(output) == 0 {
@@ -95,7 +95,7 @@ func (p *PnpmChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, err
 		return nil, fmt.Errorf("failed to check pnpm update: no package name for %s", a.Name)
 	}
 
-	p.loadOutdated(ctx)
+	p.LoadOutdated(ctx)
 	if p.outdatedReady {
 		if entry, ok := p.outdated[a.PnpmPackage]; ok {
 			return &UpdateResult{
