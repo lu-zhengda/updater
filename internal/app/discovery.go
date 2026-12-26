@@ -21,6 +21,7 @@ type infoPlist struct {
 	ShortVersionString string `plist:"CFBundleShortVersionString"`
 	BundleVersion      string `plist:"CFBundleVersion"`
 	FeedURL            string `plist:"SUFeedURL"`
+	PublicEDKey        any    `plist:"SUPublicEDKey"`
 }
 
 // Discover scans the given directories for .app bundles, parses their
@@ -102,6 +103,9 @@ func parseApp(appPath string) (*App, error) {
 		a.IntelOnly = architecture.IntelOnly(filepath.Join(contentsDir, "MacOS", executable))
 	}
 
+	if key, _ := info.PublicEDKey.(string); a.Source == SourceElectron && strings.TrimSpace(key) != "" && secureFeedURL(info.FeedURL) {
+		a.Source = SourceSparkle
+	}
 	if a.Source == SourceElectron {
 		enrichElectronApp(contentsDir, a)
 		if a.Source == SourceElectron {

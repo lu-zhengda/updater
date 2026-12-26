@@ -718,8 +718,43 @@ func checkersForApp(a *app.App, all []checker.Checker) []checker.Checker {
 			filtered = append(filtered, c)
 		}
 	}
+	if required == string(app.SourceGitHub) && a.HasGitHubFeedFallback() {
+		return withFeedFallback(filtered, all)
+	}
 
 	return filtered
+}
+
+type feedFallbackChecker struct {
+	checker.Checker
+	feed checker.Checker
+}
+
+func withFeedFallback(github, all []checker.Checker) []checker.Checker {
+	feed := slices.IndexFunc(all, func(c checker.Checker) bool { return c.Name() == string(app.SourceSparkle) })
+	if feed < 0 {
+		return github
+	}
+	wrapped := make([]checker.Checker, 0, len(github))
+	for _, c := range github {
+		wrapped = append(wrapped, feedFallbackChecker{Checker: c, feed: all[feed]})
+	}
+	return wrapped
+}
+
+func (c feedFallbackChecker) Check(ctx context.Context, a *app.App) (*checker.UpdateResult, error) {
+	result, err := c.Checker.Check(ctx, a)
+	if !errors.Is(err, checker.ErrGitHubReleaseNotFound) {
+		return result, err
+	}
+	fromFeed, feedErr := c.feed.Check(ctx, a)
+	if feedErr != nil {
+		return nil, fmt.Errorf("%w; %w", err, feedErr)
+	}
+	if fromFeed.StaleSource {
+		return nil, err
+	}
+	return fromFeed, nil
 }
 
 func effectiveResultSource(a *app.App, fallback string) string {

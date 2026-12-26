@@ -94,7 +94,9 @@ updater
 Updater stays with a detected install channel by default. App Store apps use
 the App Store, Homebrew-owned bundles use Homebrew, and standalone apps with a
 packaged update feed keep using that feed. If the channel fails, Updater
-reports the check failure. Apps whose channel is unknown can still use
+reports the check failure. The one exception is a GitHub repository named by
+`app-update.yml` that returns 404: if the app also declares an HTTPS `SUFeedURL`, that
+feed answers the check. Apps whose channel is unknown can still use
 configured mappings or available installer metadata. A desktop app's
 `source_overrides` entry explicitly selects a different update source.
 
@@ -119,7 +121,9 @@ Electron discovery reads structured metadata from `Resources/app` and `app.asar`
 including archives with unpacked metadata files and apps with renamed frameworks.
 Embedded `sparkleFeedUrl` fields (including app-prefixed names such as
 `codexSparkleFeedUrl`) retain the packaged release channel; conflicting feed URLs
-are not guessed. VS Code-compatible `product.json` update services retain their
+are not guessed. An Electron app whose Info.plist has an HTTPS `SUFeedURL` and an
+`SUPublicEDKey` uses that Sparkle feed even when `app-update.yml` names a GitHub
+repository, wherever the app bundles `Sparkle.framework`. VS Code-compatible `product.json` update services retain their
 `stable` or `insider` channel. Claude's release-index address is supplied by a
 bundle-ID adapter. Standalone installs with these feeds use the vendor's
 installer. Explicit `source_overrides` still take precedence.

@@ -137,7 +137,7 @@ func retryDeferred(ctx context.Context, target *checker.UpdateResult, wait *defe
 		return nil, nil
 	}
 	fresh := results[0]
-	if fresh.Source != target.Source {
+	if fresh.Source != target.Source && !feedFallbackSwitched(target, fresh) {
 		if fresh.Error == nil || target.Source != "brew" || fresh.Source != "brew-info" ||
 			!target.App.InstalledViaBrew || !sameDeferredApp(target.App, fresh.App) ||
 			fresh.App.Version != target.App.Version || fresh.App.Build != target.App.Build {
@@ -154,6 +154,11 @@ func retryDeferred(ctx context.Context, target *checker.UpdateResult, wait *defe
 	waiting := make(deferredUpdates)
 	backgroundBatch{waiting: waiting, checkedWith: cfg, retryAfterQuit: true}.apply(ctx, cfg, results)
 	return fresh, waiting[fresh]
+}
+
+func feedFallbackSwitched(target, fresh *checker.UpdateResult) bool {
+	return target.App.HasGitHubFeedFallback() &&
+		(target.Source == "github" && fresh.Source == "sparkle" || target.Source == "sparkle" && fresh.Source == "github")
 }
 
 func (m *menubarApp) snapshotDeferred() deferredUpdates {
