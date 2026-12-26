@@ -316,13 +316,13 @@ func TestMASChecker_DeduplicatesMasOutdatedConcurrently(t *testing.T) {
 func TestMASChecker_NonZeroExitQuietAndPartialStdout(t *testing.T) {
 	exit37 := &exec.ExitError{Stderr: []byte("Error: 37 failures")}
 	tests := []struct {
-		name        string
-		stdout      string
-		err         error
-		app         *app.App
-		wantUpdate  bool
-		wantLatest  string
-		wantMASID   string
+		name       string
+		stdout     string
+		err        error
+		app        *app.App
+		wantUpdate bool
+		wantLatest string
+		wantMASID  string
 	}{
 		{
 			name:       "exit 37 empty stdout returns quiet ok",
@@ -489,29 +489,34 @@ func TestMASChecker_BatchedITunesLookupFallback(t *testing.T) {
 func TestMASChecker_LookupFailuresFallbackQuietly(t *testing.T) {
 	tests := []struct {
 		name    string
+		want    string
 		handler http.HandlerFunc
 		timeout time.Duration
 	}{
 		{
 			name: "HTTP 403 forbidden",
+			want: "HTTP 403",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusForbidden)
 			},
 		},
 		{
 			name: "HTTP 500 server error",
+			want: "HTTP 500",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusInternalServerError)
 			},
 		},
 		{
 			name: "malformed JSON",
+			want: "Invalid update data",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = w.Write([]byte("{not valid json"))
 			},
 		},
 		{
 			name: "timeout",
+			want: "Timed out",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				select {
 				case <-r.Context().Done():
@@ -548,6 +553,9 @@ func TestMASChecker_LookupFailuresFallbackQuietly(t *testing.T) {
 			}
 			if res.LatestVersion != "1.128.0" {
 				t.Errorf("LatestVersion = %q, want 1.128.0", res.LatestVersion)
+			}
+			if got := res.FailureReason(); got != tt.want {
+				t.Errorf("reason=%q, want %q", got, tt.want)
 			}
 			if !res.Failed() {
 				t.Error("a failed lookup read as a successful check")

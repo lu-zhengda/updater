@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/lu-zhengda/updater/internal/app"
@@ -53,18 +54,25 @@ func showMenuPanel() {
 	panelUI.show()
 }
 
+type panelFailure struct {
+	Name   string `json:"name"`
+	Source string `json:"source"`
+	Reason string `json:"reason"`
+}
+
 type panelSnapshot struct {
-	Phase               string     `json:"phase"`
-	Checked             int        `json:"checked"`
-	Total               int        `json:"total"`
-	MinutesLeft         *int       `json:"minutesLeft,omitempty"`
-	UpdateAutomatically bool       `json:"updateAutomatically"`
-	CheckHours          int        `json:"checkHours"`
-	OpenAtLogin         bool       `json:"openAtLogin"`
-	Rows                []panelRow `json:"rows"`
-	CheckFailed         bool       `json:"checkFailed,omitempty"`
-	UncheckedApps       int        `json:"uncheckedApps,omitempty"`
-	LastChecked         int64      `json:"lastChecked,omitempty"`
+	Failures            []panelFailure `json:"failures,omitempty"`
+	Phase               string         `json:"phase"`
+	Checked             int            `json:"checked"`
+	Total               int            `json:"total"`
+	MinutesLeft         *int           `json:"minutesLeft,omitempty"`
+	UpdateAutomatically bool           `json:"updateAutomatically"`
+	CheckHours          int            `json:"checkHours"`
+	OpenAtLogin         bool           `json:"openAtLogin"`
+	Rows                []panelRow     `json:"rows"`
+	CheckFailed         bool           `json:"checkFailed,omitempty"`
+	UncheckedApps       int            `json:"uncheckedApps,omitempty"`
+	LastChecked         int64          `json:"lastChecked,omitempty"`
 }
 
 type panelRow struct {
@@ -96,7 +104,7 @@ type panelBuild struct {
 	openAtLogin bool
 	visuals     map[string]panelVisual
 	minutesLeft *int
-	unchecked   map[itemKey]bool
+	unchecked   map[itemKey]panelFailure
 	failed      map[string]bool
 	lastChecked time.Time
 }
@@ -113,6 +121,7 @@ func panelRowID(item *app.App) string {
 
 func buildPanelSnapshot(in panelBuild) panelSnapshot {
 	byItem := resultsByItem(in.results)
+	var failures []panelFailure
 	unchecked, uncounted := 0, maps.Clone(in.failed)
 	rows := make([]panelRow, 0, len(in.discovered))
 	total := 0
@@ -127,7 +136,8 @@ func buildPanelSnapshot(in panelBuild) panelSnapshot {
 		ignored := in.cfg != nil && in.cfg.IsIgnored(id)
 		if !ignored {
 			total++
-			if in.unchecked[keyOf(item)] {
+			if failure, ok := in.unchecked[keyOf(item)]; ok {
+				failures = append(failures, failure)
 				unchecked++
 				delete(uncounted, inventorySource(item))
 			}
@@ -143,6 +153,12 @@ func buildPanelSnapshot(in panelBuild) panelSnapshot {
 	checkFailed := unchecked > 0 || len(uncounted) > 0
 	if len(uncounted) > 0 {
 		unchecked = 0
+		for _, source := range slices.Sorted(maps.Keys(uncounted)) {
+			if source == appScan {
+				source = "Applications"
+			}
+			failures = append(failures, panelFailure{Name: source, Reason: "Inventory unavailable"})
+		}
 	}
 	phase := in.phase
 	if phase == "" {
@@ -165,6 +181,7 @@ func buildPanelSnapshot(in panelBuild) panelSnapshot {
 		Rows:                rows,
 		CheckFailed:         checkFailed,
 		UncheckedApps:       unchecked,
+		Failures:            failures,
 	}
 	if !in.lastChecked.IsZero() {
 		snap.LastChecked = in.lastChecked.Unix()

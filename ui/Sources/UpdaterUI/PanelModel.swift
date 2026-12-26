@@ -79,6 +79,25 @@ struct PanelRow: Equatable, Identifiable, Codable {
     }
 }
 
+struct CheckFailure: Equatable, Codable {
+    let name: String
+    let source: String
+    let reason: String
+
+    var detail: String {
+        let label = switch source {
+        case "github": "GitHub"
+        case "sparkle": "Sparkle"
+        case "mas": "App Store"
+        case "brew", "brew-info", "formula": "Homebrew"
+        case "electron": "Electron"
+        case "", "applications", "unknown": ""
+        default: source
+        }
+        return label.isEmpty ? reason : "\(label) · \(reason)"
+    }
+}
+
 struct PanelSnapshot: Equatable, Codable {
     var phase: PanelPhase
     var checked: Int
@@ -90,6 +109,8 @@ struct PanelSnapshot: Equatable, Codable {
     var rows: [PanelRow]
     var checkFailed = false
     var uncheckedApps = 0
+    var failures: [CheckFailure] = []
+    var canInspectFailures: Bool { checkFailed && !isBusy && !failures.isEmpty }
     var lastChecked: Date?
 
     init(
@@ -123,6 +144,7 @@ struct PanelSnapshot: Equatable, Codable {
         openAtLogin = try c.decodeIfPresent(Bool.self, forKey: .openAtLogin) ?? false
         rows = try c.decodeIfPresent([PanelRow].self, forKey: .rows) ?? []
         checkFailed = try c.decodeIfPresent(Bool.self, forKey: .checkFailed) ?? false
+        failures = try c.decodeIfPresent([CheckFailure].self, forKey: .failures) ?? []
         uncheckedApps = try c.decodeIfPresent(Int.self, forKey: .uncheckedApps) ?? 0
         lastChecked = try c.decodeIfPresent(Double.self, forKey: .lastChecked)
             .map(Date.init(timeIntervalSince1970:))
@@ -180,6 +202,7 @@ struct PanelSnapshot: Equatable, Codable {
             let count = uncheckedApps == 0 ? "some apps" : uncheckedApps == 1 ? "1 app" : "\(uncheckedApps) apps"
             parts.append("Couldn\u{2019}t check \(count).")
         }
+        if phase == .checkFailed && canInspectFailures && lastChecked == nil { return "Check details" }
         if let age = age(now: now) { parts.append("Last checked \(age).") }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
@@ -366,6 +389,7 @@ final class PanelStore: ObservableObject {
     @Published var snapshot = PanelSnapshot()
     @Published var pointer = PanelPointer.none
     @Published var focusID: String?
+    @Published var failuresExpanded = false
     @Published var upToDateExpanded = false
     @Published var ignoredExpanded = false
     @Published var panelLimit: CGFloat = 720
@@ -379,7 +403,8 @@ final class PanelStore: ObservableObject {
 
     func replace(_ next: PanelSnapshot) {
         let token = next.layoutToken
-        let changed = token != layoutToken
+        let changed = token != layoutToken || snapshot.failures != next.failures || snapshot.canInspectFailures != next.canInspectFailures
+        if !next.canInspectFailures { failuresExpanded = false }
         layoutToken = token
         snapshot = next
         if changed { noteStructureChanged() }
@@ -413,6 +438,11 @@ final class PanelStore: ObservableObject {
         case .active, .done, .current:
             break
         }
+    }
+
+    func toggleFailures() {
+        failuresExpanded.toggle()
+        noteStructureChanged()
     }
 
     func toggleUpToDate() {
@@ -469,6 +499,7 @@ final class PanelStore: ObservableObject {
     func noteStructureChanged() {
         clearHover()
         guard let focusID else { return }
+        if focusID == "failures", snapshot.canInspectFailures { return }
         if focusID == "all" || focusID == "uptodate" || focusID == "ignored" { return }
         if !visibleRowIDs().contains(focusID) { self.focusID = nil }
     }
@@ -498,7 +529,9 @@ final class PanelStore: ObservableObject {
         case .down:
             move(1)
         case .left:
-            if focusID == "uptodate", upToDateExpanded {
+            if focusID == "failures", failuresExpanded {
+                toggleFailures()
+            } else if focusID == "uptodate", upToDateExpanded {
                 upToDateExpanded = false
                 noteStructureChanged()
             } else if focusID == "ignored", ignoredExpanded {
@@ -506,7 +539,9 @@ final class PanelStore: ObservableObject {
                 noteStructureChanged()
             }
         case .right, .activate:
-            if focusID == "uptodate" {
+            if focusID == "failures" {
+                if key == .activate || !failuresExpanded { toggleFailures() }
+            } else if focusID == "uptodate" {
                 if !upToDateExpanded {
                     upToDateExpanded = true
                     noteStructureChanged()
@@ -526,6 +561,7 @@ final class PanelStore: ObservableObject {
     func focusTargets() -> [String] {
         var ids: [String] = []
         if snapshot.showsUpdateAll { ids.append("all") }
+        if snapshot.canInspectFailures { ids.append("failures") }
         ids.append(contentsOf: snapshot.updateRows.map(\.id))
         ids.append("uptodate")
         if upToDateExpanded {
@@ -582,6 +618,7 @@ final class PanelStore: ObservableObject {
 
     private func activateFocused() {
         guard let focusID else { return }
+        if focusID == "failures", snapshot.canInspectFailures { return }
         if focusID == "all" {
             onCommand(.updateAll)
             return

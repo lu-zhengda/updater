@@ -93,7 +93,7 @@ func (m *menubarApp) retryExited(ctx context.Context) {
 			m.visuals = make(map[string]panelVisual)
 		}
 		m.visuals[panelRowID(target.App)] = panelVisual{recheckFailed: true}
-		m.unchecked[keyOf(target.App)] = true
+		m.recordFailure(target.App, fresh, false)
 		m.mu.Unlock()
 		m.publish("", 0)
 		if ctx.Err() == nil {

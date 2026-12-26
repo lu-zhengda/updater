@@ -77,7 +77,7 @@ func (e *ElectronChecker) Check(ctx context.Context, a *app.App) (*UpdateResult,
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to fetch update info for %s: status %d", a.Name, resp.StatusCode)
+		return nil, fmt.Errorf("failed to fetch update info for %s: %w", a.Name, httpStatusError(resp.StatusCode))
 	}
 
 	body, err := readMetadataResponse(resp.Body)

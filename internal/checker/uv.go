@@ -91,7 +91,7 @@ func (u *UvChecker) fetchLatestVersion(ctx context.Context, pkg string) (string,
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("failed to fetch PyPI metadata for %s: status %d", pkg, resp.StatusCode)
+		return "", fmt.Errorf("failed to fetch PyPI metadata for %s: %w", pkg, httpStatusError(resp.StatusCode))
 	}
 
 	data, err := readMetadataResponse(resp.Body)

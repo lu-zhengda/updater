@@ -5,9 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -245,7 +245,7 @@ func (v *VendorChecker) getRelease(ctx context.Context, endpoint string) (int, [
 		return resp.StatusCode, nil, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return resp.StatusCode, nil, fmt.Errorf("vendor update service returned status %d", resp.StatusCode)
+		return resp.StatusCode, nil, fmt.Errorf("vendor update service returned %w", httpStatusError(resp.StatusCode))
 	}
 	data, err := readMetadataResponse(resp.Body)
 	if err != nil {
@@ -254,13 +254,13 @@ func (v *VendorChecker) getRelease(ctx context.Context, endpoint string) (int, [
 	return resp.StatusCode, data, nil
 }
 
-// ReleaseVendorFailure logs a vendor-feed failure and clears it so the app is
-// retried on the next scan instead of shown as a failed check.
+// ReleaseVendorFailure keeps the safe reason when downgrading a vendor error.
 func (r *UpdateResult) ReleaseVendorFailure() {
 	if r == nil || r.Error == nil || !r.App.QuietVendorCheck() {
 		return
 	}
-	_, _ = fmt.Fprintf(os.Stderr, "vendor check failed for %s: %v\n", r.App.Name, r.Error)
+	r.failureReason = r.FailureReason()
+	slog.Warn("vendor check failed", "app", r.App.BundleID, "source", r.Source, "reason", r.failureReason)
 	r.Error = nil
 	r.Unverified = true
 	r.HasUpdate = false
@@ -286,7 +286,7 @@ func (v *VendorChecker) fetch(ctx context.Context, endpoint string, value any) e
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("vendor update service returned status %d", resp.StatusCode)
+		return fmt.Errorf("vendor update service returned %w", httpStatusError(resp.StatusCode))
 	}
 	data, err := readMetadataResponse(resp.Body)
 	if err != nil {

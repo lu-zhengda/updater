@@ -968,7 +968,9 @@ func checkSelected(ctx context.Context, a *app.App, checkers []checker.Checker) 
 		}
 
 		if result.StaleSource {
-			lastSource = result.Source
+			if lastErr == nil {
+				lastSource = result.Source
+			}
 			staleCount++
 			continue // stale feed, try next checker
 		}

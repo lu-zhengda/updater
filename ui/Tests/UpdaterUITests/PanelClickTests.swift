@@ -100,6 +100,23 @@ final class PanelClickTests: XCTestCase {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.12))
             }
 
+            let original = store.snapshot
+            var failed = PanelSnapshot(phase: .checkFailed)
+            failed.checkFailed = true
+            failed.uncheckedApps = 1
+            failed.failures = [CheckFailure(name: "Atlas", source: "sparkle", reason: "Timed out")]
+            store.replace(failed)
+            settle(host)
+            guard let notice = frames.rects["check-notice"] else { return XCTFail("No disclosure") }
+            click(CGPoint(x: notice.midX, y: notice.midY))
+            XCTAssertTrue(store.failuresExpanded)
+            XCTAssertNotNil(frames.rects["card-failures"])
+            XCTAssertTrue(commands.isEmpty)
+            store.replace(original)
+            settle(host)
+            XCTAssertFalse(store.failuresExpanded)
+            XCTAssertNil(frames.rects["card-failures"])
+
             guard let updateAllRect = frames.rects["update-all-frame"],
                   let alphaNameRect = frames.rects["name-com.example.alpha"],
                   let betaUpdateRect = frames.rects["update-com.example.beta"],

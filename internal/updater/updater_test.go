@@ -1713,3 +1713,15 @@ func TestCheckAll_BatchesMASLookupAndDeduplicatesOutdated(t *testing.T) {
 		}
 	}
 }
+
+func TestStaleFallbackKeepsErrorSource(t *testing.T) {
+	a := &app.App{Name: "Atlas", Version: "2"}
+	can := func(*app.App) bool { return true }
+	r := CheckWithFallthrough(t.Context(), a, []checker.Checker{
+		&mockChecker{name: "sparkle", canCheck: can, err: context.DeadlineExceeded},
+		&mockChecker{name: "github", canCheck: can, result: &checker.UpdateResult{App: a, Source: "github", StaleSource: true}},
+	})
+	if r.Source != "sparkle" || r.Error != context.DeadlineExceeded {
+		t.Fatalf("source=%s error=%v", r.Source, r.Error)
+	}
+}

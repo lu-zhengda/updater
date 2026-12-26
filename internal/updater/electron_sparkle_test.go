@@ -121,6 +121,9 @@ func TestElectronGitHubMetadataWithSparkleFeed(t *testing.T) {
 				t.Fatalf("got %d results, want 1", len(results))
 			}
 			r := results[0]
+			if tc.githubStatus == 404 && tc.feedStatus == 500 && r.FailureReason() != "Release not found" {
+				t.Errorf("%s incorrectly reports the fallback error: %s", r.Source, r.FailureReason())
+			}
 			if r.Source != tc.source || r.LatestVersion != tc.version || r.HasUpdate != (tc.version != "") {
 				t.Errorf("source=%q latest=%q update=%v error=%v, want source=%q latest=%q", r.Source, r.LatestVersion, r.HasUpdate, r.Error, tc.source, tc.version)
 			}

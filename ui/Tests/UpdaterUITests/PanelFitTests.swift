@@ -49,6 +49,33 @@ final class PanelFitTests: XCTestCase {
         }
     }
 
+    func testExpandedFailuresShareShortPanelWithUpdatesAndSections() {
+        onMain {
+            let store = PanelStore()
+            store.panelLimit = 480
+            var snapshot = PanelSnapshot(phase: .updates, rows: fitRows(30))
+            for index in 0..<12 {
+                snapshot.rows[index].outcome = .pending
+                snapshot.rows[index].latest = "2"
+            }
+            for index in 24..<30 { snapshot.rows[index].ignored = true }
+            snapshot.checkFailed = true
+            snapshot.uncheckedApps = 12
+            snapshot.failures = (12..<24).map { CheckFailure(name: "App \($0)", source: "sparkle", reason: "Timed out") }
+            store.replace(snapshot)
+            store.failuresExpanded = true
+            store.upToDateExpanded = true
+            store.ignoredExpanded = true
+            let box = FrameBox()
+            _ = render(WidthProbe(store: store, box: box), size: CGSize(width: 400, height: 900))
+            for id in ["card-failures", "card-updates", "card-uptodate", "section-ignored", "card-ignored", "panel-stack"] {
+                guard let rect = box.rects[id] else { return XCTFail("Missing \(id)") }
+                XCTAssertLessThanOrEqual(rect.maxY, store.panelLimit + 1, id)
+                if id.hasPrefix("card-") { XCTAssertGreaterThan(rect.height, 40, id) }
+            }
+        }
+    }
+
     func testListsScrollAfterAboutEightRows() {
         onMain {
             XCTAssertFalse(listOverflow(count: 3))

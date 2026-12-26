@@ -92,7 +92,7 @@ func (c *CargoChecker) fetchLatestVersion(ctx context.Context, crate string) (st
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("failed to fetch crates.io metadata for %s: status %d", crate, resp.StatusCode)
+		return "", fmt.Errorf("failed to fetch crates.io metadata for %s: %w", crate, httpStatusError(resp.StatusCode))
 	}
 
 	data, err := readMetadataResponse(resp.Body)
