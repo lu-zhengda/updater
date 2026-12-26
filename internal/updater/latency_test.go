@@ -13,17 +13,21 @@ import (
 	"github.com/lu-zhengda/updater/internal/checker"
 )
 
-type blockedLookup struct {
+type lookupProbe struct {
 	calls   atomic.Int32
 	release chan struct{}
 }
 
-func (r *blockedLookup) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+func (r *lookupProbe) Run(_ context.Context, name string, args ...string) ([]byte, error) {
 	if args[0] != "outdated" {
 		return nil, errors.New("unexpected command")
 	}
 	r.calls.Add(1)
-	<-r.release
+	if r.release != nil {
+		<-r.release
+	} else {
+		time.Sleep(time.Second)
+	}
 	if name == "brew" {
 		return []byte("[]"), nil
 	}
@@ -40,7 +44,7 @@ func TestSharedLookupLeavesCapacity(t *testing.T) {
 	} {
 		t.Run(string(pkg.Source), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				runner := &blockedLookup{release: make(chan struct{})}
+				runner := &lookupProbe{release: make(chan struct{})}
 				first, second := pkg, pkg
 				independent := &app.App{Source: app.SourceSetapp}
 				launch := make(chan struct{})
@@ -106,4 +110,27 @@ func TestIndependentInventoriesOverlapInSourceOrder(t *testing.T) {
 			t.Errorf("warnings: %v", warnings)
 		}
 	})
+}
+
+func TestSharedLookupRespectsScanLimit(t *testing.T) {
+	t.Setenv("HOMEBREW_NO_AUTO_UPDATE", "1")
+	for limit := 1; limit <= 4; limit++ {
+		synctest.Test(t, func(t *testing.T) {
+			var apps []*app.App
+			for range 8 {
+				apps = append(apps,
+					&app.App{Source: app.SourceBrew, CaskName: "test", InstalledViaBrew: true},
+					&app.App{Source: app.SourceBrewFormula, FormulaName: "test"},
+					&app.App{Source: app.SourceNpm, NpmPackage: "test"},
+					&app.App{Source: app.SourcePnpm, PnpmPackage: "test"})
+			}
+			start := time.Now()
+			runner := &lookupProbe{}
+			results := CheckAll(t.Context(), apps, BuildCheckers(runner, ""), limit)
+			want := time.Duration((4+limit-1)/limit) * time.Second
+			if elapsed := time.Since(start); elapsed != want || len(results) != len(apps) || runner.calls.Load() != 4 {
+				t.Fatalf("limit=%d: %d results, %d calls, virtual time %v, want %v", limit, len(results), runner.calls.Load(), elapsed, want)
+			}
+		})
+	}
 }
