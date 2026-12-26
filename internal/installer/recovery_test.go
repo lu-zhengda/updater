@@ -337,7 +337,7 @@ func TestDamagedJournalBlocksReplacementAndSurvivesRecovery(t *testing.T) {
 		for range 2 {
 			recovered, busy := Recover(t.Context(), nil)
 			left, err := os.ReadFile(record)
-			if !busy || len(recovered) != 0 || err != nil || string(left) != string(data) {
+			if busy || len(recovered) != 0 || err != nil || string(left) != string(data) {
 				t.Errorf("%d bytes: busy=%t recovered=%v record=%q err=%v", len(data), busy, recovered, left, err)
 				break
 			}

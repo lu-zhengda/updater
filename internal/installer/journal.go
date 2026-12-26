@@ -37,7 +37,9 @@ var (
 	ErrDiskSpace = errors.New("not enough free disk space")
 
 	errAppChanged       = errors.New("the app changed during the update; try again")
+	errNotJournal       = errors.New("not an install record filename")
 	errRecordUnreadable = errors.New("the record of an earlier update cannot be read")
+	errRecordInvalid    = fmt.Errorf("%w: invalid install record", errRecordUnreadable)
 )
 
 const stagePrefix = ".updater-staging-"
@@ -167,9 +169,11 @@ func observe(app string) (seen snapshot, err error) {
 	return seen, nil
 }
 
+const recordIDBytes = 8
+
 func recordPath(app string) string {
 	sum := sha256.Sum256([]byte(app))
-	return filepath.Join(InstallsDir(), hex.EncodeToString(sum[:8])+".json")
+	return filepath.Join(InstallsDir(), hex.EncodeToString(sum[:recordIDBytes])+".json")
 }
 
 func lockRecord(record string) (*os.File, error) {
@@ -318,14 +322,18 @@ func loadInstall(record string) (*install, error) {
 		return nil, fmt.Errorf("%w: %w", errRecordUnreadable, err)
 	}
 	in := &install{record: record}
+	id, err := hex.DecodeString(strings.TrimSuffix(filepath.Base(record), ".json"))
+	if err != nil || len(id) != recordIDBytes {
+		return nil, errNotJournal
+	}
 	if err := json.Unmarshal(data, in); err != nil {
-		return nil, fmt.Errorf("%w: %s: %w", errRecordUnreadable, record, err)
+		return nil, fmt.Errorf("%w %s: %w", errRecordInvalid, record, err)
 	}
 	staged := filepath.Dir(in.Stage) == filepath.Dir(in.App) && strings.HasPrefix(filepath.Base(in.Stage), stagePrefix)
 	withoutCopy := in.Stage == "" && in.Tool && in.Ready == 0
 	if recordPath(in.App) != record || !staged && !withoutCopy || !filepath.IsAbs(in.App) || filepath.Clean(in.App) != in.App ||
 		filepath.Base(in.Bundle) != in.Bundle || in.Bundle == "." || in.Bundle == ".." || in.Health < healthMissing || in.Health > healthSigned {
-		return nil, fmt.Errorf("%w: invalid install record %s", errRecordUnreadable, record)
+		return nil, fmt.Errorf("%w %s", errRecordInvalid, record)
 	}
 	return in, nil
 }
@@ -885,8 +893,10 @@ func Recover(ctx context.Context, runner checker.CmdRunner) (recovered []Recover
 		}
 		in, err := loadInstall(record)
 		if err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
-				busy = true
+			if errors.Is(err, errNotJournal) {
+				_ = os.Remove(record)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				busy = busy || !errors.Is(err, errRecordInvalid)
 				_, _ = fmt.Fprintf(os.Stderr, "  %v\n", err)
 			}
 			unlockRecord(lock)
