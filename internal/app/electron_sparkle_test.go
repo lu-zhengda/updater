@@ -20,6 +20,8 @@ func TestDiscoverElectronSparkleFeedAgainstGitHubMetadata(t *testing.T) {
 		{"signed feed with nested framework", feed, key, nestedSparkle, SourceSparkle, ""},
 		{"signed feed without a framework on disk", feed, key, "", SourceSparkle, ""},
 		{"unsigned feed keeps GitHub", feed, "", "", SourceGitHub, "vendor/desktop"},
+		{"blank key keeps GitHub", feed, "   ", nestedSparkle, SourceGitHub, "vendor/desktop"},
+		{"whitespace key keeps GitHub", feed, "\n\t ", nestedSparkle, SourceGitHub, "vendor/desktop"},
 		{"key without feed keeps GitHub", "", key, nestedSparkle, SourceGitHub, "vendor/desktop"},
 		{"insecure feed keeps GitHub", "http://example.com/appcast.xml", key, nestedSparkle, SourceGitHub, "vendor/desktop"},
 		{"framework owned by a helper keeps GitHub", "", "", "Contents/Library/LoginItems/Helper.app/Contents/Frameworks/Sparkle.framework", SourceGitHub, "vendor/desktop"},

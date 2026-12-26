@@ -718,7 +718,7 @@ func checkersForApp(a *app.App, all []checker.Checker) []checker.Checker {
 			filtered = append(filtered, c)
 		}
 	}
-	if required == string(app.SourceGitHub) && !a.SourceOverrideActive && a.BundleID != app.UpdaterBundleID && a.FeedURL != "" {
+	if required == string(app.SourceGitHub) && a.HasGitHubFeedFallback() {
 		return withFeedFallback(filtered, all)
 	}
 

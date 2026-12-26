@@ -59,6 +59,7 @@ func TestElectronGitHubMetadataWithSparkleFeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	staleAppcast := []byte(strings.ReplaceAll(string(appcast), "3.34.0", "3.1.0"))
+	versionless := []byte(`<rss><channel><item><enclosure url="https://example.com/Spark.dmg"/></item></channel></rss>`)
 	const release = `{"tag_name":"v3.35.0","assets":[{"name":"Spark-mac.dmg","browser_download_url":"https://example.com/Spark-mac.dmg"}]}`
 
 	for _, tc := range []struct {
@@ -76,6 +77,8 @@ func TestElectronGitHubMetadataWithSparkleFeed(t *testing.T) {
 		{name: "signed feed never asks GitHub", key: "a2V5", githubStatus: 404, feedStatus: 200, appcast: appcast, source: "sparkle", version: "3.34.0", feedHits: 1},
 		{name: "unsigned feed answers a missing repo", githubStatus: 404, feedStatus: 200, appcast: appcast, source: "sparkle", version: "3.34.0", githubHits: 1, feedHits: 1},
 		{name: "reachable repo wins over unsigned feed", githubStatus: 200, feedStatus: 200, appcast: appcast, source: "github", version: "3.35.0", githubHits: 1},
+		{name: "reachable repo wins over a blank key", key: "   ", githubStatus: 200, feedStatus: 200, appcast: appcast, source: "github", version: "3.35.0", githubHits: 1},
+		{name: "missing repo and versionless feed report both", githubStatus: 404, feedStatus: 200, appcast: versionless, source: "github", errorParts: []string{"status 404", "no usable version"}, githubHits: 1, feedHits: 1},
 		{name: "rate limit is not a missing repo", githubStatus: 403, feedStatus: 200, appcast: appcast, source: "github", errorParts: []string{"status 403"}, githubHits: 1},
 		{name: "missing repo without a feed", noFeed: true, githubStatus: 404, source: "github", errorParts: []string{"status 404"}, githubHits: 1},
 		{name: "missing repo and failed feed report both", githubStatus: 404, feedStatus: 500, source: "github", errorParts: []string{"status 404", "status 500"}, githubHits: 1, feedHits: 1},
@@ -133,5 +136,30 @@ func TestElectronGitHubMetadataWithSparkleFeed(t *testing.T) {
 				t.Errorf("requests github=%d feed=%d, want github=%d feed=%d", githubHits.Load(), feedHits.Load(), tc.githubHits, tc.feedHits)
 			}
 		})
+	}
+}
+
+func TestElectronGitHubFallbackNeverRequestsHTTPFeed(t *testing.T) {
+	var feedHits atomic.Int32
+	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		feedHits.Add(1)
+		_, _ = fmt.Fprint(w, `<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item><enclosure url="https://example.com/Spark.dmg" sparkle:version="9.0"/></item></channel></rss>`)
+	}))
+	defer feed.Close()
+	github := httptest.NewTLSServer(http.NotFoundHandler())
+	defer github.Close()
+
+	for _, key := range []string{"", "a2V5"} {
+		a := electronGitHubBundle(t, feed.URL+"/appcast.xml", key)
+		r := CheckWithFallthrough(context.Background(), a, []checker.Checker{
+			checker.NewSparkleChecker(feed.Client()),
+			checker.NewGitHubChecker(github.Client(), github.URL, ""),
+		})
+		if r.Source != "github" || r.Error == nil || r.Error.Error() != "failed to fetch release for Spark Desktop: status 404" {
+			t.Errorf("key=%q: source=%q latest=%q error=%v, want the GitHub 404", key, r.Source, r.LatestVersion, r.Error)
+		}
+	}
+	if n := feedHits.Load(); n != 0 {
+		t.Errorf("HTTP feed got %d requests, want 0", n)
 	}
 }

@@ -94,6 +94,12 @@ func applyCursorFeed(a *App, raw, version, commit string) {
 	a.ElectronCommit = commit
 }
 
+// HasGitHubFeedFallback reports whether a missing GitHub repository may be answered by the app's HTTPS Sparkle feed.
+func (a *App) HasGitHubFeedFallback() bool {
+	return a.DiscoveredSource() == SourceGitHub && !a.SourceOverrideActive && !a.InstalledViaBrew &&
+		a.BundleID != UpdaterBundleID && secureFeedURL(a.FeedURL)
+}
+
 func secureFeedURL(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil

@@ -95,7 +95,7 @@ Updater stays with a detected install channel by default. App Store apps use
 the App Store, Homebrew-owned bundles use Homebrew, and standalone apps with a
 packaged update feed keep using that feed. If the channel fails, Updater
 reports the check failure. The one exception is a GitHub repository named by
-`app-update.yml` that returns 404: if the app also declares `SUFeedURL`, that
+`app-update.yml` that returns 404: if the app also declares an HTTPS `SUFeedURL`, that
 feed answers the check. Apps whose channel is unknown can still use
 configured mappings or available installer metadata. A desktop app's
 `source_overrides` entry explicitly selects a different update source.

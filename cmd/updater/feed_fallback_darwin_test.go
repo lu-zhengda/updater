@@ -30,6 +30,8 @@ func TestDeferredRecheckReportsFeedFallbackFailure(t *testing.T) {
 		{"feed fails at quit", 404, 200, 404, 500, "2.0", true},
 		{"GitHub is rate limited at quit", 404, 200, 403, 200, "2.0", true},
 		{"repository disappears and feed fails", 200, 200, 404, 500, "2.0", true},
+		{"repository disappears and feed has no version", 200, 200, 404, 200, "", true},
+		{"repository disappears and feed has a blank version", 200, 200, 404, 200, "  ", true},
 		{"repository disappears and feed is current", 200, 200, 404, 200, "1.0", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,6 +80,9 @@ func TestDeferredRecheckReportsFeedFallbackFailure(t *testing.T) {
 
 			if got := len(notifier.notices) == 1 && strings.Contains(notifier.notices[0].body, "Check Now"); got != tc.wantFailed {
 				t.Errorf("recheck notice = %v, want %v: %+v", got, tc.wantFailed, notifier.notices)
+			}
+			if tc.wantFailed && (len(m.results) != 1 || !m.results[0].HasUpdate || m.results[0].LatestVersion != "2.0") {
+				t.Errorf("queued update was cleared: %+v", m.results)
 			}
 			if !tc.wantFailed && (m.results[0].Source != "sparkle" || m.results[0].HasUpdate) {
 				t.Errorf("feed answer was dropped: %+v", m.results[0])

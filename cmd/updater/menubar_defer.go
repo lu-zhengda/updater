@@ -157,11 +157,8 @@ func retryDeferred(ctx context.Context, target *checker.UpdateResult, wait *defe
 }
 
 func feedFallbackSwitched(target, fresh *checker.UpdateResult) bool {
-	a := target.App
-	if a.SourceOverrideActive || a.FeedURL == "" || a.DiscoveredSource() != app.SourceGitHub {
-		return false
-	}
-	return target.Source == "github" && fresh.Source == "sparkle" || target.Source == "sparkle" && fresh.Source == "github"
+	return target.App.HasGitHubFeedFallback() &&
+		(target.Source == "github" && fresh.Source == "sparkle" || target.Source == "sparkle" && fresh.Source == "github")
 }
 
 func (m *menubarApp) snapshotDeferred() deferredUpdates {

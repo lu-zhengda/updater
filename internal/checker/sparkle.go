@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,20 +48,20 @@ type sparkleEnclosure struct {
 
 // buildVersion is Sparkle's machine-readable version (CFBundleVersion).
 func (item sparkleItem) buildVersion() string {
-	if item.Enclosure.Version != "" {
-		return item.Enclosure.Version
-	}
-	return item.Version
+	return firstVersion(item.Enclosure.Version, item.Version)
 }
 
 func (item sparkleItem) displayVersion() string {
-	if item.Enclosure.ShortVersionString != "" {
-		return item.Enclosure.ShortVersionString
+	return firstVersion(item.Enclosure.ShortVersionString, item.ShortVersionString, item.buildVersion())
+}
+
+func firstVersion(candidates ...string) string {
+	for _, candidate := range candidates {
+		if v := strings.TrimSpace(candidate); v != "" {
+			return v
+		}
 	}
-	if item.ShortVersionString != "" {
-		return item.ShortVersionString
-	}
-	return item.buildVersion()
+	return ""
 }
 
 // Some feeds include a build in their human-readable short version, e.g.
@@ -132,10 +133,14 @@ func (s *SparkleChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, 
 	if len(rss.Channel.Items) == 0 {
 		return nil, fmt.Errorf("failed to check sparkle update: no items in appcast for %s", a.Name)
 	}
+	items := slices.DeleteFunc(rss.Channel.Items, func(item sparkleItem) bool { return item.displayVersion() == "" })
+	if len(items) == 0 {
+		return nil, fmt.Errorf("failed to check sparkle update: no usable version in appcast for %s", a.Name)
+	}
 
 	// Select the newest release compatible with the current macOS version.
 	macOSVersion := getMacOSVersionFn()
-	item := findBestItem(rss.Channel.Items, macOSVersion)
+	item := findBestItem(items, macOSVersion)
 	if item == (sparkleItem{}) {
 		return &UpdateResult{
 			App: a, Source: "sparkle",
@@ -150,7 +155,7 @@ func (s *SparkleChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, 
 	// is for display. Fall back to release versions only when a build is missing.
 	if build := item.buildVersion(); a.Build != "" && build != "" {
 		current, latest = a.Build, build
-		if item.Enclosure.ShortVersionString == "" && item.ShortVersionString == "" {
+		if firstVersion(item.Enclosure.ShortVersionString, item.ShortVersionString) == "" {
 			major = version.IsMajorUpgrade(current, latest)
 		}
 	}

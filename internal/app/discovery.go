@@ -103,7 +103,7 @@ func parseApp(appPath string) (*App, error) {
 		a.IntelOnly = architecture.IntelOnly(filepath.Join(contentsDir, "MacOS", executable))
 	}
 
-	if key, _ := info.PublicEDKey.(string); a.Source == SourceElectron && key != "" && secureFeedURL(info.FeedURL) {
+	if key, _ := info.PublicEDKey.(string); a.Source == SourceElectron && strings.TrimSpace(key) != "" && secureFeedURL(info.FeedURL) {
 		a.Source = SourceSparkle
 	}
 	if a.Source == SourceElectron {
