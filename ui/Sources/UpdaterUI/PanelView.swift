@@ -58,18 +58,26 @@ struct PanelView: View {
                 FlatCard(anchorID: "card-failures") {
                     ForEach(store.snapshot.failures.indices, id: \.self) { index in
                         let failure = store.snapshot.failures[index]
-                        HStack(spacing: 8) {
-                            Text(singleLine(failure.name))
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(primaryInk(scheme))
-                                .help(singleLine(failure.name))
-                            Spacer(minLength: 0)
-                            Text(singleLine(failure.detail))
-                                .font(.system(size: 12))
-                                .foregroundStyle(secondaryInk(scheme))
-                                .layoutPriority(1)
+                        let name = Text(singleLine(failure.name))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(primaryInk(scheme))
+                        let detail = Text(singleLine(failure.detail))
+                            .font(.system(size: 12))
+                            .foregroundStyle(secondaryInk(scheme))
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                name.fixedSize()
+                                Spacer(minLength: 0)
+                                detail.fixedSize()
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                name
+                                detail
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, 6)
                         }
-                        .lineLimit(1)
                         .padding(.horizontal, 12)
                         .frame(minHeight: 32)
                         .accessibilityElement(children: .combine)
