@@ -193,6 +193,14 @@ func findBestItem(items []sparkleItem, macOSVersion string) sparkleItem {
 			continue
 		}
 		score := architecture.Score(download.Path, architecture.Native())
+		if score == 1 && download.RawQuery != "" {
+			query := download.Query()
+			hint := query.Get("arch")
+			if hint == "" {
+				hint = query.Get("architecture")
+			}
+			score = architecture.Score(hint, architecture.Native())
+		}
 		if score == 0 {
 			continue
 		}

@@ -62,7 +62,7 @@ func TestMASAmbiguousNamesNeverPickAnArbitraryID(t *testing.T) {
 	}
 }
 
-func TestSparkleArtifactIgnoresQueryArchitecture(t *testing.T) {
+func TestSparkleArtifactIgnoresUnrelatedQueryValues(t *testing.T) {
 	arch := architecture.Native()
 	other := "arm64"
 	if arch == "arm64" {
@@ -77,6 +77,30 @@ func TestSparkleArtifactIgnoresQueryArchitecture(t *testing.T) {
 			t.Errorf("selected %s", got.Enclosure.URL)
 		}
 		slices.Reverse(items)
+	}
+}
+
+func TestSparkleQueryOnlyArchitecture(t *testing.T) {
+	native, other := "arm64", "x86_64"
+	if architecture.Native() != native {
+		native, other = other, native
+	}
+	for _, key := range []string{"arch", "architecture"} {
+		url := "https://example.org/download?from=" + native + "&" + key + "="
+		items := []sparkleItem{
+			{Version: "3", Enclosure: sparkleEnclosure{URL: url + other}},
+			{Version: "3", Enclosure: sparkleEnclosure{URL: url + native}},
+			{Version: "3", Enclosure: sparkleEnclosure{URL: "https://example.org/download"}},
+		}
+		if got := findBestItem(items[:1], "26"); got.Version != "" {
+			t.Fatalf("offered incompatible download %q", got.Enclosure.URL)
+		}
+		for range len(items) {
+			if got := findBestItem(items, "26"); got.Enclosure.URL != url+native {
+				t.Fatalf("selected %q, want %s", got.Enclosure.URL, url+native)
+			}
+			items = append(items[1:], items[0])
+		}
 	}
 }
 
