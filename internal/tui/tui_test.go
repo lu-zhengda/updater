@@ -42,6 +42,11 @@ func TestRenderRowKeepsMetadataOnOneLine(t *testing.T) {
 func TestRenderUnverifiedCheck(t *testing.T) {
 	a := &app.App{Name: "Pages", Version: "1", Source: app.SourceMAS}
 	m := Model{width: 120, rows: []row{{app: a, checked: true, result: &checker.UpdateResult{App: a, Source: "mas", Unverified: true}}}}
+	m.height = 30
+	m.rebuildVisible()
+	if len(m.visible) != 1 || strings.Contains(m.View(), "All apps are up to date") {
+		t.Fatal("the default view hid a failed check")
+	}
 	if got := m.renderRow(0, false, false); !strings.Contains(got, "unverified") {
 		t.Fatalf("row: %s", got)
 	}

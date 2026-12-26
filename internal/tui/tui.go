@@ -926,7 +926,7 @@ func (m Model) handleUpdate() (tea.Model, tea.Cmd) {
 		count := 0
 		for idx := range m.selected {
 			r := m.rows[idx]
-			if r.result == nil || !r.result.HasUpdate || r.result.Error != nil {
+			if r.result == nil || !r.result.HasUpdate || r.result.Failed() {
 				continue
 			}
 			if m.updating[idx] || m.ignored[idx] {
@@ -954,7 +954,7 @@ func (m Model) handleUpdate() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	r := m.rows[idx]
-	if r.result == nil || !r.result.HasUpdate || r.result.Error != nil {
+	if r.result == nil || !r.result.HasUpdate || r.result.Failed() {
 		m.statusMsg = "No update available for this app"
 		return m, nil
 	}
@@ -978,7 +978,7 @@ func (m Model) handleUpdateAll() (tea.Model, tea.Cmd) {
 	skippedPinned := 0
 	for _, i := range m.visible {
 		r := m.rows[i]
-		if r.result == nil || !r.result.HasUpdate || r.result.Error != nil {
+		if r.result == nil || !r.result.HasUpdate || r.result.Failed() {
 			continue
 		}
 		if m.updating[i] || m.ignored[i] {
@@ -1077,7 +1077,7 @@ func (m *Model) rebuildVisible() {
 			m.visible = append(m.visible, i)
 		} else if !r.checked {
 			m.visible = append(m.visible, i)
-		} else if r.result != nil && (r.result.HasUpdate || (r.result.Error != nil && !r.app.QuietVendorCheck())) {
+		} else if r.result != nil && (r.result.HasUpdate || r.result.Failed()) {
 			m.visible = append(m.visible, i)
 		}
 	}
