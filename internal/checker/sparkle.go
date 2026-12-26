@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -187,7 +188,11 @@ func findBestItem(items []sparkleItem, macOSVersion string) sparkleItem {
 	bestScore := 0
 
 	for _, item := range items {
-		score := architecture.Score(item.Enclosure.URL, architecture.Native())
+		download, err := url.Parse(item.Enclosure.URL)
+		if err != nil {
+			continue
+		}
+		score := architecture.Score(download.Path, architecture.Native())
 		if score == 0 {
 			continue
 		}
