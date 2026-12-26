@@ -35,101 +35,69 @@ func init() {
 }
 
 func runPin(cmd *cobra.Command, args []string) error {
-	name := joinAppNameArgs(args)
-	cfgPath := config.DefaultPath()
-	useJSON := jsonOutputEnabled(flagPinJSON)
-
-	cfg, err := config.Load(cfgPath)
-	if err != nil {
-		return fmt.Errorf("failed to load config: %w", err)
-	}
-
-	name, bundleID, err := resolveConfigTarget(cmd.Context(), name, false)
-	if err != nil {
-		return err
-	}
-
-	if cfg.IsPinned(bundleID) {
-		if useJSON {
-			return writeJSON(cmd, map[string]any{
-				"action":    "pin",
-				"status":    "already_pinned",
-				"changed":   false,
-				"app":       name,
-				"bundle_id": bundleID,
-			})
-		}
-		fmt.Fprintf(cmd.OutOrStdout(), "%s is already pinned\n", name)
-		return nil
-	}
-
-	cfg.Pin(bundleID)
-	if err := cfg.Save(cfgPath); err != nil {
-		return fmt.Errorf("failed to save config: %w", err)
-	}
-
-	if useJSON {
-		return writeJSON(cmd, map[string]any{
-			"action":    "pin",
-			"status":    "pinned",
-			"changed":   true,
-			"app":       name,
-			"bundle_id": bundleID,
-		})
-	}
-
-	fmt.Fprintf(cmd.OutOrStdout(), "Pinned %s (%s)\n", name, bundleID)
-	return nil
+	return setPinned(cmd, joinAppNameArgs(args), true, jsonOutputEnabled(flagPinJSON))
 }
 
 func runUnpin(cmd *cobra.Command, args []string) error {
-	name := joinAppNameArgs(args)
-	cfgPath := config.DefaultPath()
-	useJSON := jsonOutputEnabled(flagUnpinJSON)
+	return setPinned(cmd, joinAppNameArgs(args), false, jsonOutputEnabled(flagUnpinJSON))
+}
 
-	cfg, err := config.Load(cfgPath)
-	if err != nil {
-		return fmt.Errorf("failed to load config: %w", err)
+func setPinned(cmd *cobra.Command, name string, pin, useJSON bool) error {
+	path := config.DefaultPath()
+	var stored bool
+	if !pin {
+		cfg, err := config.Load(path)
+		if err != nil {
+			return fmt.Errorf("failed to load config: %w", err)
+		}
+		stored = cfg.IsPinned(name)
 	}
-
-	name, bundleID, err := resolveConfigTarget(cmd.Context(), name, cfg.IsPinned(name))
+	name, bundleID, err := resolveConfigTarget(cmd.Context(), name, stored)
 	if err != nil {
 		return err
 	}
 
-	if !cfg.IsPinned(bundleID) {
-		if useJSON {
-			return writeJSON(cmd, map[string]any{
-				"action":    "unpin",
-				"status":    "not_pinned",
-				"changed":   false,
-				"app":       name,
-				"bundle_id": bundleID,
-			})
+	var changed bool
+	_, err = config.Update(path, func(cfg *config.Config) {
+		changed = cfg.IsPinned(bundleID) != pin
+		if pin {
+			cfg.Pin(bundleID)
+		} else {
+			cfg.Unpin(bundleID)
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "%s is not pinned\n", name)
-		return nil
-	}
-
-	cfg.Unpin(bundleID)
-	if err := cfg.Save(cfgPath); err != nil {
+	})
+	if err != nil {
 		return fmt.Errorf("failed to save config: %w", err)
 	}
 
 	if useJSON {
+		action, status := "pin", "pinned"
+		if !pin {
+			action, status = "unpin", "unpinned"
+		}
+		if !changed {
+			status = "already_pinned"
+			if !pin {
+				status = "not_pinned"
+			}
+		}
 		return writeJSON(cmd, map[string]any{
-			"action":    "unpin",
-			"status":    "unpinned",
-			"changed":   true,
-			"app":       name,
-			"bundle_id": bundleID,
+			"action": action, "status": status, "changed": changed,
+			"app": name, "bundle_id": bundleID,
 		})
 	}
 
-	if name == bundleID {
-		fmt.Fprintf(cmd.OutOrStdout(), "Unpinned %s\n", bundleID)
-	} else {
-		fmt.Fprintf(cmd.OutOrStdout(), "Unpinned %s (%s)\n", name, bundleID)
+	switch {
+	case pin && !changed:
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s is already pinned\n", name)
+	case pin:
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Pinned %s (%s)\n", name, bundleID)
+	case !changed:
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s is not pinned\n", name)
+	case name == bundleID:
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Unpinned %s\n", bundleID)
+	default:
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Unpinned %s (%s)\n", name, bundleID)
 	}
-	return nil
+	return err
 }

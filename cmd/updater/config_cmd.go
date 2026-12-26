@@ -99,14 +99,10 @@ func runConfigImport(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to parse import file: %w", err)
 	}
 
-	current, err := config.Load(config.DefaultPath())
+	_, err = config.Update(config.DefaultPath(), func(current *config.Config) {
+		*current = *config.Merge(current, imported)
+	})
 	if err != nil {
-		return fmt.Errorf("failed to load current config: %w", err)
-	}
-
-	merged := config.Merge(current, imported)
-
-	if err := merged.Save(config.DefaultPath()); err != nil {
 		return fmt.Errorf("failed to save merged config: %w", err)
 	}
 

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -806,5 +807,29 @@ func TestMerge_Policies(t *testing.T) {
 	}
 	if got := result.Policy("com.c"); got != PolicyAuto {
 		t.Errorf("Policy(com.c) = %q, want %q", got, PolicyAuto)
+	}
+}
+
+func TestConcurrentPreferenceChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "new", "config.yaml")
+	const workers = 16
+	start := make(chan struct{})
+	done := make(chan error, workers)
+	for i := range workers {
+		go func() {
+			<-start
+			_, err := Update(path, func(c *Config) { c.Pin(fmt.Sprintf("app.%d", i)) })
+			done <- err
+		}()
+	}
+	close(start)
+	for range workers {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	got, err := Load(path)
+	if err != nil || len(got.PinnedApps) != workers {
+		t.Fatalf("concurrent pins lost, err=%v", err)
 	}
 }

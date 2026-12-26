@@ -219,14 +219,7 @@ func deferredStillValid(r *checker.UpdateResult, d *deferredUpdate, cfg *config.
 	if r == nil || r.App == nil || d == nil || d.pid <= 0 || d.cfg == nil || cfg == nil || !cfg.YOLOMode {
 		return false
 	}
-	if cfg.IsPinned(r.App.BundleID) || cfg.IsIgnored(r.App.BundleID) || !sameUpdateSource(d.cfg, cfg, r.App.BundleID) {
-		return false
-	}
-	policy := cfg.Policy(r.App.BundleID)
-	if policy == config.PolicyManual || policy == config.PolicyNotifyOnly {
-		return false
-	}
-	return backgroundEligible(cfg, r) && r.App.MatchesInstallation()
+	return sameUpdateSource(d.cfg, cfg, r.App.BundleID) && backgroundEligible(cfg, r) && r.App.MatchesInstallation()
 }
 
 func hasDeferredMatch(m deferredUpdates, target *app.App) bool {

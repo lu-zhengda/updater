@@ -286,14 +286,16 @@ func (m *menubarApp) checkAs(ctx context.Context, kind checkKind) ([]*checker.Up
 	prev := m.snapshotDeferred()
 	preserved := preservedDeferredAfterRefresh(prev, waiting, actOn, cfg)
 	m.mu.Lock()
-	if m.cfg == checkedWith {
-		m.cfg = cfg
-	} else {
-		cfg = m.cfg
+	if latest, err := config.Load(config.DefaultPath()); err == nil {
+		m.cfg = latest
 	}
+	cfg = m.cfg
 	var updatable []*checker.UpdateResult
 	for _, result := range actOn {
-		if waiting[result] == nil && result.HasUpdate && !result.Failed() && !cfg.IsPinned(result.App.BundleID) && !cfg.IsIgnored(result.App.BundleID) {
+		if waiting[result] != nil && !cfg.YOLOMode {
+			continue
+		}
+		if result.HasUpdate && !result.Failed() && !cfg.IsPinned(result.App.BundleID) && !cfg.IsIgnored(result.App.BundleID) {
 			updatable = append(updatable, result)
 		}
 	}

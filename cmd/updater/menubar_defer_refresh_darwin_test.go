@@ -21,15 +21,19 @@ import (
 )
 
 type refreshDeferredChecker struct {
-	mu      sync.Mutex
-	failErr error
-	latest  string
-	source  string
+	beforeCheck func()
+	mu          sync.Mutex
+	failErr     error
+	latest      string
+	source      string
 }
 
 func (c *refreshDeferredChecker) Name() string             { return "github" }
 func (c *refreshDeferredChecker) CanCheck(_ *app.App) bool { return true }
 func (c *refreshDeferredChecker) Check(_ context.Context, a *app.App) (*checker.UpdateResult, error) {
+	if c.beforeCheck != nil {
+		c.beforeCheck()
+	}
 	c.mu.Lock()
 	failErr := c.failErr
 	latest := c.latest
@@ -941,5 +945,23 @@ func TestMenuChangeDuringDeferredCommit(t *testing.T) {
 				t.Fatalf("stale scan committed over %s: auto=%v hours=%d pinned=%v ignored=%v queued=%d notices=%d", mode, snap.UpdateAutomatically, snap.CheckHours, snap.Rows[0].Pinned, snap.Rows[0].Ignored, len(m.deferred), len(h.notifier.notices))
 			}
 		})
+	}
+}
+
+func TestPanelChangeThenExternalPinDuringCheck(t *testing.T) {
+	h := newRefreshDeferredHarness(t, nil)
+	h.stopWatch(t, 2*time.Second)
+	m := h.m
+	id := m.results[0].App.BundleID
+	h.cat.beforeCheck = func() {
+		m.mutate(func(c *config.Config) { c.ScheduleInterval = 12 })
+		if _, err := config.Update(config.DefaultPath(), func(c *config.Config) { c.Pin(id) }); err != nil {
+			t.Error(err)
+		}
+	}
+	m.refresh()
+	snap := menubarSnapshot(m)
+	if snap.CheckHours != 12 || len(snap.Rows) == 0 || !snap.Rows[0].Pinned || len(m.deferred) != 0 || len(h.notifier.notices) != 0 {
+		t.Fatalf("lost settings: rows=%+v hours=%d queued=%d notices=%d", snap.Rows, snap.CheckHours, len(m.deferred), len(h.notifier.notices))
 	}
 }

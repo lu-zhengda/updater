@@ -80,3 +80,47 @@ func TestPackagePinAndPolicy(t *testing.T) {
 		t.Fatalf("wrong settings after clearing by ID: cfg=%+v err=%v", cfg, err)
 	}
 }
+
+func TestPreferenceEditDuringSelection(t *testing.T) {
+	original := discoverInstalled
+	t.Cleanup(func() { discoverInstalled = original })
+	const id = "org.example.widget"
+	for _, tc := range []struct {
+		name string
+		run  func(*cobra.Command, []string) error
+		args []string
+	}{
+		{"pin", runPin, []string{"Widget"}},
+		{"unpin", runUnpin, []string{"Widget"}},
+		{"policy", runPolicy, []string{"Widget", "manual"}},
+		{"clear", runPolicy, []string{"Widget", "clear"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			path := config.DefaultPath()
+			before := &config.Config{}
+			if tc.name == "unpin" {
+				before.Pin(id)
+			}
+			if tc.name == "clear" {
+				before.SetPolicy(id, config.PolicyManual)
+			}
+			if err := before.Save(path); err != nil {
+				t.Fatal(err)
+			}
+			discoverInstalled = func(context.Context) ([]*app.App, error) {
+				_, err := config.Update(path, func(c *config.Config) { c.Ignore("org.example.other") })
+				return []*app.App{{Name: "Widget", BundleID: id}}, err
+			}
+			cmd := &cobra.Command{}
+			cmd.SetContext(t.Context())
+			if err := tc.run(cmd, tc.args); err != nil {
+				t.Fatal(err)
+			}
+			got, err := config.Load(path)
+			if err != nil || !got.IsIgnored("org.example.other") || got.IsPinned(id) != (tc.name == "pin") || (got.Policy(id) == config.PolicyManual) != (tc.name == "policy") {
+				t.Fatalf("preferences lost during %s, err=%v", tc.name, err)
+			}
+		})
+	}
+}

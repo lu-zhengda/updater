@@ -7,11 +7,13 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lu-zhengda/updater/internal/checker"
 	"github.com/lu-zhengda/updater/internal/config"
 	"github.com/lu-zhengda/updater/internal/history"
 	"github.com/lu-zhengda/updater/internal/installer"
+	"github.com/lu-zhengda/updater/internal/updater"
 	"github.com/spf13/cobra"
 )
 
@@ -57,10 +59,15 @@ func runNotify(cmd *cobra.Command, _ []string) error {
 	checkers := buildCheckers(runner, cfg.ResolveGitHubToken())
 	results := checkAll(ctx, apps, checkers, cfg.MaxConcurrentOrDefault())
 
-	// Collect updatable apps (including notify-only policy apps).
+	checkedWith := cfg
+	cfg, err = config.Load(config.DefaultPath())
+	if err != nil {
+		return fmt.Errorf("failed to reload config: %w", err)
+	}
 	var updatable []*checker.UpdateResult
 	for _, r := range results {
-		if r.HasUpdate && r.Error == nil && !cfg.IsPinned(r.App.BundleID) {
+		id := r.App.BundleID
+		if r.HasUpdate && !r.Failed() && !cfg.IsPinned(id) && !cfg.IsIgnored(id) && sameUpdateSource(checkedWith, cfg, id) {
 			updatable = append(updatable, r)
 		}
 	}
@@ -126,7 +133,7 @@ func autoUpdateAfterNotify(ctx context.Context, cfg *config.Config, updatable []
 }
 
 func backgroundEligible(cfg *config.Config, r *checker.UpdateResult) bool {
-	if !r.HasUpdate || r.Error != nil || cfg.IsIgnored(r.App.BundleID) || cfg.IsPinned(r.App.BundleID) ||
+	if !r.HasUpdate || r.Failed() || cfg.IsIgnored(r.App.BundleID) || cfg.IsPinned(r.App.BundleID) ||
 		(r.IsMajorUpdate && !cfg.YOLOMode) || r.NativeUpgrade {
 		return false
 	}
@@ -161,6 +168,9 @@ func (batch backgroundBatch) apply(ctx context.Context, cfg *config.Config, upda
 			continue
 		}
 		if batch.checkedWith != nil && !sameUpdateSource(batch.checkedWith, cfg, r.App.BundleID) {
+			continue
+		}
+		if updater.IsPackageID(r.App.BundleID) && automaticPreferences(cfg, r.App.BundleID, false) == nil {
 			continue
 		}
 		target := automaticInstaller(inst, r.App, cfg, false)
@@ -224,7 +234,11 @@ func buildNotificationBody(results []*checker.UpdateResult) string {
 	}
 	body := strings.Join(parts, ", ")
 	if len(body) > 200 {
-		body = body[:197] + "..."
+		end := 197
+		for end > 0 && !utf8.RuneStart(body[end]) {
+			end--
+		}
+		body = body[:end] + "..."
 	}
 	return body
 }
