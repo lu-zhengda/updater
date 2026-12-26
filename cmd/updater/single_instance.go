@@ -221,7 +221,7 @@ func decideMenubarInstance(self menubarSelf, others []otherMenubarInstance, home
 		}
 		return menubarDecision{Action: menubarActionYield, ActivatePID: preferredPID}
 	}
-	if !incumbent && tiePID != 0 && len(terminate) == 0 {
+	if !incumbent && tiePID != 0 {
 		if selfOrigin == originStale {
 			return menubarDecision{Action: menubarActionQuitStale, ActivatePID: tiePID}
 		}
