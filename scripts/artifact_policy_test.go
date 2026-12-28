@@ -1,9 +1,9 @@
 package scripts
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -13,45 +13,58 @@ import (
 // All current uploads are diagnostics. Require an explicit policy change for
 // the first artifact handoff so its producer stays fatal.
 func TestWorkflowArtifactPolicy(t *testing.T) {
-	const workflows = "../.github/workflows"
-	files, err := os.ReadDir(workflows)
-	if err != nil {
-		t.Fatal(err)
+	type steps struct {
+		Steps []struct {
+			Uses     string
+			Run      string
+			Continue any `yaml:"continue-on-error"`
+			With     map[string]string
+		}
 	}
-	for _, file := range files {
-		name := file.Name()
-		if !strings.HasSuffix(name, ".yml") && !strings.HasSuffix(name, ".yaml") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(workflows, name))
+	err := filepath.WalkDir("../.github", func(path string, file fs.DirEntry, err error) error {
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
-		var workflow struct {
-			Jobs map[string]struct {
-				Steps []struct {
-					Uses     string
-					Continue any `yaml:"continue-on-error"`
-					With     map[string]string
-				}
-			}
+		name := file.Name()
+		if file.IsDir() || (filepath.Ext(name) != ".yml" && filepath.Ext(name) != ".yaml") {
+			return nil
 		}
-		if err := yaml.Unmarshal(data, &workflow); err != nil {
-			t.Fatalf("%s: %v", name, err)
+		if filepath.Dir(path) != "../.github/workflows" && name != "action.yml" && name != "action.yaml" {
+			return nil
 		}
-		for job, config := range workflow.Jobs {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var doc struct {
+			Jobs map[string]steps
+			Runs steps
+		}
+		if err := yaml.Unmarshal(data, &doc); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if doc.Jobs == nil {
+			doc.Jobs = map[string]steps{"composite": doc.Runs}
+		}
+		for job, config := range doc.Jobs {
 			for i, step := range config.Steps {
 				action, _, _ := strings.Cut(strings.ToLower(step.Uses), "@")
-				switch action {
-				case "actions/download-artifact":
-					t.Errorf("%s job %s step %d: define a fatal upload policy for this handoff", name, job, i+1)
-				case "actions/upload-artifact":
-					days, err := strconv.Atoi(step.With["retention-days"])
-					if err != nil || days < 1 || days > 7 || step.Continue != true {
-						t.Errorf("%s job %s step %d: diagnostic uploads require retention-days 1–7 and continue-on-error: true", name, job, i+1)
+				_, repo, _ := strings.Cut(action, "/")
+				repo, _, _ = strings.Cut(repo, "/")
+				if repo == "download-artifact" || strings.Contains(step.Run, "gh run download") {
+					t.Errorf("%s job %s step %d: define a fatal upload policy for this handoff", path, job, i+1)
+				}
+				if repo == "upload-artifact" || repo == "upload-pages-artifact" {
+					days := step.With["retention-days"]
+					if len(days) != 1 || days < "1" || days > "7" || step.Continue != true {
+						t.Errorf("%s job %s step %d: diagnostic uploads require retention-days 1–7 and continue-on-error: true", path, job, i+1)
 					}
 				}
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
