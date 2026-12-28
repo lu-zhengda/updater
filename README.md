@@ -429,6 +429,13 @@ make test
 make clean
 ```
 
+With Gitleaks 8.30.1 on your PATH, run the same redacted scans as CI:
+
+```sh
+make -f scripts/secrets.mk lint-secrets  # All Git history
+gitleaks dir --redact --config .gitleaks.toml .
+```
+
 To reproduce issue #18 with an actual Nuvio `0.1.32-alpha` app:
 
 ```sh
