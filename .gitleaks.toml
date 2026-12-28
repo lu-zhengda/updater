@@ -1,0 +1,24 @@
+title = "Updater secret scan"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "Sparkle public key placeholder and Homebrew cask token"
+regexes = [
+  '''^MCowBQYDK2VwAyEA$''',
+  '''^alex313031-thorium$''',
+]
+
+# The default 64-character minimum spans multiple short dummy PEM blocks.
+# Match short blocks too so only the exact packaging fixture is ignored.
+[[rules]]
+id = "private-key"
+regex = '''(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\s\S-]{1,}?KEY(?: BLOCK)?-----'''
+
+[[rules.allowlists]]
+description = "Dummy signing key in DMG packaging tests"
+regexes = ['''^-----BEGIN PRIVATE KEY-----\x27 \x27SUPER_SECRET_TEST_KEY\x27 \x27-----END PRIVATE KEY-----$''']
