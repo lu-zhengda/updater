@@ -1,5 +1,7 @@
 # Updater
 
+Goals: [docs/goals.md](docs/goals.md).
+
 Verify published releases on a real Mac. A green job alone proves neither install nor update.
 
 ## Standing rules
