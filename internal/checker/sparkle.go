@@ -121,7 +121,7 @@ func (s *SparkleChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, 
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to fetch appcast for %s: %w", a.Name, httpStatusError(resp.StatusCode))
+		return nil, fmt.Errorf("failed to fetch appcast for %s: %w", a.Name, responseError(ctx, resp))
 	}
 
 	body, err := readMetadataResponse(resp.Body)

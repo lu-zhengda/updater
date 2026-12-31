@@ -216,11 +216,22 @@ func (m *MASChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, erro
 	masID := parseMASID(a.MASID)
 	var reason string
 	unverified := m.outdatedErr != nil || matched.ambiguous
+	if Diagnostic(ctx) && masID == "" {
+		unverified = true
+		reason = "no matching App Store ID"
+		if m.outdatedErr != nil {
+			reason += "; mas outdated: " + m.outdatedErr.Error()
+		}
+	}
 	if masID != "" {
 		info, answered := m.lookupApp(ctx, masID, inBatch)
 		unlisted := info.Version == "" && !errors.Is(m.outdatedErr, exec.ErrNotFound)
 		reason = info.failureReason
 		unverified = !answered || reason != "" || unverified && unlisted
+		if Diagnostic(ctx) && info.Version == "" && reason == "" {
+			unverified = true
+			reason = "no version returned by the App Store"
+		}
 		if info.Version != "" && version.IsNewer(a.Version, info.Version) {
 			if m.isOSCompatible(ctx, info.MinimumOSVersion) {
 				return &UpdateResult{
@@ -364,6 +375,9 @@ func (m *MASChecker) fetchITunesLookup(ctx context.Context, ids []string) map[st
 		chunk, err := m.fetchITunesLookupChunk(ctx, ids[start:end], country)
 		if err != nil {
 			reason := failureReason(err)
+			if Diagnostic(ctx) {
+				reason = err.Error()
+			}
 			for _, id := range ids[start:end] {
 				results[id] = itunesAppInfo{failureReason: reason}
 			}
@@ -408,7 +422,7 @@ func (m *MASChecker) fetchITunesLookupChunk(ctx context.Context, ids []string, c
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, httpStatusError(resp.StatusCode)
+		return nil, responseError(ctx, resp)
 	}
 
 	data, err := readMetadataResponse(resp.Body)

@@ -31,7 +31,11 @@ func (m *ManagedChecker) CanCheck(a *app.App) bool {
 }
 
 // Check returns a no-update result. Managed platforms handle their own updates.
-func (m *ManagedChecker) Check(_ context.Context, a *app.App) (*UpdateResult, error) {
+func (m *ManagedChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, error) {
+	if Diagnostic(ctx) {
+		return &UpdateResult{App: a, Source: string(a.Source), CurrentVersion: a.Version,
+			Unverified: true, failureReason: "updates are managed externally by " + string(a.Source)}, nil
+	}
 	return &UpdateResult{
 		App:            a,
 		Source:         string(a.Source),

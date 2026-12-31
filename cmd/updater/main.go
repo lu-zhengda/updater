@@ -62,6 +62,9 @@ func main() {
 	}
 
 	if err := rootCmd.Execute(); err != nil {
+		if failure, ok := err.(*appCheckFailure); ok {
+			os.Exit(failure.code)
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

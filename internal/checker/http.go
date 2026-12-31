@@ -1,6 +1,7 @@
 package checker
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -71,4 +72,26 @@ func isLoopbackHostname(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+type diagnosticKey struct{}
+
+// WithDiagnostics requests raw feed failures and skips Homebrew refresh.
+func WithDiagnostics(ctx context.Context) context.Context {
+	return context.WithValue(ctx, diagnosticKey{}, true)
+}
+
+func Diagnostic(ctx context.Context) bool {
+	return ctx.Value(diagnosticKey{}) == true
+}
+
+func responseError(ctx context.Context, resp *http.Response) error {
+	return diagnosticError(ctx, resp, httpStatusError(resp.StatusCode))
+}
+
+func diagnosticError(ctx context.Context, resp *http.Response, err error) error {
+	if !Diagnostic(ctx) {
+		return err
+	}
+	return fmt.Errorf("HTTP %w at %s", err, resp.Request.URL.Redacted())
 }

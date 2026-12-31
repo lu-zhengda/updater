@@ -31,12 +31,18 @@ func init() {
 	checkCmd.Flags().BoolVarP(&flagVerbose, "verbose", "v", false, "show release notes for available updates")
 	checkCmd.Flags().BoolVar(&flagCheckJSON, "json", false, "output results as JSON")
 	checkCmd.Flags().BoolVar(&flagCheckShare, "share", false, "copy a shareable update summary to clipboard")
+	checkCmd.Flags().String("app", "", "diagnose one .app bundle without saving check state")
+	checkCmd.SetFlagErrorFunc(checkFlagError)
 	rootCmd.AddCommand(checkCmd)
 }
 
 func runCheck(cmd *cobra.Command, args []string) error {
 	ctx := cmd.Context()
 	useJSON := jsonOutputEnabled(flagCheckJSON)
+	if cmd.Flags().Changed("app") {
+		path, _ := cmd.Flags().GetString("app")
+		return runAppCheck(cmd, path, args, useJSON)
+	}
 
 	cfg, err := config.Load(config.DefaultPath())
 	if err != nil {
@@ -250,22 +256,26 @@ func toCheckEntries(results []*checker.UpdateResult, cfg *config.Config) []check
 	entries := make([]checkEntry, 0, len(results))
 	for _, r := range results {
 		r.ReleaseVendorFailure()
-		e := checkEntry{
-			sourceOverrideJSON: sourceOverrideFieldsFromResult(r),
-			Name:               r.App.Name,
-			BundleID:           r.App.BundleID,
-			CurrentVersion:     r.CurrentVersion,
-			LatestVersion:      r.LatestVersion,
-			Source:             r.Source,
-			DownloadURL:        r.DownloadURL,
-			ReleaseNotes:       r.ReleaseNotes,
-			NativeUpgrade:      r.NativeUpgrade,
-		}
-		e.Status, e.Error = checkStatus(r, cfg.IsPinned)
-		if e.Status == "update_available" && r.IsMajorUpdate {
-			e.Status = "major_update"
-		}
-		entries = append(entries, e)
+		entries = append(entries, makeCheckEntry(r, cfg))
 	}
 	return entries
+}
+
+func makeCheckEntry(r *checker.UpdateResult, cfg *config.Config) checkEntry {
+	e := checkEntry{
+		sourceOverrideJSON: sourceOverrideFieldsFromResult(r),
+		Name:               r.App.Name,
+		BundleID:           r.App.BundleID,
+		CurrentVersion:     r.CurrentVersion,
+		LatestVersion:      r.LatestVersion,
+		Source:             r.Source,
+		DownloadURL:        r.DownloadURL,
+		ReleaseNotes:       r.ReleaseNotes,
+		NativeUpgrade:      r.NativeUpgrade,
+	}
+	e.Status, e.Error = checkStatus(r, cfg.IsPinned)
+	if e.Status == "update_available" && r.IsMajorUpdate {
+		e.Status = "major_update"
+	}
+	return e
 }
