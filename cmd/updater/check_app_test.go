@@ -222,7 +222,7 @@ func TestCheckAppManaged(t *testing.T) {
 	if err := os.Rename(p, q); err != nil {
 		t.Fatal(err)
 	}
-	got, code := diagnoseApp(t.Context(), q, nil)
+	got, code := diagnoseApp(t.Context(), q, nil, nil)
 	if code != 1 || got.Status != "unverified" || got.Source != "setapp" || got.LatestVersion != "" || got.Error == "" {
 		t.Fatalf("exit %d: %+v", code, got)
 	}
@@ -232,7 +232,7 @@ func TestCheckAppFlagOrder(t *testing.T) {
 	t.Setenv("UPDATER_AGENT_MODE", "0")
 	oldArgs, oldJSON := os.Args, flagCheckJSON
 	t.Cleanup(func() { os.Args, flagCheckJSON = oldArgs, oldJSON })
-	for _, args := range [][]string{{"--bogus", "--app", "X.app", "--json"}, {"--app", "X.app", "--bogus", "--json"}} {
+	for _, args := range [][]string{{"--app", "--json"}, {"--app", "X.app", "--json=t", "--bad"}, {"--bogus", "--app", "X.app", "--json"}, {"--app", "X.app", "--bogus", "--json"}} {
 		os.Args = append([]string{"updater", "check"}, args...)
 		cmd := &cobra.Command{Use: "check", RunE: runCheck}
 		cmd.Flags().String("app", "", "")

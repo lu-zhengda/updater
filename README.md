@@ -180,7 +180,9 @@ bundle and any configured source mappings, even for ignored apps. It skips
 unchanged. Homebrew results depend on the available local metadata.
 
 A successful check prints the current version, latest version, and source.
-A failed HTTP request reports the status and final URL when available.
+Add `--verbose` to print available release notes. If a fallback succeeds,
+the result names that source. If all sources fail, HTTP errors include
+the status and final URL when available.
 Review URLs for private query parameters before sharing diagnostics.
 
 With `--json`, stdout contains one object with `current_version`,

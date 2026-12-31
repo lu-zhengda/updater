@@ -219,6 +219,9 @@ func (m *MASChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, erro
 	if Diagnostic(ctx) && masID == "" {
 		unverified = true
 		reason = "no matching App Store ID"
+		if m.outdatedErr != nil {
+			reason += "; mas outdated: " + m.outdatedErr.Error()
+		}
 	}
 	if masID != "" {
 		info, answered := m.lookupApp(ctx, masID, inBatch)

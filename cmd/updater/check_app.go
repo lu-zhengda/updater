@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/lu-zhengda/updater/internal/app"
 	"github.com/lu-zhengda/updater/internal/checker"
 	"github.com/lu-zhengda/updater/internal/config"
+	"github.com/lu-zhengda/updater/internal/tui"
 	"github.com/lu-zhengda/updater/internal/updater"
 	"github.com/spf13/cobra"
 )
@@ -31,7 +33,8 @@ func checkFlagError(cmd *cobra.Command, err error) error {
 		case "--app":
 			diagnostic = true
 		case "--json":
-			useJSON = !hasValue || value == "true" || value == "1"
+			enabled, _ := strconv.ParseBool(value)
+			useJSON = !hasValue || enabled
 		}
 	}
 	if !diagnostic {
@@ -41,7 +44,12 @@ func checkFlagError(cmd *cobra.Command, err error) error {
 }
 
 func runAppCheck(cmd *cobra.Command, path string, args []string, useJSON bool) error {
-	entry, code := diagnoseApp(cmd.Context(), path, args)
+	if path == "--json" {
+		return checkFlagError(cmd, fmt.Errorf("flag needs an argument: --app"))
+	}
+	entry, code := diagnoseApp(cmd.Context(), path, args, func(source string, err error) {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not discover %s: %v\n", source, err)
+	})
 	return printAppCheck(cmd, entry, code, useJSON)
 }
 
@@ -55,6 +63,13 @@ func printAppCheck(cmd *cobra.Command, entry checkEntry, code int, useJSON bool)
 		fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", entry.Source, entry.Error)
 	} else {
 		fmt.Fprintf(cmd.OutOrStdout(), "%s: current %s, latest %s (%s)\n", entry.Name, entry.CurrentVersion, entry.LatestVersion, entry.Source)
+		if flagVerbose && entry.ReleaseNotes != "" && entry.Status != "ok" {
+			notes := entry.ReleaseNotes
+			if entry.Source == "sparkle" {
+				notes = tui.StripHTML(notes)
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), notes)
+		}
 	}
 	if code != 0 {
 		return &appCheckFailure{fmt.Errorf("%s", entry.Error), code}
@@ -62,7 +77,7 @@ func printAppCheck(cmd *cobra.Command, entry checkEntry, code int, useJSON bool)
 	return nil
 }
 
-func diagnoseApp(ctx context.Context, path string, args []string) (checkEntry, int) {
+func diagnoseApp(ctx context.Context, path string, args []string, warn func(string, error)) (checkEntry, int) {
 	entry := checkEntry{Status: "error", Source: "unknown"}
 	if len(args) != 0 || flagCheckShare || !strings.EqualFold(filepath.Ext(filepath.Clean(path)), ".app") {
 		entry.Error = "expected check --app <path.app> [--json]"
@@ -94,7 +109,7 @@ func diagnoseApp(ctx context.Context, path string, args []string) (checkEntry, i
 	ctx, cancel := context.WithTimeout(checker.WithDiagnostics(ctx), 2*time.Minute)
 	defer cancel()
 	runner := newRunner()
-	if _, err := updater.EnrichForCheck(ctx, []*app.App{a}, cfg, runner, warnDiscovery); err != nil {
+	if _, err := updater.EnrichForCheck(ctx, []*app.App{a}, cfg, runner, warn); err != nil {
 		entry.Error = err.Error()
 		return entry, 1
 	}
