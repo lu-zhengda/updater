@@ -62,6 +62,9 @@ type RealCmdRunner struct{}
 // Run returns stdout and captures stderr in ExitError without displaying it.
 func (r *RealCmdRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	if name == "brew" && Diagnostic(ctx) {
+		cmd.Env = append(cmd.Environ(), "HOMEBREW_NO_AUTO_UPDATE=1")
+	}
 	if f, ok := ctx.Value(inheritedFile{}).(*os.File); ok {
 		cmd.ExtraFiles = []*os.File{f}
 	}

@@ -20,7 +20,12 @@ import (
 type probeRunner struct{ t *testing.T }
 
 func (r probeRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	if name == "mdls" || name == "mas" {
+		return nil, nil
+	}
 	switch name + " " + strings.Join(args, " ") {
+	case "brew info --cask --json=v2 missing":
+		return []byte("{}"), nil
 	case "brew --caskroom":
 		return nil, nil
 	case "brew info --cask --json=v2 sample":
@@ -59,7 +64,12 @@ func probeJSON(t *testing.T, path string, code int) checkEntry {
 	old := flagCheckJSON
 	cmd.Flags().BoolVar(&flagCheckJSON, "json", false, "")
 	t.Cleanup(func() { flagCheckJSON = old })
-	cmd.SetArgs([]string{"--app", path, "--json"})
+	cmd.SetFlagErrorFunc(checkCmd.FlagErrorFunc())
+	args := []string{"--json", "--app"}
+	if path != "" {
+		args = append(args, path)
+	}
+	cmd.SetArgs(args)
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stderr)
 	err := cmd.Execute()
@@ -105,6 +115,23 @@ func TestCheckAppSparkle(t *testing.T) {
 	if got.Source != "sparkle" || got.Status != "error" || !strings.Contains(got.Error, "HTTP status 403 at "+server.URL+"/sourceforge/appcast.xml") {
 		t.Fatalf("%+v", got)
 	}
+	if err := os.Remove(filepath.Join(path, "Contents", "Frameworks", "Sparkle.framework")); err != nil {
+		t.Fatal(err)
+	}
+	file := config.DefaultPath()
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("cask_mappings: {test.sample: missing}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got = probeJSON(t, path, 1)
+	if got.Source != "sparkle" || !strings.Contains(got.Error, "HTTP status 403 at "+server.URL+"/sourceforge/appcast.xml") || !strings.Contains(got.Error, "brew-info:") {
+		t.Fatalf("%+v", got)
+	}
+	if got := probeJSON(t, "", 2); got.Error == "" {
+		t.Fatal("missing flag error")
+	}
 	if got := probeJSON(t, path+".missing.app", 2); got.Status != "error" || got.Error == "" {
 		t.Fatalf("%+v", got)
 	}
@@ -135,5 +162,50 @@ func TestCheckAppCaskReadOnly(t *testing.T) {
 	current, err := os.ReadFile(file)
 	if err != nil || !bytes.Equal(current, data) {
 		t.Fatalf("config changed: %v", err)
+	}
+}
+
+func TestCheckAppUnidentifiedStoreCopy(t *testing.T) {
+	path := probeBundle(t, "")
+	dir := filepath.Join(path, "Contents", "_MASReceipt")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "receipt"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := probeJSON(t, path, 1)
+	if got.Status != "unverified" || got.LatestVersion != "" || got.Error == "" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestCheckAppBrewOwned(t *testing.T) {
+	path := probeBundle(t, "")
+	home := os.Getenv("HOME")
+	link := filepath.Join(home, "Caskroom", "sample", "3.1", "Sample App.app")
+	if err := os.MkdirAll(filepath.Dir(link), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+[ "$HOMEBREW_NO_AUTO_UPDATE" = 1 ] || exit 1
+case "$1" in
+--caskroom) echo "$HOME/Caskroom";;
+outdated) echo '[{"name":"sample","current_version":"5.0"}]';;
+*) exit 1;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(home, "brew"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", home)
+	t.Setenv("HOMEBREW_NO_AUTO_UPDATE", "")
+	newRunner = func() checker.CmdRunner { return &checker.RealCmdRunner{} }
+	got := probeJSON(t, path, 0)
+	if got.Source != "brew" || got.Status != "major_update" || got.LatestVersion != "5.0" {
+		t.Fatalf("%+v", got)
 	}
 }

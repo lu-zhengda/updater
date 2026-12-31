@@ -216,6 +216,10 @@ func (m *MASChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, erro
 	masID := parseMASID(a.MASID)
 	var reason string
 	unverified := m.outdatedErr != nil || matched.ambiguous
+	if Diagnostic(ctx) && masID == "" {
+		unverified = true
+		reason = "no matching App Store ID"
+	}
 	if masID != "" {
 		info, answered := m.lookupApp(ctx, masID, inBatch)
 		unlisted := info.Version == "" && !errors.Is(m.outdatedErr, exec.ErrNotFound)

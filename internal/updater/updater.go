@@ -970,6 +970,10 @@ func resolveSelected(ctx context.Context, a *app.App, checkers []checker.Checker
 			if err == checker.ErrNoMatchingCask && (lastErr != nil || staleCount > 0) {
 				continue
 			}
+			if checker.Diagnostic(ctx) && lastErr != nil {
+				lastErr = fmt.Errorf("%w; %s: %w", lastErr, c.Name(), err)
+				continue
+			}
 			lastErr = err
 			lastSource = c.Name()
 			continue // try next checker

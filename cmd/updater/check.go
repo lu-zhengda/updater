@@ -32,6 +32,13 @@ func init() {
 	checkCmd.Flags().BoolVar(&flagCheckJSON, "json", false, "output results as JSON")
 	checkCmd.Flags().BoolVar(&flagCheckShare, "share", false, "copy a shareable update summary to clipboard")
 	checkCmd.Flags().String("app", "", "diagnose one .app bundle without saving check state")
+	checkCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		flagErr, ok := err.(interface{ GetSpecifiedName() string })
+		if !cmd.Flags().Changed("app") && (!ok || flagErr.GetSpecifiedName() != "app") {
+			return err
+		}
+		return printAppCheck(cmd, checkEntry{Status: "error", Source: "unknown", Error: err.Error()}, 2, jsonOutputEnabled(flagCheckJSON))
+	})
 	rootCmd.AddCommand(checkCmd)
 }
 
@@ -255,22 +262,26 @@ func toCheckEntries(results []*checker.UpdateResult, cfg *config.Config) []check
 	entries := make([]checkEntry, 0, len(results))
 	for _, r := range results {
 		r.ReleaseVendorFailure()
-		e := checkEntry{
-			sourceOverrideJSON: sourceOverrideFieldsFromResult(r),
-			Name:               r.App.Name,
-			BundleID:           r.App.BundleID,
-			CurrentVersion:     r.CurrentVersion,
-			LatestVersion:      r.LatestVersion,
-			Source:             r.Source,
-			DownloadURL:        r.DownloadURL,
-			ReleaseNotes:       r.ReleaseNotes,
-			NativeUpgrade:      r.NativeUpgrade,
-		}
-		e.Status, e.Error = checkStatus(r, cfg.IsPinned)
-		if e.Status == "update_available" && r.IsMajorUpdate {
-			e.Status = "major_update"
-		}
-		entries = append(entries, e)
+		entries = append(entries, makeCheckEntry(r, cfg))
 	}
 	return entries
+}
+
+func makeCheckEntry(r *checker.UpdateResult, cfg *config.Config) checkEntry {
+	e := checkEntry{
+		sourceOverrideJSON: sourceOverrideFieldsFromResult(r),
+		Name:               r.App.Name,
+		BundleID:           r.App.BundleID,
+		CurrentVersion:     r.CurrentVersion,
+		LatestVersion:      r.LatestVersion,
+		Source:             r.Source,
+		DownloadURL:        r.DownloadURL,
+		ReleaseNotes:       r.ReleaseNotes,
+		NativeUpgrade:      r.NativeUpgrade,
+	}
+	e.Status, e.Error = checkStatus(r, cfg.IsPinned)
+	if e.Status == "update_available" && r.IsMajorUpdate {
+		e.Status = "major_update"
+	}
+	return e
 }

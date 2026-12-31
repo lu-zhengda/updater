@@ -20,8 +20,12 @@ type appCheckFailure struct {
 }
 
 func runAppCheck(cmd *cobra.Command, path string, args []string, useJSON bool) error {
-	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	entry, code := diagnoseApp(cmd.Context(), path, args)
+	return printAppCheck(cmd, entry, code, useJSON)
+}
+
+func printAppCheck(cmd *cobra.Command, entry checkEntry, code int, useJSON bool) error {
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	if useJSON {
 		if err := writeJSON(cmd, entry); err != nil {
 			return err
@@ -74,16 +78,13 @@ func diagnoseApp(ctx context.Context, path string, args []string) (checkEntry, i
 		return entry, 1
 	}
 	result := updater.CheckWithFallthrough(ctx, a, buildCheckers(runner, cfg.ResolveGitHubToken()))
-	entry.Source = result.Source
-	entry.sourceOverrideJSON = sourceOverrideFieldsFromResult(result)
-	entry.Status, entry.Error = checkStatus(result, cfg.IsPinned)
+	entry = makeCheckEntry(result, cfg)
 	if result.Error != nil {
 		return entry, 1
 	}
 	if result.Unverified || result.LatestVersion == "" {
-		entry.Status, entry.Error = "unverified", result.FailureReason()
+		entry.Status, entry.Error, entry.LatestVersion = "unverified", result.FailureReason(), ""
 		return entry, 1
 	}
-	entry.CurrentVersion, entry.LatestVersion = result.CurrentVersion, result.LatestVersion
 	return entry, 0
 }
