@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -75,7 +76,7 @@ func printAppCheck(cmd *cobra.Command, entry checkEntry, code int, useJSON bool)
 		return err
 	}
 	if code != 0 {
-		return &appCheckFailure{fmt.Errorf("%s", entry.Error), code}
+		return &appCheckFailure{errors.New(entry.Error), code}
 	}
 	return nil
 }
