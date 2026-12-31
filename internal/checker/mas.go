@@ -364,6 +364,9 @@ func (m *MASChecker) fetchITunesLookup(ctx context.Context, ids []string) map[st
 		chunk, err := m.fetchITunesLookupChunk(ctx, ids[start:end], country)
 		if err != nil {
 			reason := failureReason(err)
+			if Diagnostic(ctx) {
+				reason = err.Error()
+			}
 			for _, id := range ids[start:end] {
 				results[id] = itunesAppInfo{failureReason: reason}
 			}
@@ -408,7 +411,7 @@ func (m *MASChecker) fetchITunesLookupChunk(ctx context.Context, ids []string, c
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, httpStatusError(resp.StatusCode)
+		return nil, responseError(ctx, resp)
 	}
 
 	data, err := readMetadataResponse(resp.Body)

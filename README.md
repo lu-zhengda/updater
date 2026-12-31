@@ -167,7 +167,29 @@ Update Automatically enabled, the menu bar app rechecks each deferred app
 when it quits. One-shot `--auto` and scheduled runs leave it for the next
 run. A manual **Update** can still quit and reopen the app.
 
-Scripting/JSON:
+### Diagnose one app’s feed
+
+```sh
+updater check --app "/Applications/Example App.app"
+updater check --app "/Applications/Example App.app" --json
+```
+
+Pass a bundle path, including a copy outside Applications. Updater reads the
+bundle and any configured source mappings, even for ignored apps. It skips
+`brew update`, installs nothing, and leaves the config and last check time
+unchanged. Homebrew results depend on the available local metadata.
+
+A successful check prints the current version, latest version, and source.
+A failed HTTP request reports the status and final URL when available.
+Review URLs for private query parameters before sharing diagnostics.
+
+With `--json`, stdout contains one object with `current_version`,
+`latest_version`, `source`, `status`, and an `error` on failure.
+Exit 0 means the check succeeded, including when an update is available.
+Exit 1 means the check failed or was inconclusive. Exit 2 means the bundle
+path or config was invalid. Omit `--app` for the regular inventory check.
+
+### Scripting/JSON
 
 ```sh
 updater scan --json

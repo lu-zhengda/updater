@@ -602,7 +602,7 @@ type runChecker struct {
 
 func (c runChecker) Check(ctx context.Context, a *app.App) (*checker.UpdateResult, error) {
 	var refreshErr error
-	if c.refresh != nil {
+	if c.refresh != nil && !checker.Diagnostic(ctx) {
 		refreshErr = c.refresh(ctx, c.slots)
 	}
 	if c.prepare != nil {
@@ -946,6 +946,14 @@ func CheckWithFallthrough(ctx context.Context, a *app.App, checkers []checker.Ch
 }
 
 func checkSelected(ctx context.Context, a *app.App, checkers []checker.Checker) *checker.UpdateResult {
+	result := resolveSelected(ctx, a, checkers)
+	if !checker.Diagnostic(ctx) {
+		result.ReleaseVendorFailure()
+	}
+	return result
+}
+
+func resolveSelected(ctx context.Context, a *app.App, checkers []checker.Checker) *checker.UpdateResult {
 	var lastErr error
 	var lastSource string
 	var staleCount int
@@ -1007,7 +1015,6 @@ func checkSelected(ctx context.Context, a *app.App, checkers []checker.Checker) 
 		return result
 	}
 	if fallback != nil {
-		fallback.ReleaseVendorFailure()
 		return fallback
 	}
 
@@ -1019,14 +1026,11 @@ func checkSelected(ctx context.Context, a *app.App, checkers []checker.Checker) 
 			CurrentVersion: a.Version,
 			Error:          lastErr,
 		}, a)
-		result.ReleaseVendorFailure()
 		return result
 	}
 
 	if len(checkers) == 0 {
-		result := noCheckerResult(a)
-		result.ReleaseVendorFailure()
-		return result
+		return noCheckerResult(a)
 	}
 
 	msg := fmt.Sprintf("no checker could provide a result for %s", a.Name)
@@ -1038,6 +1042,5 @@ func checkSelected(ctx context.Context, a *app.App, checkers []checker.Checker) 
 		result.Source = effectiveResultSource(a, lastSource)
 	}
 	result.Error = fmt.Errorf("%s", msg)
-	result.ReleaseVendorFailure()
 	return result
 }

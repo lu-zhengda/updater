@@ -96,10 +96,10 @@ func (g *GitHubChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, e
 	}
 
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("failed to fetch release for %s: %w", a.Name, ErrGitHubReleaseNotFound)
+		return nil, fmt.Errorf("failed to fetch release for %s: %w", a.Name, diagnosticError(ctx, resp, ErrGitHubReleaseNotFound))
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to fetch release for %s: %w", a.Name, httpStatusError(resp.StatusCode))
+		return nil, fmt.Errorf("failed to fetch release for %s: %w", a.Name, responseError(ctx, resp))
 	}
 
 	body, err := readMetadataResponse(resp.Body)

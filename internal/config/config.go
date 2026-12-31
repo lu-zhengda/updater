@@ -73,12 +73,24 @@ func Parse(data []byte) (*Config, error) {
 // Load reads a YAML config file from path. If the file does not exist,
 // a default (empty) config is returned without error.
 func Load(path string) (*Config, error) {
+	return load(path, true)
+}
+
+// LoadReadOnly leaves existing file and directory permissions untouched.
+func LoadReadOnly(path string) (*Config, error) {
+	return load(path, false)
+}
+
+func load(path string, secure bool) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return defaultConfig(), nil
 		}
 		return nil, fmt.Errorf("failed to read config file: %w", err)
+	}
+	if !secure {
+		return Parse(data)
 	}
 	if err := os.Chmod(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("failed to secure config directory: %w", err)

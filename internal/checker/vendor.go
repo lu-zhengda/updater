@@ -245,7 +245,7 @@ func (v *VendorChecker) getRelease(ctx context.Context, endpoint string) (int, [
 		return resp.StatusCode, nil, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return resp.StatusCode, nil, fmt.Errorf("vendor update service returned %w", httpStatusError(resp.StatusCode))
+		return resp.StatusCode, nil, fmt.Errorf("vendor update service returned %w", responseError(ctx, resp))
 	}
 	data, err := readMetadataResponse(resp.Body)
 	if err != nil {
@@ -286,7 +286,7 @@ func (v *VendorChecker) fetch(ctx context.Context, endpoint string, value any) e
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("vendor update service returned %w", httpStatusError(resp.StatusCode))
+		return fmt.Errorf("vendor update service returned %w", responseError(ctx, resp))
 	}
 	data, err := readMetadataResponse(resp.Body)
 	if err != nil {

@@ -57,7 +57,7 @@ func Discover(dirs ...string) ([]*App, error) {
 			}
 
 			appPath := filepath.Join(dir, entry.Name())
-			a, err := parseApp(appPath)
+			a, err := ParseApp(appPath)
 			if err != nil {
 				// Skip apps we can't parse rather than failing entirely.
 				continue
@@ -70,8 +70,8 @@ func Discover(dirs ...string) ([]*App, error) {
 	return apps, nil
 }
 
-// parseApp reads an .app bundle and returns a populated App struct.
-func parseApp(appPath string) (*App, error) {
+// ParseApp reads an .app bundle and returns a populated App struct.
+func ParseApp(appPath string) (*App, error) {
 	contentsDir := filepath.Join(appPath, "Contents")
 	plistPath := filepath.Join(contentsDir, "Info.plist")
 
@@ -147,7 +147,7 @@ func (a *App) InstalledVersion() (string, error) {
 // Installed reads the version of the same app at its discovered path again.
 // The error is fs.ErrNotExist when that app is no longer there.
 func (a *App) Installed() (*App, error) {
-	now, err := parseApp(a.Path)
+	now, err := ParseApp(a.Path)
 	if err != nil {
 		return nil, err
 	}

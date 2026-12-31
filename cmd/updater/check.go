@@ -31,12 +31,17 @@ func init() {
 	checkCmd.Flags().BoolVarP(&flagVerbose, "verbose", "v", false, "show release notes for available updates")
 	checkCmd.Flags().BoolVar(&flagCheckJSON, "json", false, "output results as JSON")
 	checkCmd.Flags().BoolVar(&flagCheckShare, "share", false, "copy a shareable update summary to clipboard")
+	checkCmd.Flags().String("app", "", "diagnose one .app bundle without saving check state")
 	rootCmd.AddCommand(checkCmd)
 }
 
 func runCheck(cmd *cobra.Command, args []string) error {
 	ctx := cmd.Context()
 	useJSON := jsonOutputEnabled(flagCheckJSON)
+	if cmd.Flags().Changed("app") {
+		path, _ := cmd.Flags().GetString("app")
+		return runAppCheck(cmd, path, args, useJSON)
+	}
 
 	cfg, err := config.Load(config.DefaultPath())
 	if err != nil {
