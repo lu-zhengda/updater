@@ -36,4 +36,5 @@ if [ ! -x "$bin" ]; then
 fi
 
 echo "lint: golangci-lint $version --new-from-rev=$base" >&2
-CGO_ENABLED=1 exec "$bin" run --new-from-rev="$base"
+CGO_ENABLED=1 "$bin" run --new-from-rev="$base"
+BASE_SHA="$base" sh scripts/check-errorf-percent-s.sh

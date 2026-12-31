@@ -90,6 +90,11 @@ jobs:
         env:
           CGO_ENABLED: "1"
 
+      - name: Check fmt.Errorf("%s", ...)
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: sh scripts/check-errorf-percent-s.sh
+
       - name: Comment ratchet
         env:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
