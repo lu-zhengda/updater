@@ -4,7 +4,7 @@
 # BASE_SHA overrides the base revision (default: merge base with origin/main).
 set -eu
 
-cd -- "$(dirname "$0")/.."
+cd -P -- "$(dirname "$0")/.."
 workflow=.github/workflows/ci.yml
 
 version=$(awk '
