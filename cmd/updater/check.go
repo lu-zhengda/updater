@@ -32,13 +32,7 @@ func init() {
 	checkCmd.Flags().BoolVar(&flagCheckJSON, "json", false, "output results as JSON")
 	checkCmd.Flags().BoolVar(&flagCheckShare, "share", false, "copy a shareable update summary to clipboard")
 	checkCmd.Flags().String("app", "", "diagnose one .app bundle without saving check state")
-	checkCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
-		flagErr, ok := err.(interface{ GetSpecifiedName() string })
-		if !cmd.Flags().Changed("app") && (!ok || flagErr.GetSpecifiedName() != "app") {
-			return err
-		}
-		return printAppCheck(cmd, checkEntry{Status: "error", Source: "unknown", Error: err.Error()}, 2, jsonOutputEnabled(flagCheckJSON))
-	})
+	checkCmd.SetFlagErrorFunc(checkFlagError)
 	rootCmd.AddCommand(checkCmd)
 }
 

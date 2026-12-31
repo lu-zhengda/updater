@@ -69,6 +69,9 @@ func probeJSON(t *testing.T, path string, code int) checkEntry {
 	if path != "" {
 		args = append(args, path)
 	}
+	oldArgs := os.Args
+	os.Args = append([]string{"updater", "check"}, args...)
+	t.Cleanup(func() { os.Args = oldArgs })
 	cmd.SetArgs(args)
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stderr)
@@ -207,5 +210,41 @@ esac
 	got := probeJSON(t, path, 0)
 	if got.Source != "brew" || got.Status != "major_update" || got.LatestVersion != "5.0" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestCheckAppManaged(t *testing.T) {
+	p := probeBundle(t, "")
+	q := filepath.Join(filepath.Dir(p), "Setapp", filepath.Base(p))
+	if err := os.Mkdir(filepath.Dir(q), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(p, q); err != nil {
+		t.Fatal(err)
+	}
+	got, code := diagnoseApp(t.Context(), q, nil)
+	if code != 1 || got.Status != "unverified" || got.Source != "setapp" || got.LatestVersion != "" || got.Error == "" {
+		t.Fatalf("exit %d: %+v", code, got)
+	}
+}
+
+func TestCheckAppFlagOrder(t *testing.T) {
+	t.Setenv("UPDATER_AGENT_MODE", "0")
+	oldArgs, oldJSON := os.Args, flagCheckJSON
+	t.Cleanup(func() { os.Args, flagCheckJSON = oldArgs, oldJSON })
+	for _, args := range [][]string{{"--bogus", "--app", "X.app", "--json"}, {"--app", "X.app", "--bogus", "--json"}} {
+		os.Args = append([]string{"updater", "check"}, args...)
+		cmd := &cobra.Command{Use: "check", RunE: runCheck}
+		cmd.Flags().String("app", "", "")
+		cmd.Flags().BoolVar(&flagCheckJSON, "json", false, "")
+		cmd.SetFlagErrorFunc(checkCmd.FlagErrorFunc())
+		cmd.SetArgs(args)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		err := cmd.Execute()
+		if failure, ok := err.(*appCheckFailure); !ok || failure.code != 2 || !json.Valid(out.Bytes()) {
+			t.Errorf("%v: %v, %s", args, err, out.String())
+		}
 	}
 }

@@ -869,3 +869,18 @@ func TestMASChecker_FailedOutdatedIsNotAnAnswer(t *testing.T) {
 		}
 	}
 }
+
+func TestMASDiagnosticEmptyLookup(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"resultCount":0,"results":[]}`))
+	}))
+	defer srv.Close()
+	for _, runErr := range []error{nil, exec.ErrNotFound} {
+		c := NewMASChecker(&MockCmdRunner{Err: runErr}).WithHTTPClient(srv.Client()).WithLookupURL(srv.URL)
+		a := &app.App{Name: "Sample", Version: "3.1", Source: app.SourceMAS, MASID: "497799835"}
+		r, err := c.Check(WithDiagnostics(t.Context()), a)
+		if err != nil || !r.Unverified || r.FailureReason() == "" {
+			t.Errorf("empty store lookup: %+v, %v", r, err)
+		}
+	}
+}

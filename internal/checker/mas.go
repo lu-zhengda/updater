@@ -225,6 +225,10 @@ func (m *MASChecker) Check(ctx context.Context, a *app.App) (*UpdateResult, erro
 		unlisted := info.Version == "" && !errors.Is(m.outdatedErr, exec.ErrNotFound)
 		reason = info.failureReason
 		unverified = !answered || reason != "" || unverified && unlisted
+		if Diagnostic(ctx) && info.Version == "" && reason == "" {
+			unverified = true
+			reason = "no version returned by the App Store"
+		}
 		if info.Version != "" && version.IsNewer(a.Version, info.Version) {
 			if m.isOSCompatible(ctx, info.MinimumOSVersion) {
 				return &UpdateResult{

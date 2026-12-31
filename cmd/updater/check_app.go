@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -17,6 +18,26 @@ import (
 type appCheckFailure struct {
 	error
 	code int
+}
+
+func checkFlagError(cmd *cobra.Command, err error) error {
+	diagnostic, useJSON := cmd.Flags().Changed("app"), flagCheckJSON
+	for _, arg := range os.Args[1:] {
+		if arg == "--" {
+			break
+		}
+		name, value, hasValue := strings.Cut(arg, "=")
+		switch name {
+		case "--app":
+			diagnostic = true
+		case "--json":
+			useJSON = !hasValue || value == "true" || value == "1"
+		}
+	}
+	if !diagnostic {
+		return err
+	}
+	return printAppCheck(cmd, checkEntry{Status: "error", Source: "unknown", Error: err.Error()}, 2, jsonOutputEnabled(useJSON))
 }
 
 func runAppCheck(cmd *cobra.Command, path string, args []string, useJSON bool) error {
