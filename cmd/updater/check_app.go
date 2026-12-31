@@ -48,28 +48,31 @@ func runAppCheck(cmd *cobra.Command, path string, args []string, useJSON bool) e
 		return checkFlagError(cmd, fmt.Errorf("flag needs an argument: --app"))
 	}
 	entry, code := diagnoseApp(cmd.Context(), path, args, func(source string, err error) {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not discover %s: %v\n", source, err)
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not discover %s: %v\n", source, err)
 	})
 	return printAppCheck(cmd, entry, code, useJSON)
 }
 
 func printAppCheck(cmd *cobra.Command, entry checkEntry, code int, useJSON bool) error {
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
-	if useJSON {
-		if err := writeJSON(cmd, entry); err != nil {
-			return err
-		}
-	} else if code != 0 {
-		fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", entry.Source, entry.Error)
-	} else {
-		fmt.Fprintf(cmd.OutOrStdout(), "%s: current %s, latest %s (%s)\n", entry.Name, entry.CurrentVersion, entry.LatestVersion, entry.Source)
-		if flagVerbose && entry.ReleaseNotes != "" && entry.Status != "ok" {
+	var err error
+	switch {
+	case useJSON:
+		err = writeJSON(cmd, entry)
+	case code != 0:
+		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", entry.Source, entry.Error)
+	default:
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s: current %s, latest %s (%s)\n", entry.Name, entry.CurrentVersion, entry.LatestVersion, entry.Source)
+		if err == nil && flagVerbose && entry.ReleaseNotes != "" && entry.Status != "ok" {
 			notes := entry.ReleaseNotes
 			if entry.Source == "sparkle" {
 				notes = tui.StripHTML(notes)
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), notes)
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), notes)
 		}
+	}
+	if err != nil {
+		return err
 	}
 	if code != 0 {
 		return &appCheckFailure{fmt.Errorf("%s", entry.Error), code}
