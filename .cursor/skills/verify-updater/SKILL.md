@@ -43,7 +43,7 @@ Run doctor before a full proof, and again after a failed run whose process or mo
 The feature map in `features/` is the source for the user journeys. The script runs the published-release journeys in this order:
 
 1. `release-published`, `release-assets`, `release-checksums`
-2. `dmg-trust`, `app-trust`, `launch`
+2. `dmg-trust`, `app-trust`, `quarantined-app`, `launch`
 3. `self-update` on a temp copy of the previous published tarball
 4. `menu-update`: `update --bundle-id com.updater.app` from the older bundle in `~/Applications`
 5. `cask-metadata`, `brew-upgrade`, `brew-install`
@@ -59,9 +59,9 @@ brew upgrade --cask lu-zhengda/tap/updater
 brew install --cask lu-zhengda/tap/updater
 ```
 
-`HOMEBREW_NO_AUTO_UPDATE=1` is set so Homebrew does not fetch other taps. The script does not upgrade other casks or formulae.
+`HOMEBREW_NO_AUTO_UPDATE=1` is set so Homebrew does not fetch other taps. The harness disables automatic dependency removal and install cleanup during the cask checks.
 
-The launch check still marks its own copy with the browser-download quarantine flag and opens it. If that process is still in `_dyld_start` with about 0 CPU after 15 seconds, or syspolicyd still says `Prompt shown ... waiting for response`, the check is `INCONCLUSIVE`. It then skips `self-update` and `menu-update` instead of waiting out the prompt. A copy the harness extracted for those two checks has quarantine removed first, and only when the path is under the harness work directory or is the `~/Applications/Updater.app` this run just placed. `/Applications/Updater.app` is left alone.
+The harness reads back the browser quarantine attribute on the DMG and on a dedicated assessment copy. It checks ticket stapling, signatures, `syspolicy_check distribution` and `spctl -a -vvv -t exec` before launching. A separate `cp -RX` copy must match the assessed executable and pass signature verification. The smoke test uses LaunchServices and checks that the process gets past dyld. It does not test an interactive first-launch confirmation. The older bundles used for update checks are also disposable copies. No check clears quarantine on the assessed download or changes Gatekeeper settings.
 
 Downloads use `curl -fsSL` from `https://github.com/lu-zhengda/updater/releases/download/v<version>/`. Quarantine is applied after download, before the launch Gatekeeper check:
 
