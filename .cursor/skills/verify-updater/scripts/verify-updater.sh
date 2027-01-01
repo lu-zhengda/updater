@@ -21,6 +21,8 @@ INSTALLED_APP=/Applications/Updater.app
 
 export PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 export HOMEBREW_NO_AUTO_UPDATE=1
+export HOMEBREW_NO_AUTOREMOVE=1
+export HOMEBREW_NO_INSTALL_CLEANUP=1
 export HOMEBREW_NO_ENV_HINTS=1
 export HOMEBREW_NO_INSTALL_UPGRADE=1
 
@@ -51,6 +53,7 @@ pass=0
 fail=0
 inconclusive=0
 gatekeeper_reason=
+inventory_pending=0
 
 # Remember a path this run created so the exit trap can remove it.
 track() {
@@ -148,6 +151,9 @@ remove_run_artifacts() {
 cleanup() {
 	rc=$?
 	set +e
+	if [ "$inventory_pending" = 1 ]; then
+		check_inventory || rc=1
+	fi
 	remove_run_artifacts
 	exit "$rc"
 }
@@ -258,8 +264,10 @@ apply_quarantine() {
 	stamp=$(printf '%x' "$(date +%s)")
 	uuid=$(uuidgen | tr '[:upper:]' '[:lower:]')
 	qvalue="0083;${stamp};Safari;${uuid}"
-	xattr -w com.apple.quarantine "$qvalue" "$target"
-	say "quarantine $(xattr -p com.apple.quarantine "$target") on $target"
+	xattr -w com.apple.quarantine "$qvalue" "$target" || return 1
+	actual=$(xattr -p com.apple.quarantine "$target") || return 1
+	say "quarantine $actual on $target"
+	[ "$actual" = "$qvalue" ]
 }
 
 # 0 when flags are present and lack the user-approved bit 0x40.
@@ -272,32 +280,6 @@ raise SystemExit(0 if (int(sys.argv[1], 16) & 0x40) == 0 else 1)' "$flags"
 
 quarantine_flags() {
 	xattr -p com.apple.quarantine "$1" 2>/dev/null | awk -F';' '{print $1; exit}'
-}
-
-# Remove the quarantine xattr only from a copy this run created.
-clear_harness_quarantine() {
-	target=$1
-	case $target in
-	"$INSTALLED_APP"|"$INSTALLED_APP"/*)
-		say "not clearing quarantine on $INSTALLED_APP"
-		return 0
-		;;
-	esac
-	case $target in
-	"$work"/*) ;;
-	"$HOME/Applications/Updater.app"|"$HOME/Applications/Updater.app"/*)
-		if [ ! -f "$work/menu-aside/placed-home" ]; then
-			say "not clearing quarantine on a user copy at $target"
-			return 0
-		fi
-		;;
-	*)
-		say "not clearing quarantine outside a harness path: $target"
-		return 0
-		;;
-	esac
-	xattr -dr com.apple.quarantine "$target" 2>/dev/null || xattr -d com.apple.quarantine "$target" 2>/dev/null || true
-	say "cleared quarantine on harness copy $target"
 }
 
 proc_cpu() {
@@ -685,7 +667,7 @@ check_dmg_trust() {
 		say "DMG was not downloaded"
 		return 1
 	fi
-	apply_quarantine "$dmg"
+	apply_quarantine "$dmg" || return 1
 	ok=0
 	run_to "$work/dmg-codesign" codesign --verify --verbose=2 "$dmg"
 	say "codesign --verify exit=$run_to_status"
@@ -838,17 +820,16 @@ gatekeeper_log_rejects() {
 	return 0
 }
 
-check_launch() {
+check_quarantined_app() {
 	if [ -z "$mounted_app" ] || [ ! -d "$mounted_app" ]; then
-		say "no mounted app to launch"
+		say "no mounted app to assess"
 		return 1
 	fi
-	launch=$work/launch/Updater.app
-	mkdir -p "$work/launch"
-	ditto "$mounted_app" "$launch"
-	apply_quarantine "$launch"
-	bin=$launch/Contents/MacOS/updater
-	qvalue=$(xattr -p com.apple.quarantine "$launch" 2>/dev/null || true)
+	assessed=$work/assessment/Updater.app
+	mkdir -p "$work/assessment" || return 1
+	ditto "$mounted_app" "$assessed" || return 1
+	apply_quarantine "$assessed" || return 1
+	qvalue=$(xattr -p com.apple.quarantine "$assessed" 2>/dev/null || true)
 	say "copied app quarantine=$qvalue"
 	case $qvalue in
 	0083\;*\;Safari\;*) ;;
@@ -858,21 +839,38 @@ check_launch() {
 		;;
 	esac
 
-	run_to "$work/syspolicy" syspolicy_check distribution --verbose "$launch"
-	say "syspolicy_check distribution exit=$run_to_status"
-	say_file "$work/syspolicy.out"
-	say_file "$work/syspolicy.err"
-	if [ "$run_to_status" -ne 0 ]; then
-		return 1
-	fi
-	run_to "$work/launch-spctl" spctl --assess --type execute --verbose "$launch"
-	say "spctl --assess --type execute exit=$run_to_status"
-	say_file "$work/launch-spctl.out"
-	say_file "$work/launch-spctl.err"
-	if [ "$run_to_status" -ne 0 ]; then
-		return 1
-	fi
+	assess_quarantined stapler validate || return 1
+	assess_quarantined syspolicy_check distribution --verbose || return 1
+	assess_quarantined spctl -a -vvv -t exec || return 1
+}
 
+assess_quarantined() {
+	[ "$(xattr -p com.apple.quarantine "$assessed")" = "$qvalue" ] || return 1
+	run_to "$work/assess-$1" "$@" "$assessed"
+	say "$* exit=$run_to_status"
+	say_file "$work/assess-$1.out"
+	say_file "$work/assess-$1.err"
+	[ "$run_to_status" -eq 0 ] || return 1
+	[ "$(xattr -p com.apple.quarantine "$assessed")" = "$qvalue" ] || return 1
+}
+
+# Copy bundle contents without inheriting quarantine from the assessment.
+copy_for_launch() {
+	[ ! -e "$2" ] || return 1
+	cp -RX "$1" "$2" || return 1
+	cmp "$1/Contents/MacOS/updater" "$2/Contents/MacOS/updater" || return 1
+	attributes=$(xattr "$2") || return 1
+	case "$attributes" in *com.apple.quarantine*) return 1 ;; esac
+}
+
+check_launch() {
+	launch=$work/launch/Updater.app
+	mkdir -p "$work/launch" || return 1
+	copy_for_launch "$assessed" "$launch" || return 1
+	bin=$launch/Contents/MacOS/updater
+	codesign --verify --deep --strict "$launch" || return 1
+	[ "$(xattr -p com.apple.quarantine "$assessed")" = "$qvalue" ] || return 1
+	say "verified launch copy matches the quarantined executable"
 	method=
 	pid=
 	run_timed 20 "$work/open" open -n "$launch"
@@ -888,13 +886,11 @@ check_launch() {
 			say "$gatekeeper_reason"
 			return 2
 		fi
-		say "LaunchServices did not keep the quarantined app running"
+		say "LaunchServices did not keep the launch copy running"
 		return 1
 	fi
-	set +e
-	wait_past_dyld "$pid" "$launch" 15
-	dyld_status=$?
-	set -e
+	dyld_status=0
+	wait_past_dyld "$pid" "$launch" 15 || dyld_status=$?
 	if [ "$dyld_status" -eq 2 ]; then
 		say "$gatekeeper_reason"
 		kill -TERM "$pid" 2>/dev/null || true
@@ -984,10 +980,9 @@ check_menu_update() {
 		mv "$INSTALLED_APP" "$work/menu-aside/applications-Updater.app" || return 1
 	fi
 	: >"$work/menu-aside/placed-home"
-	ditto "$old_app" "$home_app" || return 1
+	copy_for_launch "$old_app" "$home_app" || return 1
 	placed=$(bundle_version "$home_app" 2>/dev/null || printf '%s' missing)
 	say "placed $placed at $home_app and moved $INSTALLED_APP aside so discovery finds this bundle"
-	clear_harness_quarantine "$home_app"
 	bin=$home_app/Contents/MacOS/updater
 	say "command: $bin update --bundle-id com.updater.app"
 	say "that is the command the menu-bar Update item runs"
@@ -1009,10 +1004,8 @@ check_menu_update() {
 		i=$((i + 1))
 	done
 	if [ -n "${menu_pid:-}" ] && kill -0 "$menu_pid" 2>/dev/null && cpu_is_idle "$(proc_cpu "$menu_pid")"; then
-		set +e
-		wait_past_dyld "$menu_pid" "$home_app" 1
-		dyld_status=$?
-		set -e
+		dyld_status=0
+		wait_past_dyld "$menu_pid" "$home_app" 1 || dyld_status=$?
 		if [ "$dyld_status" -eq 2 ]; then
 			say "$gatekeeper_reason"
 			kill -TERM "$menu_pid" 2>/dev/null || true
@@ -1057,6 +1050,59 @@ check_menu_update() {
 	return 0
 }
 
+# The tap is public, so a fetch that wants a password or a key is a failure.
+# The limit ends git together with the helpers it started.
+fetch_tap() {
+	env GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false SSH_ASKPASS=false \
+		GIT_SSH_COMMAND="ssh -o BatchMode=yes" \
+		python3 -c 'import os, signal, subprocess, sys
+child = subprocess.Popen(sys.argv[2:], start_new_session=True, stdin=subprocess.DEVNULL)
+try:
+    code = child.wait(timeout=float(sys.argv[1]))
+except BaseException as err:
+    os.killpg(child.pid, signal.SIGKILL)
+    child.wait()
+    sys.exit("git fetch stopped: %s" % err)
+sys.exit(code if code >= 0 else 128 - code)' \
+		"${TAP_FETCH_LIMIT:-60}" git -C "$1" -c credential.helper= -c maintenance.auto=false -c gc.auto=0 \
+		fetch --quiet origin
+}
+
+# HOMEBREW_NO_AUTO_UPDATE leaves the tap as it was, and an old tap makes brew
+# report that there is nothing to upgrade. Only a clean checkout of the default
+# branch is fast-forwarded. Anything else may be someone's work and stays.
+refresh_tap() {
+	tap=$(brew --repository lu-zhengda/tap 2>/dev/null || true)
+	if [ -z "$tap" ] || [ ! -f "$tap/Casks/updater.rb" ]; then
+		say "lu-zhengda/tap is not checked out for Homebrew; run: brew tap lu-zhengda/tap"
+		return 1
+	fi
+	# The fetch changes no files and can take a minute, so look for local work
+	# after it, right before the merge.
+	run_to "$work/tap-fetch" fetch_tap "$tap"
+	say "git fetch exit=$run_to_status in $tap"
+	say_file "$work/tap-fetch.err"
+	branch=$(git -C "$tap" symbolic-ref --quiet --short HEAD || true)
+	default=$(git -C "$tap" symbolic-ref --quiet --short refs/remotes/origin/HEAD || true)
+	changes=$(git -C "$tap" status --porcelain 2>&1) || changes="git status failed: $changes"
+	if [ -z "$branch" ] || [ "origin/$branch" != "$default" ]; then
+		say "not updating $tap: it is on '$branch', not on the default branch '$default'"
+	elif [ -n "$changes" ]; then
+		say "not updating $tap: it has local changes"
+	elif [ "$run_to_status" -eq 0 ]; then
+		run_to "$work/tap-merge" git -C "$tap" merge --ff-only --no-overwrite-ignore --quiet "$default"
+		say "git merge --ff-only exit=$run_to_status"
+		say_file "$work/tap-merge.err"
+	fi
+	tap_version=$(awk -F'"' '$1 ~ /version / { print $2; exit }' "$tap/Casks/updater.rb" 2>/dev/null || true)
+	say "brew tap cask version=$tap_version release=$version"
+	if [ -z "$tap_version" ] || [ "$(version_less "$tap_version" "$version")" = yes ]; then
+		say "the Homebrew tap is behind the release, so the brew checks would test the wrong version"
+		say "bring $tap up to date with its origin, or wait until the release has updated the cask, then run this again"
+		return 1
+	fi
+}
+
 check_cask_metadata() {
 	if ! gh api -H "Accept: application/vnd.github.raw" "repos/$TAP_REPO/contents/Casks/updater.rb" >"$work/cask.rb" 2>"$work/cask.err"; then
 		say "could not read $TAP_REPO Casks/updater.rb"
@@ -1092,6 +1138,40 @@ check_cask_metadata() {
 		ok=1
 	fi
 	return "$ok"
+}
+
+# JSON distinguishes the cask from a formula with the same name. Keep
+# linked and pinned versions as well as the full installed version lists.
+snapshot_inventory() {
+	brew list --versions --json >"$work/inventory.json" || return 1
+	python3 - "$work/inventory.json" "${CASK##*/}" >"$1" <<'PYTHON'
+import json, sys
+
+with open(sys.argv[1]) as source:
+    inventory = json.load(source)
+for kind, key in (("formulae", "name"), ("casks", "token")):
+    packages = inventory[kind]
+    if not isinstance(packages, list):
+        raise ValueError("invalid Homebrew inventory")
+    for package in sorted(packages, key=lambda item: item[key]):
+        package["versions"] = sorted(package["versions"])
+        if kind == "casks" and package[key] == sys.argv[2]:
+            continue
+        print(kind, json.dumps(package, sort_keys=True))
+PYTHON
+}
+
+check_inventory() {
+	inventory_pending=0
+	say "CHECK brew-inventory"
+	if snapshot_inventory "$work/after" &&
+		diff -u "$work/before" "$work/after" >"$work/inventory.diff"; then
+		record 0 brew-inventory
+	else
+		say_file "$work/inventory.diff"
+		record 1 brew-inventory
+		return 1
+	fi
 }
 
 check_brew_install() {
@@ -1277,7 +1357,9 @@ check_self_update() {
 	fi
 	say "self-update log bytes before=$before_bytes path=$log"
 	snapshot_helpers "$work/helper-dirs-before"
-	clear_harness_quarantine "$old_app"
+	mkdir -p "$work/upgrade" || return 1
+	copy_for_launch "$old_app" "$work/upgrade/Updater.app" || return 1
+	old_app=$work/upgrade/Updater.app
 	bin=$old_app/Contents/MacOS/updater
 	say "command: $bin upgrade"
 	"$bin" upgrade >"$work/upgrade.out" 2>"$work/upgrade.err" &
@@ -1298,10 +1380,8 @@ check_self_update() {
 		i=$((i + 1))
 	done
 	if [ -n "${upgrade_pid:-}" ] && kill -0 "$upgrade_pid" 2>/dev/null && cpu_is_idle "$(proc_cpu "$upgrade_pid")"; then
-		set +e
-		wait_past_dyld "$upgrade_pid" "$old_app" 1
-		dyld_status=$?
-		set -e
+		dyld_status=0
+		wait_past_dyld "$upgrade_pid" "$old_app" 1 || dyld_status=$?
 		if [ "$dyld_status" -eq 2 ]; then
 			say "$gatekeeper_reason"
 			kill -TERM "$upgrade_pid" 2>/dev/null || true
@@ -1431,6 +1511,8 @@ main() {
 	evidence=$evidence_dir/$(date -u +%Y%m%dT%H%M%SZ).log
 	: > "$evidence"
 	work=$(mktemp -d "${TMPDIR:-/tmp}/verify-updater.XXXXXX")
+	# LaunchServices normalizes /var and repeated slashes in process paths.
+	work=$(cd "$work" && pwd -P)
 	track "$work"
 	trap cleanup EXIT INT TERM
 	snapshot_pids
@@ -1465,6 +1547,12 @@ main() {
 	exit 0
 	fi
 
+	if ! snapshot_inventory "$work/before"; then
+		say "FAIL brew-inventory: could not capture baseline"
+		fail=$((fail + 1))
+		finish
+	fi
+	inventory_pending=1
 	say "CHECK release-published"
 	if ! resolve_version; then
 		say "FAIL release-published"
@@ -1477,6 +1565,14 @@ main() {
 	set -e
 	say_file "$work/published.txt"
 	record "$published_status" release-published
+
+	say "CHECK brew-tap"
+	tap_status=0
+	refresh_tap || tap_status=$?
+	record "$tap_status" brew-tap
+	if [ "$tap_status" -ne 0 ]; then
+		finish
+	fi
 
 	say "CHECK release-assets"
 	set +e
@@ -1506,11 +1602,24 @@ main() {
 	set -e
 	record "$app_status" app-trust
 
+	say "CHECK quarantined-app"
+	assessment_status=0
+	check_quarantined_app || assessment_status=$?
+	record "$assessment_status" quarantined-app
+
+	if [ "$fail" -ne 0 ]; then
+		say "refusing to launch or install after a failed artifact check"
+		finish
+	fi
 	say "CHECK launch"
-	set +e
-	check_launch
-	launch_status=$?
-	set -e
+	launch_status=0
+	check_launch || launch_status=$?
+	if [ "$(xattr -p com.apple.quarantine "$assessed")" != "$qvalue" ]; then
+		say "FAIL quarantined-app: quarantine changed during smoke test"
+		fail=$((fail + 1))
+		finish
+	fi
+	say "assessment copy retained its original quarantine after smoke test"
 	record_outcome "$launch_status" launch "$gatekeeper_reason"
 
 	backup_installed_app
@@ -1577,6 +1686,9 @@ main() {
 }
 
 finish() {
+	if [ "$inventory_pending" = 1 ]; then
+		check_inventory || true
+	fi
 	remove_run_artifacts
 	say "CHECK cleanup"
 	set +e
@@ -1599,6 +1711,30 @@ self_test() {
 	ok=0
 	tmp=$(mktemp -d "${TMPDIR:-/tmp}/verify-updater-selftest.XXXXXX")
 	trap 'rm -rf "$tmp"' EXIT INT TERM
+	mkdir -p "$tmp/source/Contents/MacOS"
+	printf 'fixture' >"$tmp/source/Contents/MacOS/updater"
+	xattr -w com.apple.quarantine "0083;12345678;Safari;$(uuidgen)" "$tmp/source"
+	if copy_for_launch "$tmp/source" "$tmp/copy" &&
+		[ "$(quarantine_flags "$tmp/source")" = 0083 ] &&
+		[ -z "$(quarantine_flags "$tmp/copy")" ] &&
+		! copy_for_launch "$tmp/source" "$tmp/copy"; then
+		printf '%s\n' "PASS launch-copy-isolation"
+	else
+		printf '%s\n' "FAIL launch-copy-isolation"
+		ok=1
+	fi
+	if ( . "$(dirname "$0")/proof_test.sh" ); then
+		printf '%s\n' "PASS quarantine and Homebrew guards"
+	else
+		printf '%s\n' "FAIL quarantine and Homebrew guards"
+		ok=1
+	fi
+	if ( . "$(dirname "$0")/tap_test.sh" ); then
+		printf '%s\n' "PASS stale Homebrew tap"
+	else
+		printf '%s\n' "FAIL stale Homebrew tap"
+		ok=1
+	fi
 	if flags_unapproved 0083 && flags_unapproved 0181; then
 		printf '%s\n' "PASS flags-unapproved"
 	else

@@ -3,16 +3,19 @@ package installer
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/lu-zhengda/updater/internal/checker"
 	"howett.net/plist"
 )
 
@@ -477,6 +480,7 @@ func TestFaultCaskLinkedOutOfCaskroom(t *testing.T) {
 
 type faultVolume struct {
 	image, mount, device string
+	nodes                []string
 	attached             bool
 }
 
@@ -489,8 +493,11 @@ func attachVolume(t *testing.T, format string) *faultVolume {
 	v := &faultVolume{image: filepath.Join(dir, "disk.dmg"), mount: filepath.Join(dir, "volume")}
 	hdiutil(t, "create", "-size", "48m", "-fs", format, "-volname", "UpdaterFault", v.image)
 	t.Cleanup(func() {
-		if v.attached {
-			hdiutil(t, "detach", "-force", v.detachTarget())
+		if held, err := v.release(time.Second); err != nil {
+			t.Errorf("detach %s: %v", v.detachTarget(), err)
+		} else if held {
+			heldImages.Store(v.image, true)
+			reportHeldImage(t, fmt.Sprintf("%s: %s is unmounted but still attached, something holds the device open:\n%s", t.Name(), v.detachTarget(), v.holders()))
 		}
 	})
 	v.attach(t)
@@ -501,7 +508,7 @@ func (v *faultVolume) attach(t *testing.T) {
 	t.Helper()
 	out := hdiutil(t, "attach", "-plist", "-nobrowse", "-owners", "on", "-mountpoint", v.mount, v.image)
 	v.attached = true
-	v.device = ""
+	v.device, v.nodes = "", nil
 	var info struct {
 		Entities []struct {
 			Device  string `plist:"dev-entry"`
@@ -512,9 +519,11 @@ func (v *faultVolume) attach(t *testing.T) {
 		t.Fatalf("decode hdiutil attach: %v", err)
 	}
 	for _, entity := range info.Entities {
-		if strings.HasSuffix(entity.Content, "_partition_scheme") {
+		if name, ok := strings.CutPrefix(entity.Device, "/dev/disk"); ok {
+			v.nodes = append(v.nodes, entity.Device, "/dev/rdisk"+name)
+		}
+		if v.device == "" && strings.HasSuffix(entity.Content, "_partition_scheme") {
 			v.device = entity.Device
-			break
 		}
 	}
 }
@@ -525,8 +534,113 @@ func (v *faultVolume) detachTarget() string {
 
 func (v *faultVolume) detach(t *testing.T) {
 	t.Helper()
-	hdiutil(t, "detach", v.detachTarget())
+	if held, err := v.release(time.Second); err != nil || held {
+		t.Fatalf("detach %s: held=%t: %v", v.detachTarget(), held, err)
+	}
+}
+
+func (v *faultVolume) release(delay time.Duration) (held bool, err error) {
+	if !v.attached {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := detachImage(ctx, &checker.RealCmdRunner{}, v.detachTarget(), delay); err != nil {
+		if mounted, statErr := v.mounted(); statErr != nil || mounted || !detachBusy(err) {
+			return false, errors.Join(err, statErr)
+		}
+		return true, nil
+	}
 	v.attached = false
+	return false, nil
+}
+
+func (v *faultVolume) mounted() (bool, error) {
+	var root, parent syscall.Stat_t
+	if err := syscall.Stat(filepath.Dir(v.mount), &parent); err != nil {
+		return false, err
+	}
+	if err := syscall.Stat(v.mount, &root); errors.Is(err, syscall.ENOENT) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return root.Dev != parent.Dev, nil
+}
+
+func reportHeldImage(t *testing.T, report string) {
+	t.Helper()
+	t.Log(report)
+	summary := os.Getenv("GITHUB_STEP_SUMMARY")
+	if summary == "" {
+		return
+	}
+	f, err := os.OpenFile(summary, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Logf("step summary: %v", err)
+		return
+	}
+	_, err = fmt.Fprintf(f, "```\n%s\n```\n", report)
+	if err := errors.Join(err, f.Close()); err != nil {
+		t.Logf("step summary: %v", err)
+	}
+}
+
+func (v *faultVolume) holders() string {
+	nodes := slices.DeleteFunc(slices.Clone(v.nodes), func(node string) bool { return !exists(node) })
+	if len(nodes) == 0 {
+		return "no device nodes left"
+	}
+	command := append([]string{"/usr/sbin/lsof", "-nPw", "-Fpcn", "--"}, nodes...)
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		command = append([]string{"/usr/bin/sudo", "-n"}, command...)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, command[0], command[1:]...).Output()
+	return fmt.Sprintf("%slsof: %v", holdersOf(string(out), nodes), err)
+}
+
+func holdersOf(lsof string, nodes []string) string {
+	var pid, name string
+	var report strings.Builder
+	for line := range strings.Lines(lsof) {
+		line = strings.TrimSuffix(line, "\n")
+		if value, ok := strings.CutPrefix(line, "p"); ok {
+			pid, name = value, ""
+		} else if value, ok := strings.CutPrefix(line, "c"); ok {
+			name = value
+		} else if value, ok := strings.CutPrefix(line, "n"); ok && slices.Contains(nodes, value) {
+			fmt.Fprintf(&report, "%s %s %s\n", name, pid, value)
+		}
+	}
+	return report.String()
+}
+
+func TestHoldersOfReportsOnlyOwnDevices(t *testing.T) {
+	lsof := "p41\ncmds\nf3\nn/dev/rdisk4\nfcwd\nn/private/dev/disk4/secret\nn/dev/disk44\np42\ncother\nn/Users/name/project\n"
+	if got, want := holdersOf(lsof, []string{"/dev/disk4", "/dev/rdisk4"}), "mds 41 /dev/rdisk4\n"; got != want {
+		t.Fatalf("holders = %q, want %q", got, want)
+	}
+}
+
+func TestFaultHeldDevice(t *testing.T) {
+	t.Parallel()
+	v := attachVolume(t, "APFS")
+	device, err := os.Open(strings.Replace(v.device, "/dev/disk", "/dev/rdisk", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = device.Close() }()
+	if held, err := v.release(0); err != nil || !held || !v.attached {
+		t.Fatalf("held device: held=%t attached=%t err=%v", held, v.attached, err)
+	}
+	if mounted, err := v.mounted(); err != nil || mounted {
+		t.Fatalf("held device: mounted=%t err=%v", mounted, err)
+	}
+	if got, want := v.holders(), fmt.Sprintf(" %d %s\n", os.Getpid(), device.Name()); !strings.Contains(got, want) {
+		t.Fatalf("holders = %q, want %q", got, want)
+	}
 }
 
 func hdiutil(t *testing.T, args ...string) []byte {
