@@ -98,9 +98,15 @@ else
 	tmp=$(mktemp -d)
 	trap 'rm -rf "$tmp"' EXIT
 	read_with_retry "the tags of $repo" "$tmp/tags" ls_remote_tags
-	tags=$(awk '{print $2}' "$tmp/tags" |
-		sed -n 's#refs/tags/\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$#\1#p' |
-		sort -u)
+	tags=$(python3 -c 'import re, sys
+names = set()
+for line in sys.stdin.read().splitlines():
+    if not re.fullmatch(r"[0-9a-f]{40,64}\trefs/tags/\S+", line):
+        raise SystemExit("git ls-remote gave a line that is not a tag: %r" % line[:200])
+    name = line.split("refs/tags/", 1)[1]
+    if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", name):
+        names.add(name)
+print("\n".join(sorted(names)))' <"$tmp/tags")
 	if [ -z "$tags" ]; then
 		fail "could not read version tags for $repo"
 	fi
@@ -111,11 +117,15 @@ else
 		auth_header=$(printf 'AUTHORIZATION: bearer %s' "$GITHUB_TOKEN")
 	fi
 	read_with_retry "the GitHub Releases of $repo" "$tmp/releases" get_releases
-	releases=$(python3 -c 'import json,sys
-data=json.load(sys.stdin)
+	releases=$(python3 -c 'import json, re, sys
+data = json.load(sys.stdin)
 if isinstance(data, dict):
     raise SystemExit(data.get("message") or "releases response was not a list")
-print("\n".join(item["tag_name"] for item in data))' <"$tmp/releases")
+names = [item["tag_name"] for item in data]
+for name in names:
+    if not re.fullmatch(r"\S+", name):
+        raise SystemExit("GitHub gave a release with a bad tag name: %r" % name[:200])
+print("\n".join(names))' <"$tmp/releases")
 	if [ -z "$releases" ]; then
 		fail "could not read GitHub Releases for $repo"
 	fi
