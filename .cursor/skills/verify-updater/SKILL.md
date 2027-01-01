@@ -46,7 +46,7 @@ The feature map in `features/` is the source for the user journeys. The script r
 2. `dmg-trust`, `app-trust`, `quarantined-app`, `launch`
 3. `self-update` on a temp copy of the previous published tarball
 4. `menu-update`: `update --bundle-id com.updater.app` from the older bundle in `~/Applications`
-5. `cask-metadata`, `brew-upgrade`, `brew-install`
+5. `cask-metadata`, `brew-upgrade`, `brew-install`, `brew-inventory`
 
 For local-build verification of `.pkg` updates inside a DMG, the macOS administrator authorization boundary, and background auto-update quiet-skip behavior, follow [PKG-in-DMG and admin authorization boundary](features/pkg-in-dmg-admin-boundary.md). Unattended runs stop at the macOS admin password prompt and report explicitly that the prompt itself was not clicked. For local-build verification that name-guessed Homebrew casks are confirmed against the installed app's filename or bundle ID before reporting updates, follow [Cask name-match confirmation](features/cask-name-match.md).
 
@@ -59,9 +59,9 @@ brew upgrade --cask lu-zhengda/tap/updater
 brew install --cask lu-zhengda/tap/updater
 ```
 
-`HOMEBREW_NO_AUTO_UPDATE=1` is set so Homebrew does not fetch other taps. The harness disables automatic dependency removal and install cleanup during the cask checks.
+`HOMEBREW_NO_AUTO_UPDATE=1` is set so Homebrew does not fetch other taps. The harness exports `HOMEBREW_NO_AUTOREMOVE=1` and `HOMEBREW_NO_INSTALL_CLEANUP=1`. It compares `brew list --versions --json` before and after the run. Only the Updater cask is excluded. A failed snapshot or a change to any other formula or cask fails the proof.
 
-The harness reads back the browser quarantine attribute on the DMG and on a dedicated assessment copy. It checks ticket stapling, signatures, `syspolicy_check distribution` and `spctl -a -vvv -t exec` before launching. A separate `cp -RX` copy must match the assessed executable and pass signature verification. The smoke test uses LaunchServices and checks that the process gets past dyld. It does not test an interactive first-launch confirmation. The older bundles used for update checks are also disposable copies. No check clears quarantine on the assessed download or changes Gatekeeper settings.
+The harness reads back the browser quarantine attribute on the DMG and on a dedicated assessment copy. The assessment copy must retain its exact quarantine value before and after each of `stapler validate`, `syspolicy_check distribution` and `spctl -a -vvv -t exec`, and again after launch. Any assessment failure stops the run with exit 1. A separate `cp -RX` copy must match the assessed executable and pass signature verification. The smoke test uses LaunchServices and checks that the process gets past dyld. It does not test an interactive first-launch confirmation. The older bundles used for update checks are also disposable copies. No check clears quarantine on the assessed download or changes Gatekeeper settings.
 
 Downloads use `curl -fsSL` from `https://github.com/lu-zhengda/updater/releases/download/v<version>/`. Quarantine is applied after download, before the launch Gatekeeper check:
 

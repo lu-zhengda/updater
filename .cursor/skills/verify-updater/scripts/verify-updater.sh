@@ -53,6 +53,7 @@ pass=0
 fail=0
 inconclusive=0
 gatekeeper_reason=
+inventory_pending=0
 
 # Remember a path this run created so the exit trap can remove it.
 track() {
@@ -150,6 +151,9 @@ remove_run_artifacts() {
 cleanup() {
 	rc=$?
 	set +e
+	if [ "$inventory_pending" = 1 ]; then
+		check_inventory || rc=1
+	fi
 	remove_run_artifacts
 	exit "$rc"
 }
@@ -835,22 +839,19 @@ check_quarantined_app() {
 		;;
 	esac
 
-	run_to "$work/syspolicy" syspolicy_check distribution --verbose "$assessed"
-	say "syspolicy_check distribution exit=$run_to_status"
-	say_file "$work/syspolicy.out"
-	say_file "$work/syspolicy.err"
-	if [ "$run_to_status" -ne 0 ]; then
-		return 1
-	fi
-	run_to "$work/launch-spctl" spctl -a -vvv -t exec "$assessed"
-	say "spctl -a -vvv -t exec exit=$run_to_status"
-	say_file "$work/launch-spctl.out"
-	say_file "$work/launch-spctl.err"
-	if [ "$run_to_status" -ne 0 ]; then
-		return 1
-	fi
+	assess_quarantined stapler validate || return 1
+	assess_quarantined syspolicy_check distribution --verbose || return 1
+	assess_quarantined spctl -a -vvv -t exec || return 1
+}
 
-	[ "$(xattr -p com.apple.quarantine "$assessed")" = "$qvalue" ]
+assess_quarantined() {
+	[ "$(xattr -p com.apple.quarantine "$assessed")" = "$qvalue" ] || return 1
+	run_to "$work/assess-$1" "$@" "$assessed"
+	say "$* exit=$run_to_status"
+	say_file "$work/assess-$1.out"
+	say_file "$work/assess-$1.err"
+	[ "$run_to_status" -eq 0 ] || return 1
+	[ "$(xattr -p com.apple.quarantine "$assessed")" = "$qvalue" ] || return 1
 }
 
 # Copy bundle contents without inheriting quarantine from the assessment.
@@ -1084,6 +1085,40 @@ check_cask_metadata() {
 		ok=1
 	fi
 	return "$ok"
+}
+
+# JSON distinguishes the cask from a formula with the same name. Keep
+# linked and pinned versions as well as the full installed version lists.
+snapshot_inventory() {
+	brew list --versions --json >"$work/inventory.json" || return 1
+	python3 - "$work/inventory.json" "${CASK##*/}" >"$1" <<'PYTHON'
+import json, sys
+
+with open(sys.argv[1]) as source:
+    inventory = json.load(source)
+for kind, key in (("formulae", "name"), ("casks", "token")):
+    packages = inventory[kind]
+    if not isinstance(packages, list):
+        raise ValueError("invalid Homebrew inventory")
+    for package in sorted(packages, key=lambda item: item[key]):
+        package["versions"] = sorted(package["versions"])
+        if kind == "casks" and package[key] == sys.argv[2]:
+            continue
+        print(kind, json.dumps(package, sort_keys=True))
+PYTHON
+}
+
+check_inventory() {
+	inventory_pending=0
+	say "CHECK brew-inventory"
+	if snapshot_inventory "$work/after" &&
+		diff -u "$work/before" "$work/after" >"$work/inventory.diff"; then
+		record 0 brew-inventory
+	else
+		say_file "$work/inventory.diff"
+		record 1 brew-inventory
+		return 1
+	fi
 }
 
 check_brew_install() {
@@ -1459,6 +1494,12 @@ main() {
 	exit 0
 	fi
 
+	if ! snapshot_inventory "$work/before"; then
+		say "FAIL brew-inventory: could not capture baseline"
+		fail=$((fail + 1))
+		finish
+	fi
+	inventory_pending=1
 	say "CHECK release-published"
 	if ! resolve_version; then
 		say "FAIL release-published"
@@ -1505,14 +1546,19 @@ main() {
 	check_quarantined_app || assessment_status=$?
 	record "$assessment_status" quarantined-app
 
+	if [ "$fail" -ne 0 ]; then
+		say "refusing to launch or install after a failed artifact check"
+		finish
+	fi
 	say "CHECK launch"
 	launch_status=0
-	if [ "$dmg_status" -ne 0 ] || [ "$app_status" -ne 0 ] || [ "$sum_status" -ne 0 ] || [ "$assessment_status" -ne 0 ]; then
-		say "refusing to launch after a failed artifact check"
-		launch_status=1
-	else
-		check_launch || launch_status=$?
+	check_launch || launch_status=$?
+	if [ "$(xattr -p com.apple.quarantine "$assessed")" != "$qvalue" ]; then
+		say "FAIL quarantined-app: quarantine changed during smoke test"
+		fail=$((fail + 1))
+		finish
 	fi
+	say "assessment copy retained its original quarantine after smoke test"
 	record_outcome "$launch_status" launch "$gatekeeper_reason"
 
 	backup_installed_app
@@ -1579,6 +1625,9 @@ main() {
 }
 
 finish() {
+	if [ "$inventory_pending" = 1 ]; then
+		check_inventory || true
+	fi
 	remove_run_artifacts
 	say "CHECK cleanup"
 	set +e
@@ -1611,6 +1660,12 @@ self_test() {
 		printf '%s\n' "PASS launch-copy-isolation"
 	else
 		printf '%s\n' "FAIL launch-copy-isolation"
+		ok=1
+	fi
+	if ( . "$(dirname "$0")/proof_test.sh" ); then
+		printf '%s\n' "PASS quarantine and Homebrew guards"
+	else
+		printf '%s\n' "FAIL quarantine and Homebrew guards"
 		ok=1
 	fi
 	if flags_unapproved 0083 && flags_unapproved 0181; then
