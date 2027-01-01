@@ -4,7 +4,7 @@ Updater is a free, open-source menu bar app that checks for updates from the Mac
 
 [Download for macOS 26 or later](https://github.com/lu-zhengda/updater/releases/latest) · [What’s new](https://github.com/lu-zhengda/updater/releases) · [Send feedback](https://github.com/lu-zhengda/updater/issues/new?template=feedback.md)
 
-<img src="site/public/panel.png" width="340" alt="Updater showing four available updates, an Update All button and a warning that some apps couldn’t be checked.">
+<img src="site/public/panel.png" width="340" alt="Updater lists new versions of ChatGPT, Cursor, Grok Bot and tesseract. Another 197 items are up to date.">
 
 ## Install
 
