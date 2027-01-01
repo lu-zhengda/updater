@@ -102,7 +102,11 @@ bash scripts/label-ci-head.sh
 jq -e 'map(.name) == ["semver:patch"]' "$LABELS" >/dev/null
 echo "PASS workflow_run guards, renamed files, security and routine metadata"
 
-for title in 'Bumps example from v1 to v2 in /ui.' 'Update example requirement from ~> 1.2 to ~> 2.0'; do
+for title in \
+    'Bumps example from v1 to v2 in /ui.' \
+    'Update example requirement from ~> 1.2 to ~> 2.0' \
+    'build(deps): update example requirement from 1.2.0 to 2.0.0 in /ui' \
+    'chore(deps): Update example requirement from <=1.2 to <=2.0'; do
     result=$(printf '%s\r\n---\r\nupdated-dependencies:\r\n- dependency-name: example\r\n  dependency-version: 2026-01-01\r\n...\r\n' "$title" | ruby scripts/dependabot-update-type.rb)
     [[ $result == version-update:semver-major ]]
 done
@@ -118,3 +122,19 @@ MESSAGE
 )
 [[ $result == version-update:semver-major ]]
 echo "PASS security update formats and grouped major"
+
+for first_type in '' '  update-type: version-update:semver-patch'; do
+    result=$(ruby scripts/dependabot-update-type.rb <<MESSAGE
+Updates \`pkg\` from 2.3.1 to 2.3.2
+Updates \`pkg\` from 4.0.1 to 5.0.0
+---
+updated-dependencies:
+- dependency-name: pkg
+$first_type
+- dependency-name: pkg
+...
+MESSAGE
+)
+    [[ $result == version-update:semver-major ]]
+done
+echo "PASS repeated dependency ranges follow metadata order"
