@@ -21,18 +21,32 @@ chmod +x "$dir/gh"
 
 check() {
 	local ecosystem=$1 kind=$2 bump=$3 expected=$4
-	export UPDATE_TYPE="version-update:semver-$bump"
+	shift 4
+	export SHIPPED UPDATE_TYPE
+	SHIPPED=$(printf '%s\0' "$@" | bash scripts/shipped-files.sh)
+	UPDATE_TYPE=
+	if [[ $SHIPPED == true ]]; then
+		UPDATE_TYPE="version-update:semver-$bump"
+	fi
 	jq -n --arg title "$kind $ecosystem bump" '{number:42,pull_request:{title:$title,labels:[]}}' > "$GITHUB_EVENT_PATH"
-	echo '[{"name":"dependencies"},{"name":"semver:major"}]' > "$LABELS"
+	echo '[{"name":"dependencies"}]' > "$LABELS"
+	if [[ $kind == security ]]; then
+		echo '[{"name":"dependencies"},{"name":"semver:major"}]' > "$LABELS"
+	fi
 	bash scripts/dependabot-label.sh apply
 	bash scripts/dependabot-label.sh apply
-	jq -e --arg expected "$expected" 'map(.name) | sort == ["dependencies",$expected]' "$LABELS" >/dev/null
+	jq -e --arg expected "$expected" 'map(.name) | sort == (["dependencies",$expected] | map(select(length > 0)))' "$LABELS" >/dev/null
 	bash scripts/dependabot-label.sh verify
-	echo "PASS $kind $ecosystem $bump -> $expected"
+	jq -n --slurpfile labels "$LABELS" '{pull_request:{labels:$labels[0]}}' > "$GITHUB_EVENT_PATH"
+	printf '%s\0' "$@" | bash scripts/check-shipped-label.sh
+	echo "PASS $kind $ecosystem $bump -> ${expected:-no release label}"
 }
 
-check github-actions routine minor semver:patch
-check github-actions routine major semver:minor
-check gomod security patch semver:patch
-check gomod routine major semver:minor
-check npm security minor semver:patch
+check github-actions routine minor '' .github/workflows/ci.yml
+check github-actions security major '' .github/workflows/release.yml
+check gomod security patch semver:patch go.mod go.sum
+check gomod routine minor semver:patch go.mod go.sum
+check gomod routine major semver:minor go.mod
+check swift security major semver:minor ui/Package.resolved
+check swift routine minor semver:patch ui/Package.swift
+check mixed routine patch semver:patch .github/workflows/ci.yml go.sum

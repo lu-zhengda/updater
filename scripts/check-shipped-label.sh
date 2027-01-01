@@ -8,15 +8,8 @@ case $labels in
 ?*) exit 0 ;;
 esac
 
-while IFS= read -r -d '' path; do
-	case $path in
-	*.md | *_test.go | internal/tools/* | */testdata/*) continue ;;
-	cmd/* | internal/* | ui/Sources/* | ui/Package.* | go.mod | go.sum | packaging/* | \
-	.goreleaser.yaml | Makefile | scripts/build-panel.sh | scripts/mkapp.sh | \
-	scripts/mkdmg.sh | scripts/notarize-app.sh | scripts/completions.sh) ;;
-	*) continue ;;
-	esac
-
+shipped=$(bash "$(dirname "$0")/shipped-files.sh")
+if [[ $shipped == true ]]; then
 	echo "::error::Shipped app changes require exactly one of semver:patch, semver:minor, or semver:major before merge."
 	exit 1
-done
+fi
