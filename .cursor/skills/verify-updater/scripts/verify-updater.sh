@@ -1050,6 +1050,32 @@ check_menu_update() {
 	return 0
 }
 
+# HOMEBREW_NO_AUTO_UPDATE leaves the tap as it was, and an old tap makes brew
+# report that there is nothing to upgrade. Only fast-forward it: a tap with
+# local work stays as it is.
+refresh_tap() {
+	tap=$(brew --repository lu-zhengda/tap 2>/dev/null || true)
+	if [ -z "$tap" ] || [ ! -f "$tap/Casks/updater.rb" ]; then
+		say "lu-zhengda/tap is not checked out for Homebrew; run: brew tap lu-zhengda/tap"
+		return 1
+	fi
+	run_timed 60 "$work/tap-fetch" env GIT_TERMINAL_PROMPT=0 git -C "$tap" fetch --quiet
+	say "git fetch exit=$run_to_status in $tap"
+	say_file "$work/tap-fetch.err"
+	if [ "$run_to_status" -eq 0 ]; then
+		run_to "$work/tap-merge" git -C "$tap" merge --ff-only --quiet '@{upstream}'
+		say "git merge --ff-only exit=$run_to_status"
+		say_file "$work/tap-merge.err"
+	fi
+	tap_version=$(awk -F'"' '$1 ~ /version / { print $2; exit }' "$tap/Casks/updater.rb")
+	say "brew tap cask version=$tap_version release=$version"
+	if [ -z "$tap_version" ] || [ "$(version_less "$tap_version" "$version")" = yes ]; then
+		say "the Homebrew tap is behind the release, so the brew checks would test the wrong version"
+		say "bring $tap up to date with its origin, or wait until the release has updated the cask, then run this again"
+		return 1
+	fi
+}
+
 check_cask_metadata() {
 	if ! gh api -H "Accept: application/vnd.github.raw" "repos/$TAP_REPO/contents/Casks/updater.rb" >"$work/cask.rb" 2>"$work/cask.err"; then
 		say "could not read $TAP_REPO Casks/updater.rb"
@@ -1513,6 +1539,14 @@ main() {
 	say_file "$work/published.txt"
 	record "$published_status" release-published
 
+	say "CHECK brew-tap"
+	tap_status=0
+	refresh_tap || tap_status=$?
+	record "$tap_status" brew-tap
+	if [ "$tap_status" -ne 0 ]; then
+		finish
+	fi
+
 	say "CHECK release-assets"
 	set +e
 	check_release_assets
@@ -1666,6 +1700,12 @@ self_test() {
 		printf '%s\n' "PASS quarantine and Homebrew guards"
 	else
 		printf '%s\n' "FAIL quarantine and Homebrew guards"
+		ok=1
+	fi
+	if ( . "$(dirname "$0")/tap_test.sh" ); then
+		printf '%s\n' "PASS stale Homebrew tap"
+	else
+		printf '%s\n' "FAIL stale Homebrew tap"
 		ok=1
 	fi
 	if flags_unapproved 0083 && flags_unapproved 0181; then
