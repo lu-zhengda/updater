@@ -30,7 +30,6 @@ final class StatusItemLifecycleTests: XCTestCase {
         }
 
         host.installStatusItem()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         guard let installed = host.statusItem else {
             XCTFail("status item was not installed")
             return
@@ -38,17 +37,12 @@ final class StatusItemLifecycleTests: XCTestCase {
         XCTAssertNotNil(installed.button)
 
         guard callUpdaterUIStop() else { return }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         XCTAssertNil(host.statusItem)
-        guard StatusBarRemovalSpy.items.count == 1 else {
-            XCTFail("updater_ui_stop removed \(StatusBarRemovalSpy.items.count) items")
-            return
-        }
-        XCTAssertTrue(StatusBarRemovalSpy.items[0] === installed)
+        XCTAssertEqual(StatusBarRemovalSpy.removals(of: installed), 1)
 
         updaterUIStop()
         XCTAssertNil(host.statusItem)
-        XCTAssertEqual(StatusBarRemovalSpy.items.count, 1)
+        XCTAssertEqual(StatusBarRemovalSpy.removals(of: installed), 1)
 
         host.installStatusItem()
         guard let reinstalled = host.statusItem else {
@@ -65,17 +59,14 @@ final class StatusItemLifecycleTests: XCTestCase {
         }
         XCTAssertEqual(bridge.applicationShouldTerminate(app), .terminateNow)
         XCTAssertNil(host.statusItem)
-        guard StatusBarRemovalSpy.items.count == 2 else {
-            XCTFail("terminate removed \(StatusBarRemovalSpy.items.count) items")
-            return
-        }
-        XCTAssertTrue(StatusBarRemovalSpy.items[1] === reinstalled)
+        XCTAssertEqual(StatusBarRemovalSpy.removals(of: reinstalled), 1)
 
         bridge.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
         XCTAssertEqual(bridge.applicationShouldTerminate(app), .terminateNow)
         guard callUpdaterUIStop() else { return }
         XCTAssertNil(host.statusItem)
-        XCTAssertEqual(StatusBarRemovalSpy.items.count, 2)
+        XCTAssertEqual(StatusBarRemovalSpy.removals(of: installed), 1)
+        XCTAssertEqual(StatusBarRemovalSpy.removals(of: reinstalled), 1)
     }
 }
 
@@ -90,9 +81,14 @@ private func callUpdaterUIStop() -> Bool {
 }
 
 private enum StatusBarRemovalSpy {
-    nonisolated(unsafe) static var items: [NSStatusItem] = []
+    private nonisolated(unsafe) static var items: [NSStatusItem] = []
     private nonisolated(unsafe) static var original: IMP?
     private nonisolated(unsafe) static var patched: IMP?
+
+    // AppKit can recursively remove replicas for other displays.
+    static func removals(of item: NSStatusItem) -> Int {
+        items.filter { $0 === item }.count
+    }
 
     nonisolated static func begin() -> Bool {
         guard original == nil else { return true }

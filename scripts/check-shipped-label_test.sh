@@ -34,4 +34,5 @@ check 0 semver:major go.mod
 for path in .goreleaser.yaml scripts/build-panel.sh scripts/mkdmg.sh ui/Package.swift; do
 	check 1 '' "$path"
 done
+
 echo "shipped label tests passed"

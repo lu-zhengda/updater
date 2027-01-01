@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   test:
@@ -27,8 +28,20 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: sh scripts/pr-standard.sh
 
+      - name: Classify Dependabot changes
+        if: github.event.pull_request.user.login == 'dependabot[bot]'
+        id: changes
+        run: |
+          set -o pipefail
+          shipped=$(git diff --no-renames --name-only -z HEAD^1 HEAD | bash scripts/shipped-files.sh)
+          echo "shipped=$shipped" >> "$GITHUB_OUTPUT"
+
+      - uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        if: steps.changes.outputs.shipped == 'true'
+        id: metadata
+
       - name: Check shipped app label
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
         run: |
           # Compare the checked-out PR merge with its base parent.
           git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/changed-files"
@@ -41,6 +54,7 @@ jobs:
         run: |
           sh scripts/pr-standard_test.sh
           bash scripts/check-shipped-label_test.sh
+          bash scripts/dependabot-label_test.sh
 
       - name: Test DMG packaging
         run: sh scripts/mkdmg_test.sh
@@ -115,6 +129,14 @@ jobs:
           codesign -dvv Updater.app 2>&1 | grep -F "Identifier=com.updater.app"
           otool -l Updater.app/Contents/MacOS/updater | awk '/cmd LC_RPATH/{p=1} p && /path /{print $2; p=0}' | grep -Fx '@executable_path/../Frameworks'
           otool -l Updater.app/Contents/MacOS/updater | awk '/cmd LC_RPATH/{p=1} p && /path /{print $2; p=0}' | grep -Fx '@executable_path'
+
+      - name: Verify Dependabot release label
+        if: github.event.pull_request.user.login == 'dependabot[bot]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHIPPED: ${{ steps.changes.outputs.shipped }}
+          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+        run: bash scripts/dependabot-label.sh verify
 
   formal:
     runs-on: macos-latest
