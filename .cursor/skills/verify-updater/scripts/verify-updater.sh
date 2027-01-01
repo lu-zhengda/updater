@@ -1050,24 +1050,51 @@ check_menu_update() {
 	return 0
 }
 
+# The tap is public, so a fetch that wants a password or a key is a failure.
+# The limit ends git together with the helpers it started.
+fetch_tap() {
+	env GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false SSH_ASKPASS=false \
+		GIT_SSH_COMMAND="ssh -o BatchMode=yes" \
+		python3 -c 'import os, signal, subprocess, sys
+child = subprocess.Popen(sys.argv[2:], start_new_session=True, stdin=subprocess.DEVNULL)
+try:
+    code = child.wait(timeout=float(sys.argv[1]))
+except BaseException as err:
+    os.killpg(child.pid, signal.SIGKILL)
+    child.wait()
+    sys.exit("git fetch stopped: %s" % err)
+sys.exit(code if code >= 0 else 128 - code)' \
+		"${TAP_FETCH_LIMIT:-60}" git -C "$1" -c credential.helper= -c maintenance.auto=false -c gc.auto=0 \
+		fetch --quiet origin
+}
+
 # HOMEBREW_NO_AUTO_UPDATE leaves the tap as it was, and an old tap makes brew
-# report that there is nothing to upgrade. Only fast-forward it: a tap with
-# local work stays as it is.
+# report that there is nothing to upgrade. Only a clean checkout of the default
+# branch is fast-forwarded. Anything else may be someone's work and stays.
 refresh_tap() {
 	tap=$(brew --repository lu-zhengda/tap 2>/dev/null || true)
 	if [ -z "$tap" ] || [ ! -f "$tap/Casks/updater.rb" ]; then
 		say "lu-zhengda/tap is not checked out for Homebrew; run: brew tap lu-zhengda/tap"
 		return 1
 	fi
-	run_timed 60 "$work/tap-fetch" env GIT_TERMINAL_PROMPT=0 git -C "$tap" fetch --quiet
-	say "git fetch exit=$run_to_status in $tap"
-	say_file "$work/tap-fetch.err"
-	if [ "$run_to_status" -eq 0 ]; then
-		run_to "$work/tap-merge" git -C "$tap" merge --ff-only --quiet '@{upstream}'
-		say "git merge --ff-only exit=$run_to_status"
-		say_file "$work/tap-merge.err"
+	branch=$(git -C "$tap" symbolic-ref --quiet --short HEAD || true)
+	default=$(git -C "$tap" symbolic-ref --quiet --short refs/remotes/origin/HEAD || true)
+	changes=$(git -C "$tap" status --porcelain 2>&1) || changes="git status failed: $changes"
+	if [ -z "$branch" ] || [ "origin/$branch" != "$default" ]; then
+		say "not updating $tap: it is on '$branch', not on the default branch '$default'"
+	elif [ -n "$changes" ]; then
+		say "not updating $tap: it has local changes"
+	else
+		run_to "$work/tap-fetch" fetch_tap "$tap"
+		say "git fetch exit=$run_to_status in $tap"
+		say_file "$work/tap-fetch.err"
+		if [ "$run_to_status" -eq 0 ]; then
+			run_to "$work/tap-merge" git -C "$tap" merge --ff-only --no-overwrite-ignore --quiet "$default"
+			say "git merge --ff-only exit=$run_to_status"
+			say_file "$work/tap-merge.err"
+		fi
 	fi
-	tap_version=$(awk -F'"' '$1 ~ /version / { print $2; exit }' "$tap/Casks/updater.rb")
+	tap_version=$(awk -F'"' '$1 ~ /version / { print $2; exit }' "$tap/Casks/updater.rb" 2>/dev/null || true)
 	say "brew tap cask version=$tap_version release=$version"
 	if [ -z "$tap_version" ] || [ "$(version_less "$tap_version" "$version")" = yes ]; then
 		say "the Homebrew tap is behind the release, so the brew checks would test the wrong version"
