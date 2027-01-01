@@ -8,7 +8,7 @@ true:version-update:semver-minor|true:version-update:semver-patch) label=semver:
 *) echo "::error::Missing or unsupported Dependabot update type" >&2; exit 1 ;;
 esac
 
-number=$(jq -er '.number' "$GITHUB_EVENT_PATH")
+number=${PR_NUMBER:-$(jq -er '.number' "$GITHUB_EVENT_PATH")}
 endpoint="repos/$GITHUB_REPOSITORY/issues/$number/labels"
 live_labels() {
 	gh api "$endpoint" --paginate --slurp | jq -c 'add'

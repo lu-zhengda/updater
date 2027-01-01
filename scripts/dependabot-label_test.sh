@@ -66,3 +66,37 @@ chmod +x "$dir/sleep"
 echo '[]' > "$LABELS"
 SHIPPED=true UPDATE_TYPE=version-update:semver-patch bash scripts/dependabot-label.sh verify
 echo "PASS delayed release label"
+
+# Replay the workflow_run lookup with no pull_request in the event.
+mv "$dir/gh" "$dir/labels-api"
+cat > "$dir/gh" <<'MOCK'
+#!/bin/bash
+set -eu
+case "$*" in
+"api -X GET repos/example/repo/pulls -f state=open -f base=main -f head=example:dependabot/go_modules/example")
+    echo '[{"number":42,"state":"open","user":{"login":"dependabot[bot]"},"base":{"ref":"main"},"head":{"repo":{"full_name":"example/repo"},"ref":"dependabot/go_modules/example","sha":"abc"}}]' ;;
+"api --paginate repos/example/repo/pulls/42/files")
+    echo '[{"filename":"docs/old.md","previous_filename":"go.mod"},{"filename":"more\nfiles.md"}]' ;;
+"api repos/example/repo/commits/abc")
+    jq -n --argjson verified "$VERIFIED" --arg message "$MESSAGE" '{author:{login:"dependabot[bot]"},commit:{verification:{verified:$verified},message:$message}}' ;;
+"api repos/example/repo/pulls/42")
+    jq -n --arg sha "$LIVE_SHA" '{state:"open",head:{sha:$sha}}' ;;
+"api repos/example/repo/issues/42/labels"*) exec labels-api "$@" ;;
+*) exit 1 ;;
+esac
+MOCK
+chmod +x "$dir/gh"
+echo '{}' > "$GITHUB_EVENT_PATH"
+echo '[]' > "$LABELS"
+export HEAD_BRANCH=dependabot/go_modules/example HEAD_SHA=abc LIVE_SHA=abc VERIFIED=true
+export MESSAGE=$'Bumps example from 1.0.0 to 2.0.0.\n\n---\nupdated-dependencies:\n- dependency-name: example\n...'
+HEAD_SHA=stale bash scripts/label-ci-head.sh
+if VERIFIED=false bash scripts/label-ci-head.sh; then exit 1; fi
+if LIVE_SHA=moved bash scripts/label-ci-head.sh; then exit 1; fi
+jq -e 'length == 0' "$LABELS" >/dev/null
+bash scripts/label-ci-head.sh
+jq -e 'map(.name) == ["semver:minor"]' "$LABELS" >/dev/null
+export MESSAGE=$'---\nupdated-dependencies:\n- dependency-name: example\n  update-type: version-update:semver-minor\n...'
+bash scripts/label-ci-head.sh
+jq -e 'map(.name) == ["semver:patch"]' "$LABELS" >/dev/null
+echo "PASS workflow_run guards, renamed files, security and routine metadata"
