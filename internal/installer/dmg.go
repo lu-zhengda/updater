@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/lu-zhengda/updater/internal/checker"
@@ -32,7 +33,7 @@ func detachImage(ctx context.Context, runner checker.CmdRunner, target string, d
 		if err == nil {
 			return nil
 		}
-		if ctx.Err() != nil && previous != nil && !exited(err) {
+		if previous != nil && interrupted(ctx, err) {
 			return errors.Join(previous, ctx.Err())
 		}
 		previous = err
@@ -48,9 +49,16 @@ func detachImage(ctx context.Context, runner checker.CmdRunner, target string, d
 	}
 }
 
-func exited(err error) bool {
+func interrupted(ctx context.Context, err error) bool {
+	if ctx.Err() == nil {
+		return false
+	}
 	var exit *exec.ExitError
-	return errors.As(err, &exit) && exit.Exited()
+	if errors.As(err, &exit) {
+		status, ok := exit.Sys().(syscall.WaitStatus)
+		return ok && status.Signal() == syscall.SIGKILL
+	}
+	return errors.Is(err, ctx.Err())
 }
 
 func detachBusy(err error) bool {

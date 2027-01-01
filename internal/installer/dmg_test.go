@@ -205,9 +205,11 @@ func TestDetachImageErrorWhenTimeRunsOut(t *testing.T) {
 	for _, tc := range []struct {
 		name, second string
 		wantBusy     bool
+		wantErr      string
 	}{
-		{"interrupted try keeps the busy answer", "exec sleep 30", true},
-		{"finished try reports its own failure", "sleep 2 & exit 1", false},
+		{"interrupted try keeps the busy answer", "exec sleep 30", true, "exit status 16"},
+		{"finished try reports its own failure", "sleep 2 & exit 1", false, "exit status 1"},
+		{"try ended by another signal reports it", "sleep 2 & kill -TERM $$", false, "signal: terminated"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -238,8 +240,8 @@ func TestDetachImageErrorWhenTimeRunsOut(t *testing.T) {
 				t.Fatalf("err=%v busy=%t calls=%d, want busy %t", err, detachBusy(err), calls, tc.wantBusy)
 			}
 			var exit *exec.ExitError
-			if !tc.wantBusy && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
-				t.Fatalf("err=%v, want the second try's exit status 1", err)
+			if !errors.As(err, &exit) || exit.Error() != tc.wantErr {
+				t.Fatalf("err=%v, want %s", err, tc.wantErr)
 			}
 		})
 	}
