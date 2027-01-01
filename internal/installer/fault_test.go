@@ -494,7 +494,7 @@ func attachVolume(t *testing.T, format string) *faultVolume {
 		if held, err := v.release(time.Second); err != nil {
 			t.Errorf("detach %s: %v", v.detachTarget(), err)
 		} else if held {
-			t.Logf("%s is unmounted but still attached, something holds the device open:\n%s", v.detachTarget(), deviceHolders())
+			reportHeldImage(t, fmt.Sprintf("%s: %s is unmounted but still attached, something holds the device open:\n%s", t.Name(), v.detachTarget(), deviceHolders()))
 		}
 	})
 	v.attach(t)
@@ -561,6 +561,24 @@ func (v *faultVolume) mounted() (bool, error) {
 		return false, err
 	}
 	return root.Dev != parent.Dev, nil
+}
+
+func reportHeldImage(t *testing.T, report string) {
+	t.Helper()
+	t.Log(report)
+	summary := os.Getenv("GITHUB_STEP_SUMMARY")
+	if summary == "" {
+		return
+	}
+	f, err := os.OpenFile(summary, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Logf("step summary: %v", err)
+		return
+	}
+	_, err = fmt.Fprintf(f, "```\n%s\n```\n", report)
+	if err := errors.Join(err, f.Close()); err != nil {
+		t.Logf("step summary: %v", err)
+	}
 }
 
 func deviceHolders() string {
