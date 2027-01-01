@@ -1,0 +1,12 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: "/"
+    schedule:
+      interval: weekly
+    # Keep security updates only. Apply the release label before CI starts.
+    open-pull-requests-limit: 0
+    labels:
+      - dependencies
+      - go
+      - semver:patch
