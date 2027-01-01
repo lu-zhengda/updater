@@ -101,7 +101,7 @@ else
 	tags=$(python3 -c 'import re, sys
 names = set()
 for line in sys.stdin.read().splitlines():
-    if not re.fullmatch(r"[0-9a-f]{40,64}\trefs/tags/\S+", line):
+    if not re.fullmatch(r"([0-9a-f]{40}|[0-9a-f]{64})\trefs/tags/[!-~]+", line):
         raise SystemExit("git ls-remote gave a line that is not a tag: %r" % line[:200])
     name = line.split("refs/tags/", 1)[1]
     if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", name):
@@ -123,7 +123,7 @@ if isinstance(data, dict):
     raise SystemExit(data.get("message") or "releases response was not a list")
 names = [item["tag_name"] for item in data]
 for name in names:
-    if not re.fullmatch(r"\S+", name):
+    if not re.fullmatch(r"[!-~]+", name):
         raise SystemExit("GitHub gave a release with a bad tag name: %r" % name[:200])
 print("\n".join(names))' <"$tmp/releases")
 	if [ -z "$releases" ]; then
