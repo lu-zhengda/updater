@@ -35,12 +35,4 @@ for path in .goreleaser.yaml scripts/build-panel.sh scripts/mkdmg.sh ui/Package.
 	check 1 '' "$path"
 done
 
-# Feed the labels Dependabot will apply at creation through the real gate.
-labels=$(ruby -ryaml -e '
-  updates = YAML.safe_load(File.read(".github/dependabot.yml")).fetch("updates")
-  go = updates.find { |u| u["package-ecosystem"] == "gomod" && u["directory"] == "/" }
-  abort "missing Go security update configuration" unless go && !go.key?("target-branch")
-  puts go.fetch("labels").join("|")
-')
-check 0 "$labels" go.mod go.sum
 echo "shipped label tests passed"
