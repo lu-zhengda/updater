@@ -13,6 +13,8 @@ permissions:
   pull-requests: write
 
 concurrency:
+  # A delayed run for a stale SHA must not evict the live head.
+  queue: max
   group: dependabot-label-${{ github.event.workflow_run.head_branch }}
 
 jobs:

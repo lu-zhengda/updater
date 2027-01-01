@@ -18,11 +18,11 @@ shipped=$(gh api --paginate "$repo/pulls/$number/files" |
     bash scripts/shipped-files.sh)
 update_type=
 if [[ $shipped == true ]]; then
-    # The metadata action needs a pull_request event. Read the signed commit
-    # here and let CI independently verify the result with fetch-metadata.
-    update_type=$(gh api "$repo/commits/$HEAD_SHA" |
-        jq -er '. | select(.author.login == "dependabot[bot]" and .commit.verification.verified == true) | .commit.message' |
-        ruby scripts/dependabot-update-type.rb)
+    # Match fetch-metadata: an update-branch merge can follow the signed bump.
+    message=$(gh api "$repo/pulls/$number/commits?per_page=1" |
+        jq -er '.[0] | if .author.login == "dependabot[bot]" and .commit.verification.verified == true
+            then .commit.message else error("Expected a verified Dependabot commit") end')
+    update_type=$(ruby scripts/dependabot-update-type.rb <<<"$message")
 fi
 gh api "$repo/pulls/$number" | jq -e --arg sha "$HEAD_SHA" '.state == "open" and .head.sha == $sha' >/dev/null
 export SHIPPED="$shipped" UPDATE_TYPE="$update_type"

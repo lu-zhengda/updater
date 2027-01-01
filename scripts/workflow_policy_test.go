@@ -47,10 +47,11 @@ func TestWorkflowTriggers(t *testing.T) {
 				t.Errorf("%s: GitHub policy blocks %s", name, blocked)
 			}
 		}
-		if name == "release.yml" || name == "release-on-merge.yml" {
+		switch name {
+		case "release.yml", "release-on-merge.yml", "dependabot-label.yml":
 			var concurrency struct{ Queue string }
 			if err := workflow.Concurrency.Decode(&concurrency); err != nil || concurrency.Queue != "max" {
-				t.Errorf("%s: release runs require queue: max", name)
+				t.Errorf("%s: expected queue: max", name)
 			}
 		}
 	}

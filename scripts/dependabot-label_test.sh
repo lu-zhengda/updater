@@ -77,8 +77,8 @@ case "$*" in
     echo '[{"number":42,"state":"open","user":{"login":"dependabot[bot]"},"base":{"ref":"main"},"head":{"repo":{"full_name":"example/repo"},"ref":"dependabot/go_modules/example","sha":"abc"}}]' ;;
 "api --paginate repos/example/repo/pulls/42/files")
     echo '[{"filename":"docs/old.md","previous_filename":"go.mod"},{"filename":"more\nfiles.md"}]' ;;
-"api repos/example/repo/commits/abc")
-    jq -n --argjson verified "$VERIFIED" --arg message "$MESSAGE" '{author:{login:"dependabot[bot]"},commit:{verification:{verified:$verified},message:$message}}' ;;
+"api repos/example/repo/pulls/42/commits?per_page=1")
+    jq -n --argjson verified "$VERIFIED" --arg message "$MESSAGE" '[{author:{login:"dependabot[bot]"},commit:{verification:{verified:$verified},message:$message}}]' ;;
 "api repos/example/repo/pulls/42")
     jq -n --arg sha "$LIVE_SHA" '{state:"open",head:{sha:$sha}}' ;;
 "api repos/example/repo/issues/42/labels"*) exec labels-api "$@" ;;
@@ -91,7 +91,8 @@ echo '[]' > "$LABELS"
 export HEAD_BRANCH=dependabot/go_modules/example HEAD_SHA=abc LIVE_SHA=abc VERIFIED=true
 export MESSAGE=$'Bumps example from 1.0.0 to 2.0.0.\n\n---\nupdated-dependencies:\n- dependency-name: example\n...'
 HEAD_SHA=stale bash scripts/label-ci-head.sh
-if VERIFIED=false bash scripts/label-ci-head.sh; then exit 1; fi
+if VERIFIED=false bash scripts/label-ci-head.sh 2>"$dir/error"; then exit 1; fi
+grep -q 'Expected a verified Dependabot commit' "$dir/error"
 if LIVE_SHA=moved bash scripts/label-ci-head.sh; then exit 1; fi
 jq -e 'length == 0' "$LABELS" >/dev/null
 bash scripts/label-ci-head.sh
@@ -100,3 +101,20 @@ export MESSAGE=$'---\nupdated-dependencies:\n- dependency-name: example\n  updat
 bash scripts/label-ci-head.sh
 jq -e 'map(.name) == ["semver:patch"]' "$LABELS" >/dev/null
 echo "PASS workflow_run guards, renamed files, security and routine metadata"
+
+for title in 'Bumps example from v1 to v2 in /ui.' 'Update example requirement from ~> 1.2 to ~> 2.0'; do
+    result=$(printf '%s\r\n---\r\nupdated-dependencies:\r\n- dependency-name: example\r\n  dependency-version: 2026-01-01\r\n...\r\n' "$title" | ruby scripts/dependabot-update-type.rb)
+    [[ $result == version-update:semver-major ]]
+done
+result=$(ruby scripts/dependabot-update-type.rb <<'MESSAGE'
+Updates `small` from 1.0 to 1.1
+Updates `large` from v1 to v2
+---
+updated-dependencies:
+- dependency-name: small
+- dependency-name: large
+...
+MESSAGE
+)
+[[ $result == version-update:semver-major ]]
+echo "PASS security update formats and grouped major"

@@ -1,9 +1,12 @@
 # actionlint 1.7.12 predates GitHub's queue: max. Scope the exception to
-# the two release entry points that share this queue.
+# workflows covered by TestWorkflowTriggers.
 paths:
   .github/workflows/release.yml:
     ignore:
       - '^unexpected key "queue" for "concurrency" section\.'
   .github/workflows/release-on-merge.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\.'
+  .github/workflows/dependabot-label.yml:
     ignore:
       - '^unexpected key "queue" for "concurrency" section\.'
