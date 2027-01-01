@@ -55,6 +55,8 @@ func TestFaultToolOutlivesCommand(t *testing.T) {
 		hold    = `while [ ! -e "$3/go" ]; do sleep 0.05; done; `
 		done    = `; touch "$3/finished"`
 		restore = `mv "$3/Aside.app" "$1"`
+		// platform: kill returns before the process is gone, so Updater could still finish its update.
+		gone = `; while [ $(ps -o ppid= -p $$) -eq $PPID ]; do sleep 0.05; done`
 	)
 	caskroom := func(s *sandbox) string {
 		return filepath.Join(s.plan.Root, "Caskroom", "fixture", "1.0", "Fixture.app")
@@ -80,7 +82,7 @@ func TestFaultToolOutlivesCommand(t *testing.T) {
 		"missing app, brew works":     {remove, `(` + hold + `cp -R "$2" "$1"` + done + `) >/dev/null 2>&1 & exit 0`, false, false},
 		"copied app, brew works":      {func(*sandbox) {}, `rm -rf "$1"; (` + hold + `cp -R "$2" "$1"` + done + `) >/dev/null 2>&1 & exit 0`, false, false},
 		"copied app, brew fails":      {func(*sandbox) {}, `rm -rf "$1"; (` + hold + `cp -R "$2" "$1"` + done + `) >/dev/null 2>&1 & exit 1`, false, false},
-		"system installer":            {remove, `"$3/installer" wait >/dev/null 2>&1 3>&- & echo $! > "$3/installer.pid"; (` + hold + `kill -9 $(cat "$3/installer.pid"); cp -R "$2" "$1"` + done + `) >/dev/null 2>&1 3>&- & kill -9 $PPID`, true, false},
+		"system installer":            {remove, `"$3/installer" wait >/dev/null 2>&1 3>&- & echo $! > "$3/installer.pid"; (` + hold + `kill -9 $(cat "$3/installer.pid"); cp -R "$2" "$1"` + done + `) >/dev/null 2>&1 3>&- & exec 3>&-; kill -9 $PPID` + gone, true, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

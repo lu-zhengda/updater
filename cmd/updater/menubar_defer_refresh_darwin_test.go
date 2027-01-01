@@ -71,7 +71,6 @@ type refreshDeferredHarness struct {
 	discoverMode *string
 	stopRunning  func()
 	stopWatch    func(t *testing.T, timeout time.Duration)
-	pid          int
 }
 
 func waitDeferredWatcherIdle(t *testing.T, m *menubarApp, stopWatch func(*testing.T, time.Duration), timeout time.Duration) {
@@ -143,6 +142,13 @@ func startTestDeferredWatcher(t *testing.T, m *menubarApp) func(*testing.T, time
 
 func newRefreshDeferredHarness(t *testing.T, failInstallErr error) *refreshDeferredHarness {
 	t.Helper()
+	h := newUnwatchedDeferredHarness(t, failInstallErr)
+	h.watch(t)
+	return h
+}
+
+func newUnwatchedDeferredHarness(t *testing.T, failInstallErr error) *refreshDeferredHarness {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("UPDATER_AGENT_MODE", "0")
 	resetBackgroundAdminPkgCache(t)
@@ -212,7 +218,6 @@ func newRefreshDeferredHarness(t *testing.T, failInstallErr error) *refreshDefer
 
 	pid, stopRunning := startBundleProcess(t, runningPath)
 	m := &menubarApp{notified: map[string]string{}, quitWake: make(chan struct{}, 1)}
-	stopWatch := startTestDeferredWatcher(t, m)
 
 	m.refresh()
 	m.mu.Lock()
@@ -233,9 +238,12 @@ func newRefreshDeferredHarness(t *testing.T, failInstallErr error) *refreshDefer
 		discoverMu:   &discoverMu,
 		discoverMode: &discoverMode,
 		stopRunning:  stopRunning,
-		stopWatch:    stopWatch,
-		pid:          pid,
 	}
+}
+
+func (h *refreshDeferredHarness) watch(t *testing.T) {
+	t.Helper()
+	h.stopWatch = startTestDeferredWatcher(t, h.m)
 }
 
 func (h *refreshDeferredHarness) waitAfterQuit(t *testing.T, _ bool) {
@@ -547,7 +555,7 @@ func TestMenubarDeferredNotPreservedWhenConclusiveOrInvalidated(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newRefreshDeferredHarness(t, nil)
+			h := newUnwatchedDeferredHarness(t, nil)
 			tc.mutateAndRefresh(t, h)
 
 			if tc.expectDeferredZero {
@@ -559,6 +567,7 @@ func TestMenubarDeferredNotPreservedWhenConclusiveOrInvalidated(t *testing.T) {
 				}
 			}
 
+			h.watch(t)
 			h.waitAfterQuit(t, false)
 
 			entries, err := history.List(history.DefaultPath())

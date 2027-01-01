@@ -496,6 +496,7 @@ func attachVolume(t *testing.T, format string) *faultVolume {
 		if held, err := v.release(time.Second); err != nil {
 			t.Errorf("detach %s: %v", v.detachTarget(), err)
 		} else if held {
+			heldImages.Store(v.image, true)
 			reportHeldImage(t, fmt.Sprintf("%s: %s is unmounted but still attached, something holds the device open:\n%s", t.Name(), v.detachTarget(), v.holders()))
 		}
 	})

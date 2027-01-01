@@ -181,11 +181,9 @@ func TestReadBundleVersionDMG(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), versionPlist(t, "com.example.app", "1.1.33", plist.BinaryFormat), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dmg := filepath.Join(root, "test.dmg")
 	runner := &checker.RealCmdRunner{}
-	if _, err := runner.Run(ctx, "hdiutil", "create", "-srcfolder", source, "-format", "UDZO", "-volname", "Updater version test", dmg); err != nil {
-		t.Fatal(err)
-	}
+	dmg := filepath.Join(root, "test.dmg")
+	hdiutil(t, "convert", "-quiet", plainImage(t, source), "-format", "UDZO", "-o", dmg)
 	data, err := os.ReadFile(dmg)
 	if err != nil {
 		t.Fatal(err)
