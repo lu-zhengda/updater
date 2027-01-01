@@ -17,8 +17,9 @@ publish() {
 }
 cask() { sed -n 's/^  version "\(.*\)"$/\1/p' "$clone/Casks/updater.rb"; }
 origin=$tmp/tap-origin
-git init -q "$origin" && publish "$origin" 1.0.0 || exit 1
-for name in behind offline local-work branch deleted ignored password slow; do
+git init -q "$origin" && mkdir "$origin/Casks" && printf 'old\n' >"$origin/Casks/old" &&
+	publish "$origin" 1.0.0 || exit 1
+for name in behind offline local-work branch deleted ignored password slow during; do
 	git clone -q "$origin" "$tmp/tap-$name" || exit 1
 done
 
@@ -58,8 +59,8 @@ stale() {
 	grep -q "tap is behind the release" "$work/log" &&
 		[ "$(git -C "$clone" rev-parse HEAD; git -C "$clone" status --porcelain --ignored)" = "$before" ]
 }
-printf 'upstream\n' >"$origin/notes" || exit 1
-git -C "$origin" add notes && fixture_git -C "$origin" commit -qm notes || exit 1
+printf 'upstream\n' >"$origin/notes" && printf 'changed\n' >"$origin/Casks/old" || exit 1
+git -C "$origin" add notes Casks && fixture_git -C "$origin" commit -qm notes || exit 1
 
 clone=$tmp/tap-branch
 git -C "$clone" checkout -q -b mine --track "$(git -C "$clone" symbolic-ref --short refs/remotes/origin/HEAD)" || exit 1
@@ -73,6 +74,13 @@ clone=$tmp/tap-ignored
 printf 'notes\n' >>"$clone/.git/info/exclude" && printf 'mine\n' >"$clone/notes" || exit 1
 stale && [ "$(cat "$clone/notes")" = mine ] || exit 1
 
+# Work that starts while the fetch runs is found too.
+clone=$tmp/tap-during
+git -C "$clone" config remote.origin.uploadpack "rm '$clone/Casks/old'; git-upload-pack"
+if refresh_tap 2>"$work/log"; then exit 1; fi
+grep -q "git fetch exit=0" "$work/log" && grep -q "has local changes" "$work/log" || exit 1
+[ ! -e "$clone/Casks/old" ] && [ "$(cask)" = 1.0.0 ] || exit 1
+
 # A fetch that asks for a password fails without asking.
 clone=$tmp/tap-password
 cat >"$tmp/askpass" <<ASKPASS
@@ -84,6 +92,7 @@ cat >"$tmp/server.py" <<'SERVER'
 import http.server, sys
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        open(sys.argv[2], "a").write("401\n")
         self.send_response(401)
         self.send_header("WWW-Authenticate", "Basic realm=test")
         self.send_header("Content-Length", "0")
@@ -96,16 +105,17 @@ import os
 os.rename(sys.argv[1] + ".new", sys.argv[1])
 server.serve_forever()
 SERVER
-python3 "$tmp/server.py" "$tmp/port" &
+python3 "$tmp/server.py" "$tmp/port" "$tmp/served" &
 server=$!
 trap 'kill "$server" 2>/dev/null' EXIT
 i=0
 while [ ! -f "$tmp/port" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+[ -s "$tmp/port" ] || exit 1
 git -C "$clone" remote set-url origin "http://127.0.0.1:$(cat "$tmp/port")/tap.git" || exit 1
 git -C "$clone" config core.askPass "$tmp/askpass"
 git -C "$clone" config credential.helper "!$tmp/askpass"
 ( GIT_ASKPASS=$tmp/askpass; SSH_ASKPASS=$tmp/askpass; export GIT_ASKPASS SSH_ASKPASS; stale ) || exit 1
-grep -q "git fetch exit=128" "$work/log" && [ ! -e "$tmp/asked" ] || exit 1
+grep -q "git fetch exit=128" "$work/log" && [ -s "$tmp/served" ] && [ ! -e "$tmp/asked" ] || exit 1
 
 # A fetch over the limit ends, and so does the helper it started.
 clone=$tmp/tap-slow

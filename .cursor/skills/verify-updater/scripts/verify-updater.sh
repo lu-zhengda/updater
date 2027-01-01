@@ -1077,6 +1077,11 @@ refresh_tap() {
 		say "lu-zhengda/tap is not checked out for Homebrew; run: brew tap lu-zhengda/tap"
 		return 1
 	fi
+	# The fetch changes no files and can take a minute, so look for local work
+	# after it, right before the merge.
+	run_to "$work/tap-fetch" fetch_tap "$tap"
+	say "git fetch exit=$run_to_status in $tap"
+	say_file "$work/tap-fetch.err"
 	branch=$(git -C "$tap" symbolic-ref --quiet --short HEAD || true)
 	default=$(git -C "$tap" symbolic-ref --quiet --short refs/remotes/origin/HEAD || true)
 	changes=$(git -C "$tap" status --porcelain 2>&1) || changes="git status failed: $changes"
@@ -1084,15 +1089,10 @@ refresh_tap() {
 		say "not updating $tap: it is on '$branch', not on the default branch '$default'"
 	elif [ -n "$changes" ]; then
 		say "not updating $tap: it has local changes"
-	else
-		run_to "$work/tap-fetch" fetch_tap "$tap"
-		say "git fetch exit=$run_to_status in $tap"
-		say_file "$work/tap-fetch.err"
-		if [ "$run_to_status" -eq 0 ]; then
-			run_to "$work/tap-merge" git -C "$tap" merge --ff-only --no-overwrite-ignore --quiet "$default"
-			say "git merge --ff-only exit=$run_to_status"
-			say_file "$work/tap-merge.err"
-		fi
+	elif [ "$run_to_status" -eq 0 ]; then
+		run_to "$work/tap-merge" git -C "$tap" merge --ff-only --no-overwrite-ignore --quiet "$default"
+		say "git merge --ff-only exit=$run_to_status"
+		say_file "$work/tap-merge.err"
 	fi
 	tap_version=$(awk -F'"' '$1 ~ /version / { print $2; exit }' "$tap/Casks/updater.rb" 2>/dev/null || true)
 	say "brew tap cask version=$tap_version release=$version"
