@@ -408,19 +408,28 @@ Neither strategy can distinguish releases with identical bundle versions.
 
 ## Build From Source
 
-Requires Go `1.27.3+`.
+Use Go `1.27.3+` and a Swift 6.2 toolchain with the macOS 26 SDK.
+
+Clone the repository and build the app bundle.
 
 ```sh
 git clone https://github.com/lu-zhengda/updater.git
 cd updater
-make panel
-make install PREFIX=~/.local
+make app
+./Updater.app/Contents/MacOS/updater --version
 ```
 
-If needed, add to `PATH`:
+`make install-app` replaces the copy in Applications and launches the new build.
+Local builds use an ad-hoc identity, so macOS may ask for App Management
+permission again after a rebuild. Release signing and notarization run in GitHub Actions.
+
+For CLI development, keep the binary with its Swift library. A standalone
+`make install` copies only the executable. To run from the source tree, use
 
 ```sh
-export PATH="$HOME/.local/bin:$PATH"
+make panel
+make build
+DYLD_LIBRARY_PATH="$PWD/cmd/updater/panelib" ./updater --version
 ```
 
 If building from source and you want Mac App Store checks, install `mas`:

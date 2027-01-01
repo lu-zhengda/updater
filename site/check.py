@@ -9,7 +9,8 @@ from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parent / "public"
 HOME = "https://lu-zhengda.github.io/updater/"
-LATEST = "https://github.com/lu-zhengda/updater/releases/latest"
+REPO = "https://github.com/lu-zhengda/updater"
+LATEST = REPO + "/releases/latest"
 
 
 def require(condition, message):
@@ -77,12 +78,21 @@ for file in ROOT.rglob("*"):
             for key in ("href", "src"):
                 if key in attrs:
                     check_link(attrs[key], base)
+            if "srcset" in attrs:
+                for candidate in attrs["srcset"].split(","):
+                    check_link(candidate.strip().split(" ")[0], base)
+            if tag == "meta" and attrs.get("name", "").lower() == "robots":
+                directives = re.split(r"[,\s]+", attrs.get("content", "").lower())
+                require(not {"none", "noindex"}.intersection(directives), "Indexing blocked")
             if tag == "img":
                 require(attrs.get("src") and "alt" in attrs, "Image needs src and alt")
 
 page = Page()
 html = (ROOT / "index.html").read_text()
 page.feed(html)
+links = {a.get("href") for tag, a in page.tags if tag == "a"}
+for template in ("feedback", "bug", "feature"):
+    require(f"{REPO}/issues/new?template={template}.md" in links, f"Missing {template} link")
 require(page.text.get("title", "").strip(), "Missing title")
 require(page.value("link", "rel", "canonical", "href") == HOME, "Wrong canonical")
 for rel in ("icon", "stylesheet"):
@@ -95,7 +105,8 @@ require(page.value("meta", "property", "og:url", "content") == HOME, "Wrong og:u
 for key, name in (("property", "og:image"), ("name", "twitter:image")):
     require(page.value("meta", key, name, "content") == HOME + "share.png", f"Wrong {name}")
 png = (ROOT / "share.png").read_bytes()
-require(png.startswith(b"\x89PNG\r\n\x1a\n") and struct.unpack(">II", png[16:24]) == (1200, 630),
+require(png.startswith(b"\x89PNG\r\n\x1a\n") and png.endswith(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82")
+        and struct.unpack(">II", png[16:24]) == (1200, 630),
         "Expected 1200x630 PNG")
 require(page.value("a", "class", "download", "href") == LATEST, "Wrong download link")
 require("brew install --cask lu-zhengda/tap/updater" in html, "Wrong Homebrew command")
@@ -105,6 +116,7 @@ require(app and app["@type"] == "SoftwareApplication" and app["url"] == HOME
         and app["offers"]["price"] == 0, "Invalid SoftwareApplication")
 sitemap = ElementTree.parse(ROOT / "sitemap.xml")
 require(sitemap.findtext("{*}url/{*}loc") == HOME, "Sitemap must list canonical URL")
-require("Sitemap: " + HOME + "sitemap.xml" in (ROOT / "robots.txt").read_text().splitlines(),
-        "Wrong sitemap in robots.txt")
+robots = (ROOT / "robots.txt").read_text().splitlines()
+require(robots == ["User-agent: *", "Allow: /", "Sitemap: " + HOME + "sitemap.xml"],
+        "Expected public robots.txt with canonical sitemap")
 print("Site OK: links, assets, metadata, download, sitemap and robots")

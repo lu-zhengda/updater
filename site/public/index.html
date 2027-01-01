@@ -13,12 +13,12 @@
   <meta property="og:description" content="Update apps from your menu bar or Terminal. Free and open source for macOS 26 and later.">
   <meta property="og:url" content="https://lu-zhengda.github.io/updater/">
   <meta property="og:image" content="https://lu-zhengda.github.io/updater/share.png">
-  <meta property="og:image:alt" content="Updater for Mac showing three available updates in the menu bar panel.">
+  <meta property="og:image:alt" content="Updater for Mac showing four available updates in the menu bar panel.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Updater for Mac">
   <meta name="twitter:description" content="Check Homebrew, Mac App Store, Sparkle and GitHub Releases in one place.">
   <meta name="twitter:image" content="https://lu-zhengda.github.io/updater/share.png">
-  <meta name="twitter:image:alt" content="Updater panel with three updates and an Update All button.">
+  <meta name="twitter:image:alt" content="Updater panel with four updates and an Update All button.">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -52,7 +52,7 @@
         </a>
         <small>Free and open source · macOS 26 or later</small>
       </div>
-      <img class="panel" src="panel.png" width="340" height="314" alt="Updater lists new versions of Cursor, Grok Bot and tesseract. A warning flags apps it couldn’t check.">
+      <img class="panel" src="panel.png" width="340" height="359" alt="Updater lists new versions of ChatGPT, Cursor, Grok Bot and tesseract. A warning flags apps it couldn’t check.">
     </div>
     <section class="install">
       <h2>Get started</h2>
@@ -68,7 +68,7 @@
         <h3>Pick what changes</h3>
         <p>Compare versions before you install. Right-click to pin an app to its current version or ignore it entirely. Updater checks daily by default. Automatic installation is off until you turn it on.</p>
         <h3>Keep each app with its original source</h3>
-        <p>Homebrew manages its own apps, and App Store updates go through Apple. For direct downloads, Updater checks the developer’s signature, notarization and app identity. It also verifies release checksums for GitHub downloads.</p>
+        <p>Homebrew manages its own apps, and App Store updates go through Apple. For direct downloads, Updater checks the developer’s signature, notarization and app identity. It also verifies checksums when GitHub provides them.</p>
         <h3>Take the same checks into Terminal</h3>
         <p>The Homebrew install includes a command-line tool. Run <code>updater check</code> for a list or <code>updater check --json</code> for scripts. It also checks tools installed with npm, pnpm, pipx, uv and Cargo.</p>
       </div>
@@ -86,7 +86,7 @@
         </details>
         <details>
           <summary>What permissions will macOS ask for?</summary>
-          <p>Allow notifications if you want update alerts. App Store updates and some installers may require administrator approval.</p>
+          <p>Allow notifications if you want update alerts. App Store updates and some installers may require administrator approval. If macOS blocks an app replacement, check System Settings → Privacy &amp; Security → App Management for Updater or your terminal app.</p>
         </details>
         <details>
           <summary>What information leaves my Mac?</summary>
