@@ -32,7 +32,7 @@ func detachImage(ctx context.Context, runner checker.CmdRunner, target string, d
 		if err == nil {
 			return nil
 		}
-		if ctx.Err() != nil && previous != nil {
+		if ctx.Err() != nil && previous != nil && !exited(err) {
 			return errors.Join(previous, ctx.Err())
 		}
 		previous = err
@@ -46,6 +46,11 @@ func detachImage(ctx context.Context, runner checker.CmdRunner, target string, d
 		case <-time.After(time.Duration(attempt) * delay):
 		}
 	}
+}
+
+func exited(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.Exited()
 }
 
 func detachBusy(err error) bool {

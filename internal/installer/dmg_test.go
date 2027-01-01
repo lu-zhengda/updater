@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -200,17 +201,46 @@ func TestDetachImageStopsWaitingWhenCanceled(t *testing.T) {
 	}
 }
 
-func TestDetachImageKeepsBusyWhenTimeRunsOut(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	calls := 0
-	runner := bundleVersionRunner(func(context.Context, string, ...string) ([]byte, error) {
-		if calls++; calls == 1 {
-			return nil, errors.New("Resource busy")
-		}
-		cancel()
-		return nil, errors.New("signal: killed")
-	})
-	if err := detachImage(ctx, runner, "/dev/disk9", 0); !detachBusy(err) || !errors.Is(err, context.Canceled) || calls != 2 {
-		t.Fatalf("err=%v calls=%d", err, calls)
+func TestDetachImageErrorWhenTimeRunsOut(t *testing.T) {
+	for _, tc := range []struct {
+		name, second string
+		wantBusy     bool
+	}{
+		{"interrupted try keeps the busy answer", "exec sleep 30", true},
+		{"finished try reports its own failure", "sleep 2 & exit 1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			second := filepath.Join(dir, "second")
+			script := fmt.Sprintf("#!/bin/sh\n[ -e '%s' ] || { touch '%s'; exit 16; }\ntouch '%s.started'\n%s\n", second, second, second, tc.second)
+			if err := os.WriteFile(filepath.Join(dir, "hdiutil"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+":/usr/bin:/bin")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			real := &checker.RealCmdRunner{}
+			calls := 0
+			runner := bundleVersionRunner(func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				if calls++; calls == 2 {
+					go func() {
+						for !exists(second + ".started") {
+							time.Sleep(5 * time.Millisecond)
+						}
+						time.Sleep(500 * time.Millisecond)
+						cancel()
+					}()
+				}
+				return real.Run(ctx, name, args...)
+			})
+			err := detachImage(ctx, runner, "/dev/disk9", time.Millisecond)
+			if err == nil || ctx.Err() == nil || calls != 2 || detachBusy(err) != tc.wantBusy {
+				t.Fatalf("err=%v busy=%t calls=%d, want busy %t", err, detachBusy(err), calls, tc.wantBusy)
+			}
+			var exit *exec.ExitError
+			if !tc.wantBusy && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+				t.Fatalf("err=%v, want the second try's exit status 1", err)
+			}
+		})
 	}
 }
