@@ -3,7 +3,7 @@ name: Dependabot release label
 on:
   pull_request_target:
     branches: [main]
-    types: [opened, reopened, synchronize, unlabeled]
+    types: [opened, reopened, synchronize, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -16,6 +16,7 @@ jobs:
   label:
     if: github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       # Only the trusted base supplies executable code to this job.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,9 +38,11 @@ jobs:
       - uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
         if: steps.changes.outputs.shipped == 'true'
         id: metadata
-      - name: Apply release label
+      - name: Apply and verify release label
         env:
           GH_TOKEN: ${{ github.token }}
           SHIPPED: ${{ steps.changes.outputs.shipped }}
           UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
-        run: bash scripts/dependabot-label.sh apply
+        run: |
+          bash scripts/dependabot-label.sh apply
+          bash scripts/dependabot-label.sh verify

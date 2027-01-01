@@ -28,15 +28,15 @@ apply)
 	;;
 verify)
 	# The opening event predates the write. Token-generated labels need not retrigger CI.
-	for _ in {1..30}; do
+	# The workflow job timeout bounds this wait, including any runner queue delay.
+	while true; do
 		labels=$(live_labels)
 		if jq -e --arg label "$label" '[.[].name | select(. == "semver:patch" or . == "semver:minor" or . == "semver:major")] == (if $label == "" then [] else [$label] end)' <<< "$labels" >/dev/null; then
 			exit 0
 		fi
-		sleep 3
+		echo "Waiting for ${label:-no release label} on Dependabot PR #$number" >&2
+		sleep 15
 	done
-	echo "::error::Expected ${label:-no release label} on Dependabot PR #$number" >&2
-	exit 1
 	;;
 *) exit 2 ;;
 esac

@@ -37,7 +37,7 @@ check() {
 	bash scripts/dependabot-label.sh apply
 	jq -e --arg expected "$expected" 'map(.name) | sort == (["dependencies",$expected] | map(select(length > 0)))' "$LABELS" >/dev/null
 	bash scripts/dependabot-label.sh verify
-	jq -n --slurpfile labels "$LABELS" '{pull_request:{labels:$labels[0]}}' > "$GITHUB_EVENT_PATH"
+	jq -n --slurpfile labels "$LABELS" '{number:42,pull_request:{labels:$labels[0]}}' > "$GITHUB_EVENT_PATH"
 	printf '%s\0' "$@" | bash scripts/check-shipped-label.sh
 	echo "PASS $kind $ecosystem $bump -> ${expected:-no release label}"
 }
@@ -50,3 +50,19 @@ check gomod routine major semver:minor go.mod
 check swift security major semver:minor ui/Package.resolved
 check swift routine minor semver:patch ui/Package.swift
 check mixed routine patch semver:patch .github/workflows/ci.yml go.sum
+
+# A queued label job can outlast the old 30-read cutoff. Simulate elapsed
+# intervals without making the suite sleep.
+cat > "$dir/sleep" <<'MOCK'
+#!/bin/bash
+set -eu
+echo tick >> "$LABELS.ticks"
+[[ $(wc -l < "$LABELS.ticks") -le 31 ]] || exit 1
+if [[ $(wc -l < "$LABELS.ticks") -eq 31 ]]; then
+	echo '[{"name":"semver:patch"}]' > "$LABELS"
+fi
+MOCK
+chmod +x "$dir/sleep"
+echo '[]' > "$LABELS"
+SHIPPED=true UPDATE_TYPE=version-update:semver-patch bash scripts/dependabot-label.sh verify
+echo "PASS delayed release label"
