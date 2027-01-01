@@ -9,6 +9,12 @@ on:
     branches: [main]
     paths: ['site/**', '.github/workflows/site.yml']
 
+# Serialize the whole publish pipeline so an older check cannot deploy last.
+# PR refs get separate groups and never cancel a main deployment.
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -72,7 +78,6 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    concurrency: pages
     steps:
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
