@@ -102,7 +102,7 @@ else
 names = set()
 for line in filter(None, sys.stdin.read().split("\n")):
     if not re.fullmatch(r"([0-9a-f]{40}|[0-9a-f]{64})\trefs/tags/[!-~]+", line):
-        raise SystemExit("git ls-remote gave a line that is not a tag: %r" % line[:200])
+        raise SystemExit("FAIL: git ls-remote gave a line that is not a tag: %r" % line[:200])
     name = line.split("refs/tags/", 1)[1]
     if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", name):
         names.add(name)
@@ -118,13 +118,27 @@ print("\n".join(sorted(names)))' <"$tmp/tags")
 	fi
 	read_with_retry "the GitHub Releases of $repo" "$tmp/releases" get_releases
 	releases=$(python3 -c 'import json, re, sys
-data = json.load(sys.stdin)
+
+def reject(what):
+    raise ValueError(what)
+
+def unique(pairs):
+    keys = [key for key, _ in pairs]
+    return dict(pairs) if len(set(keys)) == len(keys) else reject("repeated key")
+
+try:
+    data = json.loads(sys.stdin.buffer.read().decode("utf-8"),
+                      object_pairs_hook=unique, parse_constant=reject)
+except ValueError as err:
+    raise SystemExit("FAIL: the GitHub Releases answer is not valid JSON: %s" % err)
 if isinstance(data, dict):
-    raise SystemExit(data.get("message") or "releases response was not a list")
-names = [item["tag_name"] for item in data]
+    raise SystemExit("FAIL: GitHub Releases: %s" % data.get("message", "the answer is not a list"))
+if not isinstance(data, list):
+    raise SystemExit("FAIL: GitHub Releases: the answer is not a list")
+names = [item.get("tag_name") if isinstance(item, dict) else None for item in data]
 for name in names:
-    if not re.fullmatch(r"[!-~]+", name):
-        raise SystemExit("GitHub gave a release with a bad tag name: %r" % name[:200])
+    if not isinstance(name, str) or not re.fullmatch(r"[!-~]+", name):
+        raise SystemExit("FAIL: GitHub gave a release with a bad tag name: %r" % (name,))
 print("\n".join(names))' <"$tmp/releases")
 	if [ -z "$releases" ]; then
 		fail "could not read GitHub Releases for $repo"

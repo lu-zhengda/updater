@@ -123,6 +123,9 @@ live() {
 		cat "$stub/out" "$stub/err" >&2
 		fail "$name"
 	fi
+	if [ "$5" -ne 0 ] && grep -F "every tag has" "$stub/out" >/dev/null; then
+		fail "$name also reported a pass"
+	fi
 	echo "ok: $name"
 }
 
@@ -149,8 +152,22 @@ RELEASES_JSON='[{"tag_name":"v0.24.0\nv0.23.9"},{"tag_name":"v0.24.2"}]'
 live bad-release-name 0 0 "v0.23.9 $all" 1 "bad tag name" 1 1
 RELEASES_JSON='[{"tag_name":"v0.24.0"},{"tag_name":"v0.23.9\u0000"},{"tag_name":"v0.24.2"}]'
 live nul-in-release-name 0 0 "v0.23.9 $all" 1 "bad tag name" 1 1
+RELEASES_JSON='[{"tag_name":"v0.24.0"},{"tag_name":"v0.23.8","tag_name":"v0.23.9"},{"tag_name":"v0.24.2"}]'
+live repeated-tag-name 0 0 "v0.23.9 $all" 1 "not valid JSON: repeated key" 1 1
+RELEASES_JSON='[{"tag_name":"v0.24.0","id":NaN},{"tag_name":"v0.24.2"}]'
+live not-a-json-number 0 0 "$all" 1 "not valid JSON: NaN" 1 1
 RELEASES_JSON='[{"tag_name":"v0.24.0"},'
-live cut-off-json 0 0 "$all" 1 "JSONDecodeError" 1 1
+live cut-off-json 0 0 "$all" 1 "not valid JSON" 1 1
+RELEASES_JSON='<html>busy</html>'
+live html-answer 0 0 "$all" 1 "not valid JSON" 1 1
+RELEASES_JSON=
+live empty-answer 0 0 "$all" 1 "not valid JSON" 1 1
+RELEASES_JSON='"v0.24.0"'
+live not-a-list 0 0 "$all" 1 "not a list" 1 1
+RELEASES_JSON='{"message":"Bad credentials"}'
+live error-object 0 0 "$all" 1 "Bad credentials" 1 1
+RELEASES_JSON='[{"tag_name":"v0.24.0"},{"tag_name":"v0.24.2"},{"name":"v0.24.1"}]'
+live release-without-tag 0 0 "$all" 1 "bad tag name: None" 1 1
 RELEASES_JSON=$good_json
 
 GIT_HANGS=1 ORPHAN_TRY_LIMIT=2
