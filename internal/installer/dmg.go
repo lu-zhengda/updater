@@ -21,6 +21,7 @@ const (
 )
 
 func detachImage(ctx context.Context, runner checker.CmdRunner, target string, delay time.Duration) error {
+	var previous error
 	for attempt := 1; ; attempt++ {
 		args := []string{"detach", target, "-quiet"}
 		force := attempt > plainDetachAttempts
@@ -31,6 +32,10 @@ func detachImage(ctx context.Context, runner checker.CmdRunner, target string, d
 		if err == nil {
 			return nil
 		}
+		if ctx.Err() != nil && previous != nil {
+			return errors.Join(previous, ctx.Err())
+		}
+		previous = err
 		// platform: -force unmounts a volume in use, but ejecting still fails while any process holds the raw device open.
 		if attempt == maxDetachAttempts || force && !detachBusy(err) {
 			return err

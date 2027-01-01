@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -479,6 +480,7 @@ func TestFaultCaskLinkedOutOfCaskroom(t *testing.T) {
 
 type faultVolume struct {
 	image, mount, device string
+	nodes                []string
 	attached             bool
 }
 
@@ -494,7 +496,7 @@ func attachVolume(t *testing.T, format string) *faultVolume {
 		if held, err := v.release(time.Second); err != nil {
 			t.Errorf("detach %s: %v", v.detachTarget(), err)
 		} else if held {
-			reportHeldImage(t, fmt.Sprintf("%s: %s is unmounted but still attached, something holds the device open:\n%s", t.Name(), v.detachTarget(), deviceHolders()))
+			reportHeldImage(t, fmt.Sprintf("%s: %s is unmounted but still attached, something holds the device open:\n%s", t.Name(), v.detachTarget(), v.holders()))
 		}
 	})
 	v.attach(t)
@@ -505,7 +507,7 @@ func (v *faultVolume) attach(t *testing.T) {
 	t.Helper()
 	out := hdiutil(t, "attach", "-plist", "-nobrowse", "-owners", "on", "-mountpoint", v.mount, v.image)
 	v.attached = true
-	v.device = ""
+	v.device, v.nodes = "", nil
 	var info struct {
 		Entities []struct {
 			Device  string `plist:"dev-entry"`
@@ -516,9 +518,11 @@ func (v *faultVolume) attach(t *testing.T) {
 		t.Fatalf("decode hdiutil attach: %v", err)
 	}
 	for _, entity := range info.Entities {
-		if strings.HasSuffix(entity.Content, "_partition_scheme") {
+		if name, ok := strings.CutPrefix(entity.Device, "/dev/disk"); ok {
+			v.nodes = append(v.nodes, entity.Device, "/dev/rdisk"+name)
+		}
+		if v.device == "" && strings.HasSuffix(entity.Content, "_partition_scheme") {
 			v.device = entity.Device
-			break
 		}
 	}
 }
@@ -538,7 +542,7 @@ func (v *faultVolume) release(delay time.Duration) (held bool, err error) {
 	if !v.attached {
 		return false, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if err := detachImage(ctx, &checker.RealCmdRunner{}, v.detachTarget(), delay); err != nil {
 		if mounted, statErr := v.mounted(); statErr != nil || mounted || !detachBusy(err) {
@@ -581,21 +585,42 @@ func reportHeldImage(t *testing.T, report string) {
 	}
 }
 
-func deviceHolders() string {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	command := []string{"/usr/sbin/lsof", "-nPw"}
+func (v *faultVolume) holders() string {
+	nodes := slices.DeleteFunc(slices.Clone(v.nodes), func(node string) bool { return !exists(node) })
+	if len(nodes) == 0 {
+		return "no device nodes left"
+	}
+	command := append([]string{"/usr/sbin/lsof", "-nPw", "-Fpcn", "--"}, nodes...)
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
 		command = append([]string{"/usr/bin/sudo", "-n"}, command...)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
 	out, err := exec.CommandContext(ctx, command[0], command[1:]...).Output()
-	var holders []string
-	for line := range strings.Lines(string(out)) {
-		if strings.Contains(line, "/dev/disk") || strings.Contains(line, "/dev/rdisk") {
-			holders = append(holders, line)
+	return fmt.Sprintf("%slsof: %v", holdersOf(string(out), nodes), err)
+}
+
+func holdersOf(lsof string, nodes []string) string {
+	var pid, name string
+	var report strings.Builder
+	for line := range strings.Lines(lsof) {
+		line = strings.TrimSuffix(line, "\n")
+		if value, ok := strings.CutPrefix(line, "p"); ok {
+			pid, name = value, ""
+		} else if value, ok := strings.CutPrefix(line, "c"); ok {
+			name = value
+		} else if value, ok := strings.CutPrefix(line, "n"); ok && slices.Contains(nodes, value) {
+			fmt.Fprintf(&report, "%s %s %s\n", name, pid, value)
 		}
 	}
-	return fmt.Sprintf("%slsof: %v", strings.Join(holders, ""), err)
+	return report.String()
+}
+
+func TestHoldersOfReportsOnlyOwnDevices(t *testing.T) {
+	lsof := "p41\ncmds\nf3\nn/dev/rdisk4\nfcwd\nn/private/dev/disk4/secret\nn/dev/disk44\np42\ncother\nn/Users/name/project\n"
+	if got, want := holdersOf(lsof, []string{"/dev/disk4", "/dev/rdisk4"}), "mds 41 /dev/rdisk4\n"; got != want {
+		t.Fatalf("holders = %q, want %q", got, want)
+	}
 }
 
 func TestFaultHeldDevice(t *testing.T) {
@@ -611,6 +636,9 @@ func TestFaultHeldDevice(t *testing.T) {
 	}
 	if mounted, err := v.mounted(); err != nil || mounted {
 		t.Fatalf("held device: mounted=%t err=%v", mounted, err)
+	}
+	if got, want := v.holders(), fmt.Sprintf(" %d %s\n", os.Getpid(), device.Name()); !strings.Contains(got, want) {
+		t.Fatalf("holders = %q, want %q", got, want)
 	}
 }
 

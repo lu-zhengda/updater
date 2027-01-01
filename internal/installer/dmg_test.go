@@ -199,3 +199,18 @@ func TestDetachImageStopsWaitingWhenCanceled(t *testing.T) {
 		t.Fatalf("err=%v calls=%d", err, calls)
 	}
 }
+
+func TestDetachImageKeepsBusyWhenTimeRunsOut(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	calls := 0
+	runner := bundleVersionRunner(func(context.Context, string, ...string) ([]byte, error) {
+		if calls++; calls == 1 {
+			return nil, errors.New("Resource busy")
+		}
+		cancel()
+		return nil, errors.New("signal: killed")
+	})
+	if err := detachImage(ctx, runner, "/dev/disk9", 0); !detachBusy(err) || !errors.Is(err, context.Canceled) || calls != 2 {
+		t.Fatalf("err=%v calls=%d", err, calls)
+	}
+}
