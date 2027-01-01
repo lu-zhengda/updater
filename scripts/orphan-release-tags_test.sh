@@ -77,7 +77,7 @@ if [ "$(wc -l <"$STUB/git.calls")" -le "$GIT_FAILS" ]; then
 	echo "fatal: unable to access: Failed to connect" >&2
 	exit 128
 fi
-tr '@' '\000' <"$STUB/tags"
+tr '@%' '\000\013' <"$STUB/tags"
 EOF
 cat >"$bin/curl" <<'EOF'
 #!/bin/sh
@@ -144,6 +144,7 @@ sha=truncated
 live bad-tag-line 0 0 "$all" 1 "not a tag" 1 0
 sha=$sha_ok
 live nul-in-tag 0 0 "v0.23.9@ $all" 1 "not a tag" 1 0
+live control-character-in-tag 0 0 "v0.23.9% $all" 1 "not a tag" 1 0
 RELEASES_JSON='[{"tag_name":"v0.24.0\nv0.23.9"},{"tag_name":"v0.24.2"}]'
 live bad-release-name 0 0 "v0.23.9 $all" 1 "bad tag name" 1 1
 RELEASES_JSON='[{"tag_name":"v0.24.0"},{"tag_name":"v0.23.9\u0000"},{"tag_name":"v0.24.2"}]'

@@ -100,7 +100,7 @@ else
 	read_with_retry "the tags of $repo" "$tmp/tags" ls_remote_tags
 	tags=$(python3 -c 'import re, sys
 names = set()
-for line in sys.stdin.read().splitlines():
+for line in filter(None, sys.stdin.read().split("\n")):
     if not re.fullmatch(r"([0-9a-f]{40}|[0-9a-f]{64})\trefs/tags/[!-~]+", line):
         raise SystemExit("git ls-remote gave a line that is not a tag: %r" % line[:200])
     name = line.split("refs/tags/", 1)[1]
