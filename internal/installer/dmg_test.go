@@ -3,11 +3,15 @@ package installer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/lu-zhengda/updater/internal/checker"
 	"howett.net/plist"
 )
 
@@ -138,5 +142,60 @@ func TestPersistentDetachFailureStopsInstall(t *testing.T) {
 				t.Fatal("staging changed the install directory")
 			}
 		})
+	}
+}
+
+func TestDetachImageRetries(t *testing.T) {
+	const plain, force = "detach /dev/disk9 -quiet", "detach /dev/disk9 -force -quiet"
+	for _, tc := range []struct {
+		name     string
+		failures int
+		exit     int
+		plain    int
+		force    int
+		wantErr  bool
+	}{
+		{"free", 0, 16, 1, 0, false},
+		{"busy twice", 2, 16, 3, 0, false},
+		{"busy until forced", 3, 16, 3, 1, false},
+		{"busy while forced", 5, 16, 3, 3, false},
+		{"always busy", 99, 16, 3, 4, true},
+		{"forced detach fails for another reason", 99, 1, 3, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			log := filepath.Join(dir, "calls")
+			script := fmt.Sprintf("#!/bin/sh\necho \"$*\" >>'%s'\n[ \"$(wc -l <'%s')\" -gt %d ] || exit %d\n", log, log, tc.failures, tc.exit)
+			if err := os.WriteFile(filepath.Join(dir, "hdiutil"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+":/usr/bin:/bin")
+			err := detachImage(t.Context(), &checker.RealCmdRunner{}, "/dev/disk9", 0)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("error = %v, want error %t", err, tc.wantErr)
+			}
+			data, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := slices.Concat(slices.Repeat([]string{plain}, tc.plain), slices.Repeat([]string{force}, tc.force))
+			if got := strings.Split(strings.TrimSpace(string(data)), "\n"); !slices.Equal(got, want) {
+				t.Errorf("calls = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestDetachImageStopsWaitingWhenCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	busy := errors.New("Resource busy")
+	calls := 0
+	runner := bundleVersionRunner(func(context.Context, string, ...string) ([]byte, error) {
+		calls++
+		cancel()
+		return nil, busy
+	})
+	if err := detachImage(ctx, runner, "/dev/disk9", time.Hour); !errors.Is(err, busy) || !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatalf("err=%v calls=%d", err, calls)
 	}
 }

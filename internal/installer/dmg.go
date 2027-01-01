@@ -2,14 +2,54 @@ package installer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/lu-zhengda/updater/internal/checker"
 	"howett.net/plist"
 )
+
+const (
+	plainDetachAttempts = 3
+	maxDetachAttempts   = 7
+	hdiutilBusyExit     = 16
+)
+
+func detachImage(ctx context.Context, runner checker.CmdRunner, target string, delay time.Duration) error {
+	for attempt := 1; ; attempt++ {
+		args := []string{"detach", target, "-quiet"}
+		force := attempt > plainDetachAttempts
+		if force {
+			args = []string{"detach", target, "-force", "-quiet"}
+		}
+		_, err := runner.Run(ctx, "hdiutil", args...)
+		if err == nil {
+			return nil
+		}
+		// platform: -force unmounts a volume in use, but ejecting still fails while any process holds the raw device open.
+		if attempt == maxDetachAttempts || force && !detachBusy(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(err, ctx.Err())
+		case <-time.After(time.Duration(attempt) * delay):
+		}
+	}
+}
+
+func detachBusy(err error) bool {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == hdiutilBusyExit {
+		return true
+	}
+	return strings.Contains(err.Error(), "Resource busy")
+}
 
 type diskImage struct {
 	Path     string `plist:"image-path"`

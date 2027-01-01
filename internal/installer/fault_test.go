@@ -3,6 +3,7 @@ package installer
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lu-zhengda/updater/internal/checker"
 	"howett.net/plist"
 )
 
@@ -489,8 +491,10 @@ func attachVolume(t *testing.T, format string) *faultVolume {
 	v := &faultVolume{image: filepath.Join(dir, "disk.dmg"), mount: filepath.Join(dir, "volume")}
 	hdiutil(t, "create", "-size", "48m", "-fs", format, "-volname", "UpdaterFault", v.image)
 	t.Cleanup(func() {
-		if v.attached {
-			hdiutil(t, "detach", "-force", v.detachTarget())
+		if held, err := v.release(time.Second); err != nil {
+			t.Errorf("detach %s: %v", v.detachTarget(), err)
+		} else if held {
+			t.Logf("%s is unmounted but still attached, something holds the device open:\n%s", v.detachTarget(), deviceHolders())
 		}
 	})
 	v.attach(t)
@@ -525,8 +529,73 @@ func (v *faultVolume) detachTarget() string {
 
 func (v *faultVolume) detach(t *testing.T) {
 	t.Helper()
-	hdiutil(t, "detach", v.detachTarget())
+	if held, err := v.release(time.Second); err != nil || held {
+		t.Fatalf("detach %s: held=%t: %v", v.detachTarget(), held, err)
+	}
+}
+
+func (v *faultVolume) release(delay time.Duration) (held bool, err error) {
+	if !v.attached {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := detachImage(ctx, &checker.RealCmdRunner{}, v.detachTarget(), delay); err != nil {
+		if mounted, statErr := v.mounted(); statErr != nil || mounted || !detachBusy(err) {
+			return false, errors.Join(err, statErr)
+		}
+		return true, nil
+	}
 	v.attached = false
+	return false, nil
+}
+
+func (v *faultVolume) mounted() (bool, error) {
+	var root, parent syscall.Stat_t
+	if err := syscall.Stat(filepath.Dir(v.mount), &parent); err != nil {
+		return false, err
+	}
+	if err := syscall.Stat(v.mount, &root); errors.Is(err, syscall.ENOENT) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return root.Dev != parent.Dev, nil
+}
+
+func deviceHolders() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/usr/sbin/lsof", "-nPw").Output()
+	var holders []string
+	for line := range strings.Lines(string(out)) {
+		if strings.Contains(line, "/dev/disk") || strings.Contains(line, "/dev/rdisk") {
+			holders = append(holders, line)
+		}
+	}
+	return fmt.Sprintf("%slsof: %v", strings.Join(holders, ""), err)
+}
+
+func TestFaultHeldDevice(t *testing.T) {
+	t.Parallel()
+	v := attachVolume(t, "APFS")
+	device, err := os.Open(strings.Replace(v.device, "/dev/disk", "/dev/rdisk", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = device.Close() }()
+	if held, err := v.release(0); err != nil || !held || !v.attached {
+		t.Fatalf("held device: held=%t attached=%t err=%v", held, v.attached, err)
+	}
+	if mounted, err := v.mounted(); err != nil || mounted {
+		t.Fatalf("held device: mounted=%t err=%v", mounted, err)
+	}
+	if err := device.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := v.release(time.Second); err != nil || held || v.attached {
+		t.Fatalf("freed device: held=%t attached=%t err=%v", held, v.attached, err)
+	}
 }
 
 func hdiutil(t *testing.T, args ...string) []byte {
