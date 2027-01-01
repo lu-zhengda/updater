@@ -1050,6 +1050,59 @@ check_menu_update() {
 	return 0
 }
 
+# The tap is public, so a fetch that wants a password or a key is a failure.
+# The limit ends git together with the helpers it started.
+fetch_tap() {
+	env GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false SSH_ASKPASS=false \
+		GIT_SSH_COMMAND="ssh -o BatchMode=yes" \
+		python3 -c 'import os, signal, subprocess, sys
+child = subprocess.Popen(sys.argv[2:], start_new_session=True, stdin=subprocess.DEVNULL)
+try:
+    code = child.wait(timeout=float(sys.argv[1]))
+except BaseException as err:
+    os.killpg(child.pid, signal.SIGKILL)
+    child.wait()
+    sys.exit("git fetch stopped: %s" % err)
+sys.exit(code if code >= 0 else 128 - code)' \
+		"${TAP_FETCH_LIMIT:-60}" git -C "$1" -c credential.helper= -c maintenance.auto=false -c gc.auto=0 \
+		fetch --quiet origin
+}
+
+# HOMEBREW_NO_AUTO_UPDATE leaves the tap as it was, and an old tap makes brew
+# report that there is nothing to upgrade. Only a clean checkout of the default
+# branch is fast-forwarded. Anything else may be someone's work and stays.
+refresh_tap() {
+	tap=$(brew --repository lu-zhengda/tap 2>/dev/null || true)
+	if [ -z "$tap" ] || [ ! -f "$tap/Casks/updater.rb" ]; then
+		say "lu-zhengda/tap is not checked out for Homebrew; run: brew tap lu-zhengda/tap"
+		return 1
+	fi
+	# The fetch changes no files and can take a minute, so look for local work
+	# after it, right before the merge.
+	run_to "$work/tap-fetch" fetch_tap "$tap"
+	say "git fetch exit=$run_to_status in $tap"
+	say_file "$work/tap-fetch.err"
+	branch=$(git -C "$tap" symbolic-ref --quiet --short HEAD || true)
+	default=$(git -C "$tap" symbolic-ref --quiet --short refs/remotes/origin/HEAD || true)
+	changes=$(git -C "$tap" status --porcelain 2>&1) || changes="git status failed: $changes"
+	if [ -z "$branch" ] || [ "origin/$branch" != "$default" ]; then
+		say "not updating $tap: it is on '$branch', not on the default branch '$default'"
+	elif [ -n "$changes" ]; then
+		say "not updating $tap: it has local changes"
+	elif [ "$run_to_status" -eq 0 ]; then
+		run_to "$work/tap-merge" git -C "$tap" merge --ff-only --no-overwrite-ignore --quiet "$default"
+		say "git merge --ff-only exit=$run_to_status"
+		say_file "$work/tap-merge.err"
+	fi
+	tap_version=$(awk -F'"' '$1 ~ /version / { print $2; exit }' "$tap/Casks/updater.rb" 2>/dev/null || true)
+	say "brew tap cask version=$tap_version release=$version"
+	if [ -z "$tap_version" ] || [ "$(version_less "$tap_version" "$version")" = yes ]; then
+		say "the Homebrew tap is behind the release, so the brew checks would test the wrong version"
+		say "bring $tap up to date with its origin, or wait until the release has updated the cask, then run this again"
+		return 1
+	fi
+}
+
 check_cask_metadata() {
 	if ! gh api -H "Accept: application/vnd.github.raw" "repos/$TAP_REPO/contents/Casks/updater.rb" >"$work/cask.rb" 2>"$work/cask.err"; then
 		say "could not read $TAP_REPO Casks/updater.rb"
@@ -1513,6 +1566,14 @@ main() {
 	say_file "$work/published.txt"
 	record "$published_status" release-published
 
+	say "CHECK brew-tap"
+	tap_status=0
+	refresh_tap || tap_status=$?
+	record "$tap_status" brew-tap
+	if [ "$tap_status" -ne 0 ]; then
+		finish
+	fi
+
 	say "CHECK release-assets"
 	set +e
 	check_release_assets
@@ -1666,6 +1727,12 @@ self_test() {
 		printf '%s\n' "PASS quarantine and Homebrew guards"
 	else
 		printf '%s\n' "FAIL quarantine and Homebrew guards"
+		ok=1
+	fi
+	if ( . "$(dirname "$0")/tap_test.sh" ); then
+		printf '%s\n' "PASS stale Homebrew tap"
+	else
+		printf '%s\n' "FAIL stale Homebrew tap"
 		ok=1
 	fi
 	if flags_unapproved 0083 && flags_unapproved 0181; then

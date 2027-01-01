@@ -42,7 +42,7 @@ Run doctor before a full proof, and again after a failed run whose process or mo
 
 The feature map in `features/` is the source for the user journeys. The script runs the published-release journeys in this order:
 
-1. `release-published`, `release-assets`, `release-checksums`
+1. `release-published`, `brew-tap`, `release-assets`, `release-checksums`
 2. `dmg-trust`, `app-trust`, `quarantined-app`, `launch`
 3. `self-update` on a temp copy of the previous published tarball
 4. `menu-update`: `update --bundle-id com.updater.app` from the older bundle in `~/Applications`
@@ -59,7 +59,7 @@ brew upgrade --cask lu-zhengda/tap/updater
 brew install --cask lu-zhengda/tap/updater
 ```
 
-`HOMEBREW_NO_AUTO_UPDATE=1` is set so Homebrew does not fetch other taps. The harness exports `HOMEBREW_NO_AUTOREMOVE=1` and `HOMEBREW_NO_INSTALL_CLEANUP=1`. It compares `brew list --versions --json` before and after the run. Only the Updater cask is excluded. A failed snapshot or a change to any other formula or cask fails the proof.
+`HOMEBREW_NO_AUTO_UPDATE=1` is set so Homebrew does not fetch other taps. The `brew-tap` check therefore brings `lu-zhengda/tap` up to date itself, with `git fetch` and `git merge --ff-only`, before anything is installed. It does that only on a clean checkout of the default branch, and the fetch never asks for a password. If that tap is still behind the release, the run says so and stops with exit 1. The harness exports `HOMEBREW_NO_AUTOREMOVE=1` and `HOMEBREW_NO_INSTALL_CLEANUP=1`. It compares `brew list --versions --json` before and after the run. Only the Updater cask is excluded. A failed snapshot or a change to any other formula or cask fails the proof.
 
 The harness reads back the browser quarantine attribute on the DMG and on a dedicated assessment copy. The assessment copy must retain its exact quarantine value before and after each of `stapler validate`, `syspolicy_check distribution` and `spctl -a -vvv -t exec`, and again after launch. Any assessment failure stops the run with exit 1. A separate `cp -RX` copy must match the assessed executable and pass signature verification. The smoke test uses LaunchServices and checks that the process gets past dyld. It does not test an interactive first-launch confirmation. The older bundles used for update checks are also disposable copies. No check clears quarantine on the assessed download or changes Gatekeeper settings.
 
