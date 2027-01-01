@@ -97,14 +97,14 @@ jobs=$(awk '
 	in_jobs && /^  [a-z0-9-]+:$/ { n++ }
 	END { print n + 0 }
 ' "$ci")
-grep -q '^  secret-scan:$' "$ci" || fail "secret-scan job is missing"
-grep -q '^    name: secret-scan$' "$ci" || fail "secret-scan check name drifted"
-if grep -Eq '^[[:space:]]*paths(-ignore)?:' "$ci"; then
-	fail "CI must run regardless of changed paths"
+scan=$root/.github/workflows/secret-scan.yml
+grep -q '^  secret-scan:$' "$scan" || fail "secret-scan job is missing"
+grep -q '^    name: secret-scan$' "$scan" || fail "secret-scan check name drifted"
+if grep -Eq '^[[:space:]]*paths(-ignore)?:' "$scan"; then
+	fail "secret-scan must run regardless of changed paths"
 fi
-if [ "$jobs" != 3 ]; then
-	fail "CI job count is $jobs, want test, formal and secret-scan"
-fi
+[ "$(grep -Fc "    paths-ignore: ['site/**']" "$ci")" = 2 ] || fail "CI must exclude site-only pushes and PRs"
+[ "$jobs" = 2 ] || fail "CI job count is $jobs, want test and formal"
 ok "CI trigger and job contract"
 
 echo "pr-standard tests passed"

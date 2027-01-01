@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://lu-zhengda.github.io/updater/sitemap.xml

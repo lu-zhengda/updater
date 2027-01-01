@@ -10,8 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// All current uploads are diagnostics. Require an explicit policy change for
-// the first artifact handoff so its producer stays fatal.
+// Pages deploys the uploaded site. Only diagnostic uploads may fail.
 func TestWorkflowArtifactPolicy(t *testing.T) {
 	type steps struct {
 		Steps []struct {
@@ -54,7 +53,12 @@ func TestWorkflowArtifactPolicy(t *testing.T) {
 				if repo == "download-artifact" || strings.Contains(step.Run, "gh run download") {
 					t.Errorf("%s job %s step %d: define a fatal upload policy for this handoff", path, job, i+1)
 				}
-				if repo == "upload-artifact" || repo == "upload-pages-artifact" {
+				if repo == "upload-pages-artifact" {
+					if name != "site.yml" || job != "check" || step.Continue != nil || step.With["path"] != "site/public" || step.With["retention-days"] != "1" {
+						t.Errorf("%s job %s step %d: Pages requires a fatal, one-day site upload", path, job, i+1)
+					}
+				}
+				if repo == "upload-artifact" {
 					days := step.With["retention-days"]
 					if len(days) != 1 || days < "1" || days > "7" || step.Continue != true {
 						t.Errorf("%s job %s step %d: diagnostic uploads require retention-days 1–7 and continue-on-error: true", path, job, i+1)
