@@ -183,7 +183,7 @@ func TestReadBundleVersionDMG(t *testing.T) {
 	}
 	runner := &checker.RealCmdRunner{}
 	dmg := filepath.Join(root, "test.dmg")
-	hdiutil(t, "convert", "-quiet", plainImage(t, source), "-format", "UDZO", "-o", dmg)
+	hdiutilOnce(t, "convert", "-quiet", plainImage(t, source), "-format", "UDZO", "-o", dmg)
 	data, err := os.ReadFile(dmg)
 	if err != nil {
 		t.Fatal(err)

@@ -82,15 +82,22 @@ func requireNoImages(dir string) error {
 func plainImage(t *testing.T, source string) string {
 	t.Helper()
 	image := filepath.Join(t.TempDir(), "plain.dmg")
-	hdiutil(t, "makehybrid", "-quiet", "-hfs", "-hfs-volume-name", "Updater version test", "-o", image, source)
+	hdiutilOnce(t, "makehybrid", "-quiet", "-hfs", "-hfs-volume-name", "Updater version test", "-o", image, source)
 	return image
+}
+
+func hdiutilOnce(t *testing.T, args ...string) {
+	t.Helper()
+	if out, err := exec.Command("/usr/bin/hdiutil", args...).CombinedOutput(); err != nil {
+		t.Fatalf("hdiutil %s: %s: %v", args[0], out, err)
+	}
 }
 
 func TestLeaveImageAttached(t *testing.T) {
 	if os.Getenv(leaveEnv) == "" {
 		t.Skip("runs only under TestRunFailsWhenImageStaysAttached")
 	}
-	hdiutil(t, "attach", "-nomount", plainImage(t, t.TempDir()))
+	hdiutilOnce(t, "attach", "-nomount", plainImage(t, t.TempDir()))
 }
 
 func TestRunFailsWhenImageStaysAttached(t *testing.T) {

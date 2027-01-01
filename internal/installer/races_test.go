@@ -52,7 +52,7 @@ func TestFaultRollbackLeavesOtherInstallAlone(t *testing.T) {
 func TestFaultToolOutlivesCommand(t *testing.T) {
 	t.Parallel()
 	const (
-		hold    = `while [ ! -e "$3/go" ]; do sleep 0.05; done; `
+		hold    = `while [ ! -e "$3/go" ]; do [ -d "$3" ] || exit; sleep 0.05; done; `
 		done    = `; touch "$3/finished"`
 		restore = `mv "$3/Aside.app" "$1"`
 		// platform: kill returns before the process is gone, so Updater could still finish its update.
