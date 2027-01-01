@@ -11,7 +11,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"howett.net/plist"
 )
@@ -58,14 +57,8 @@ func (inst *Installer) readDMGBundleVersion(ctx context.Context, dmgPath, bundle
 	defer func() {
 		if mounted {
 			// A canceled check must still detach its read-only volume.
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			_, detachErr := inst.runner.Run(cleanupCtx, "hdiutil", "detach", target, "-quiet")
-			if detachErr != nil {
-				_, detachErr = inst.runner.Run(cleanupCtx, "hdiutil", "detach", target, "-force", "-quiet")
-			}
-			if detachErr != nil {
-				err = errors.Join(err, fmt.Errorf("failed to detach inspection volume %s: %w", mountPoint, detachErr))
+			if detachErr := inst.detachDMG(ctx, target); detachErr != nil {
+				err = errors.Join(err, fmt.Errorf("inspection volume %s: %w", mountPoint, detachErr))
 				return // Never remove a directory while its volume is mounted.
 			}
 		}

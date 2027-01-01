@@ -292,15 +292,7 @@ func (inst *Installer) detachDMG(ctx context.Context, mountPoint string) error {
 	}
 	detachCtx, cancel := context.WithTimeout(baseCtx, 30*time.Second)
 	defer cancel()
-	for attempt := 0; attempt < 3; attempt++ {
-		if _, err := inst.runner.Run(detachCtx, "hdiutil", "detach", mountPoint, "-quiet"); err == nil {
-			return nil
-		}
-		if attempt < 2 && dmgDetachRetryDelay > 0 {
-			time.Sleep(dmgDetachRetryDelay)
-		}
-	}
-	if _, err := inst.runner.Run(detachCtx, "hdiutil", "detach", mountPoint, "-force", "-quiet"); err != nil {
+	if err := detachImage(detachCtx, inst.runner, mountPoint, dmgDetachRetryDelay); err != nil {
 		return fmt.Errorf("failed to detach DMG %s: %w", mountPoint, err)
 	}
 	return nil

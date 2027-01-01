@@ -119,6 +119,9 @@ func (run bundleVersionRunner) Run(ctx context.Context, name string, args ...str
 }
 
 func TestDMGBundleVersionCleanup(t *testing.T) {
+	old := dmgDetachRetryDelay
+	dmgDetachRetryDelay = 0
+	t.Cleanup(func() { dmgDetachRetryDelay = old })
 	for _, failDetach := range []bool{false, true} {
 		t.Run(fmt.Sprint(failDetach), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -153,7 +156,7 @@ func TestDMGBundleVersionCleanup(t *testing.T) {
 			}
 			_, statErr := os.Stat(mountPoint)
 			if failDetach {
-				if detaches != 2 || !strings.Contains(err.Error(), "failed to detach") || statErr != nil {
+				if detaches != 4 || !strings.Contains(err.Error(), "failed to detach") || statErr != nil {
 					t.Fatalf("failed detach cleanup: %d, %v, %v", detaches, err, statErr)
 				}
 			} else if detaches != 1 || !os.IsNotExist(statErr) {
