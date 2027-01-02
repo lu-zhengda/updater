@@ -22,11 +22,18 @@ class Page(HTMLParser):
     def __init__(self):
         super().__init__()
         self.tags = []
+        self.in_head = False
         self.text = {}
         self.capture = None
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag in ("head", "body"):
+            self.in_head = tag == "head"
+        if tag == "meta" and attrs.get("name") == "msvalidate.01":
+            require(self.in_head, "Bing verification must be in <head>")
+        if tag == "meta" and attrs.get("name") == "google-site-verification":
+            require(self.in_head, "Google verification must be in <head>")
         self.tags.append((tag, attrs))
         if tag == "title" or (tag == "script" and attrs.get("type") == "application/ld+json"):
             self.capture = tag
@@ -36,6 +43,8 @@ class Page(HTMLParser):
             self.text[self.capture] = self.text.get(self.capture, "") + data
 
     def handle_endtag(self, tag):
+        if tag == "head":
+            self.in_head = False
         if tag == self.capture:
             self.capture = None
 
@@ -94,6 +103,10 @@ links = {a.get("href") for tag, a in page.tags if tag == "a"}
 for template in ("feedback", "bug", "feature"):
     require(f"{REPO}/issues/new?template={template}.md" in links, f"Missing {template} link")
 require(page.text.get("title", "").strip(), "Missing title")
+require(page.value("meta", "name", "msvalidate.01", "content") == "35E64F329BCFF538F6612297A442FCBF",
+        "Wrong Bing verification code")
+require(page.value("meta", "name", "google-site-verification", "content") == "IBqdV9aHddkKjitGYIK5drm7v_cNhh1giMiYsEMXEpc",
+        "Wrong Google verification code")
 require(page.value("link", "rel", "canonical", "href") == HOME, "Wrong canonical")
 for rel in ("icon", "stylesheet"):
     page.value("link", "rel", rel, "href")
